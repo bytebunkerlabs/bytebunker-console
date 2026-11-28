@@ -16,18 +16,24 @@
 set -euo pipefail
 kind=$1 target=$2
 ENT="$(cd "$(dirname "$0")" && pwd)/entitlements.plist"
+TMP=${RUNNER_TEMP:-${TMPDIR:-/tmp}}     # a build on this Mac has no RUNNER_TEMP
 
 if [ -z "${MACOS_CERT_P12:-}" ] && [ -z "${MACOS_SIGN_IDENTITY:-}" ]; then
   echo "sign-mac: no Developer ID (MACOS_CERT_P12): $target stays ad-hoc signed"
   exit 0
 fi
 
+cleanup() {
+  if [ -n "${KC:-}" ]; then security delete-keychain "$KC" 2>/dev/null || true; fi
+  rm -f "${P12:-}" "${KEY:-}"
+}
+trap cleanup EXIT
+
 # ---- the identity: a throwaway keychain on CI, deleted when this script ends
 if [ -n "${MACOS_CERT_P12:-}" ]; then
-  KC="$RUNNER_TEMP/bb-sign-$$.keychain-db"
+  KC="$TMP/bb-sign-$$.keychain-db"
   KCPW=$(uuidgen)
-  P12="$RUNNER_TEMP/bb-cert-$$.p12"
-  trap 'security delete-keychain "$KC" 2>/dev/null || true; rm -f "$P12" "${KEY:-}"' EXIT
+  P12="$TMP/bb-cert-$$.p12"
   printf '%s' "$MACOS_CERT_P12" | base64 --decode > "$P12"
   security create-keychain -p "$KCPW" "$KC"
   security set-keychain-settings -lut 3600 "$KC"
@@ -48,10 +54,13 @@ echo "sign-mac: signing $target as $IDENTITY"
 notarize() {   # notarize <file to submit>
   [ "${MACOS_NOTARIZE:-1}" = 0 ] && { echo "sign-mac: MACOS_NOTARIZE=0, not notarized"; return; }
   [ -n "${APPLE_API_KEY_P8:-}" ] || { echo "sign-mac: no APPLE_API_KEY_P8: signed, not notarized" >&2; exit 1; }
-  KEY="$RUNNER_TEMP/AuthKey_$$.p8"
-  printf '%s' "$APPLE_API_KEY_P8" > "$KEY"
+  [ -n "${APPLE_API_KEY_ID:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ] \
+    || { echo "sign-mac: APPLE_API_KEY_ID and APPLE_API_ISSUER are needed to notarize" >&2; exit 1; }
+  KEY="$TMP/AuthKey_$$.p8"
+  (umask 077; printf '%s' "$APPLE_API_KEY_P8" > "$KEY")
+  # Apple took 34 minutes over the first app (2026-11-28); a release build's job allows 90 for both submissions
   out=$(xcrun notarytool submit "$1" --key "$KEY" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" \
-        --wait --timeout 30m --output-format json)
+        --wait --timeout 60m --output-format json)
   echo "$out"
   if ! printf '%s' "$out" | grep -q '"status" *: *"Accepted"'; then
     id=$(printf '%s' "$out" | sed -n 's/.*"id" *: *"\([^"]*\)".*/\1/p' | head -1)
