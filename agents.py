@@ -238,6 +238,19 @@ def clean_court(raw):
     return court
 
 
+def server_names(v):
+    """The names in the court's shared MCP servers: a list of names is what the app writes. A file from
+    before could hold an object of server settings (its keys are the names; the settings themselves come
+    from the app's own MCP servers by name), and a hand could write one name as a string."""
+    if isinstance(v, dict):
+        v = list(v)
+    elif isinstance(v, str):
+        v = [v]
+    elif not isinstance(v, (list, tuple)):
+        return []
+    return [str(x).strip() for x in v if isinstance(x, str) and str(x).strip()]
+
+
 def _clean_access(a):
     """Access: folders on the worker by name, and the names of this app's MCP servers shared with agents."""
     if not isinstance(a, dict):
@@ -250,7 +263,7 @@ def _clean_access(a):
         if not (p.startswith("/") or p.startswith("~")):
             raise ValueError("folder %s: a full path on the worker (/... or ~/...)" % n)
         folders[n] = p
-    servers = sorted({str(x).strip() for x in (a.get("mcp_servers") or []) if str(x).strip()})
+    servers = sorted(set(server_names(a.get("mcp_servers"))))
     for n in servers:
         if not _SERVER_ID.match(n):
             raise ValueError("MCP server %r cannot be shared with agents: its name must be letters, digits or -" % n)
@@ -273,7 +286,7 @@ def court_for_run(court, caps, mcp_servers):
         return c
     acc = c.get("access") or {}
     defs = {}
-    for n in acc.get("mcp_servers") or []:
+    for n in server_names(acc.get("mcp_servers")):
         sv = (mcp_servers or {}).get(n)
         if not sv or not sv.get("command"):
             continue

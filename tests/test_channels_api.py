@@ -112,6 +112,10 @@ class ChannelsApi(unittest.TestCase):
     def inbox(self, agent="ops"):
         return self.get("/api/agents/agent?id=" + agent)["inbox"]
 
+    def row(self, agent="ops"):
+        """The agent's line in the list (the built-in Court is listed too, from the start)."""
+        return next(r for r in self.get("/api/agents/list")["agents"] if r["id"] == agent)
+
     def test_0_the_engine_busy_hint_reads_the_rack_monitor(self):
         # the Playground asks this when a stream goes quiet: the monitored engines, summed
         self.assertEqual(self.get("/api/engine"), {"ok": True, "rate": 0, "prompt_rate": 0, "running": 0, "source": "monitor"})
@@ -201,10 +205,10 @@ class ChannelsApi(unittest.TestCase):
         self.until(lambda: "Morning report: all served." in self.tg.texts(42), what="the report on Telegram")
         self.eng.script([{"content": "slow answer", "delay": 30}])
         self.tg.message(42, "something slow")
-        self.until(lambda: self.get("/api/agents/list")["agents"][0]["run"], what="the slow run")
+        self.until(lambda: self.row()["run"], what="the slow run")
         self.tg.message(42, "/stop")
         self.until(lambda: "Stopping." in self.tg.texts(42), what="the stop")
-        self.until(lambda: not self.get("/api/agents/list")["agents"][0]["run"], what="the run to end")
+        self.until(lambda: not self.row()["run"], what="the run to end")
         self.tg.message(42, "/new")
         self.until(lambda: "A fresh conversation with Ops. Its memory stays." in self.tg.texts(42), what="the new thread")
         self.eng.clear()

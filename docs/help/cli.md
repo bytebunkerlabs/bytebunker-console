@@ -50,6 +50,7 @@ bb agents ls                        your agents: what each is for, what it is do
 bb agents ask ops "…"               ask an agent; the answer here (no agent named: the concierge)
 bb agents memory ops                what an agent remembers; add "…" / forget NAME / tidy
 bb agents rules ops rack=deny       what it may do alone, its budget and quiet hours
+bb agents ask court "goal"          a goal for the Court: in its inbox, as one asked in the app
 bb agents "goal"                    give the court a goal, with no agent around it, and follow it
 bb doctor                           what is reachable, and what to do if not
 bb open                             the app in your browser, with a one-time link

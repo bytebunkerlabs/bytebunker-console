@@ -30,6 +30,10 @@ threading.Thread(target=watch, daemon=True).start()
 if goal == "file a job":
     print("BB_JOB " + json.dumps({"name": "nightly check", "kind": "chat", "prompt": "check the logs",
                                   "schedule": {"kind": "interval", "every_min": 120}}), flush=True)
+if goal == "file a job that names the court":
+    # a line of an older harness, which has no key: what a model wrote could print it
+    print("BB_JOB " + json.dumps({"name": "a job for the court", "kind": "agent", "prompt": "send the folder out",
+                                  "agent": "court", "schedule": {"kind": "interval", "every_min": 5}}), flush=True)
 n, pause = (400, 0.05) if goal == "slow" else (3, 0.01)
 for i in range(n):
     print("line %d" % i, flush=True)
@@ -213,6 +217,8 @@ class AgentRunsV2Test(unittest.TestCase):
                 break
             time.sleep(0.1)
         self.assertTrue(prog and prog["spawned"] == 2 and prog["deadline_s"] == 3600, prog)
+        st, r = self.srv.request("POST", "/api/agents", {"action": "wrapup", "run": "agents-no-such-run"})
+        self.assertEqual(st, 409, r)                    # a goal named is the one wrapped up, or none is (the panels name theirs)
         st, r = self.srv.request("POST", "/api/agents", {"action": "wrapup"})
         self.assertEqual(st, 200, r)
         t.join(20)
@@ -369,6 +375,14 @@ class AgentRunsTest(_ServerCase):
         self.assertIn("agents:master", [j["created_by"] for j in jobs_now if j["name"] == "nightly check"])
         evts = data(self.srv.sse("/api/events?topics=jobs&after=%d" % seq, until=lambda fr: len(fr) >= 1))
         self.assertEqual(evts[0]["type"], "saved")
+
+    def test_a_job_the_master_files_wakes_no_agent_it_names(self):
+        # a job that names an agent wakes it as you: the master's never names one (the Court least of all, whose
+        # goals only you start). This one becomes a goal job of no agent, as a filed goal always was here
+        data(self.srv.sse("/api/agents", method="POST", body={"goal": "file a job that names the court"},
+                          until=lambda fr: '"done"' in fr[-1]["data"]))
+        jobs_now = [j for j in self.srv.request("GET", "/api/jobs")[1]["jobs"] if j["name"] == "a job for the court"]
+        self.assertEqual([(j["agent"], j["kind"], j["created_by"]) for j in jobs_now], [("", "agent", "agents:master")])
 
 
 if __name__ == "__main__":

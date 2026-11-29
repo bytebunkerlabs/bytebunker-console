@@ -93,7 +93,8 @@ class AgentsExist(Base):
         self.assertEqual((a["id"], a["roles"]["master"], a["budget"]["runs_day"]), ("ops", "auto", 12))
         self.post({"action": "create", "agent": OPS}, 400)                       # twice: refused
         rows = self.get("/api/agents/list")["agents"]
-        self.assertEqual([(r["id"], r["facts"], r["waiting"]) for r in rows], [("ops", 0, 0)])
+        # the Court is built in, there from the start (0.9.1: the Master tab's goal is an ask of it)
+        self.assertEqual([(r["id"], r["facts"], r["waiting"], r["builtin"]) for r in rows], [("court", 0, 0, True), ("ops", 0, 0, False)])
         d = self.get("/api/agents/agent?id=ops")
         self.assertEqual(d["rules"]["outward"], "ask")
         self.assertTrue(d["folder"].endswith(os.path.join("agents", "ops")))
@@ -167,7 +168,7 @@ class AgentsExist(Base):
         self.assertIn("glm-recipe: GLM serves from recipe glm53-flash-keys", self.system_of()[0])
 
     def test_6_usage_and_one_audit_line_per_run(self):
-        u = self.get("/api/agents/list")["agents"][0]["usage"]
+        u = next(r for r in self.get("/api/agents/list")["agents"] if r["id"] == "ops")["usage"]
         self.assertGreaterEqual(u["runs"], 4)
         self.assertGreater(u["tokens"], 0)
         lines = self.get("/api/audit?category=agents&q=agent.run")["entries"]
@@ -190,7 +191,7 @@ class AgentsExist(Base):
         self.post({"action": "enable", "id": "ops"})
         kept = self.post({"action": "delete", "id": "ops"})["kept"]
         self.assertTrue(os.path.isdir(os.path.join(kept, "memory")))
-        self.assertEqual(self.get("/api/agents/list")["agents"], [])
+        self.assertEqual([r["id"] for r in self.get("/api/agents/list")["agents"]], ["court"])
         self.post({"action": "forget", "id": "ops", "name": "x"}, 404)
 
 
@@ -250,6 +251,9 @@ if "ask" in goal:
 if "job" in goal:
     ev("job_filed", job={"name": "weekly survey", "kind": "agent", "prompt": "survey again",
                          "schedule": {"kind": "interval", "every_min": 10080}})
+if "chat job" in goal:
+    ev("job_filed", job={"name": "daily digest", "kind": "chat", "prompt": "digest the logs",
+                         "schedule": {"kind": "interval", "every_min": 1440}})
 ev("usage", actor="master", role="master", model="m", prompt_tokens=900, completion_tokens=100)
 ev("final_answer", text="The court's report on: " + goal)
 ev("run_end", outcome="answered", exit_code=0, reason="", tokens=1000)
@@ -403,6 +407,101 @@ class Goals(Base):
         finally:
             self.post({"action": "save", "agent": {"id": "research", "rules": {}}})
 
+    def test_5_the_court_runs_a_goal_as_a_goal_from_bb_runs(self):
+        # 0.9.1: the Master tab is gone; its goal is an ask of the built-in Court. That runs as the Master tab's goal did,
+        # and as one from bb still does: the court's own settings, the app's roles, and no agent block (no identity,
+        # memory, peers or egress list). A recurring goal its master files is a schedule of the Court
+        self.srv.request("POST", "/api/settings", {"roles": {"big": BIG, "fast": SMALL}})
+        try:
+            frames = self.srv.sse("/api/agents", method="POST", body={"goal": "survey the releases"}, timeout=30,
+                                  until=lambda fr: '"done"' in fr[-1]["data"])
+            via_bb = [json.loads(f["data"]).get("line") for f in frames]
+            goal = "survey the releases, then file a weekly job and a chat job"
+            d = self.ask(goal, agent="court")
+            self.assertEqual(d["shape"], "goal", d)                        # the panel shows Wrap up and Stop by it
+            w = self.wait("court", d["wake"])
+            self.assertEqual((w["state"], w["ok"], w["shape"]), ("done", True, "goal"), w)
+            self.assertEqual(w["answer"], "The court's report on: " + goal)
+            out = self.lines(w["run"])
+            told = ("agent ", "models ", "memory ", "peers", "timeout ", "name ", "key ")
+            self.assertEqual([l for l in out if l and l.startswith(told)], [l for l in via_bb if l and l.startswith(told)])
+            self.assertIn("agent None (None) hop None home None", out)
+            self.assertIn('"master": "%s"' % BIG, [l for l in out if l.startswith("models ")][0])
+            jobs = {j["name"]: j for j in self.get("/api/jobs")["jobs"] if j["name"] in ("weekly survey", "daily digest")
+                    and j.get("agent") in ("court", "")}
+            self.assertEqual((jobs["weekly survey"]["agent"], jobs["weekly survey"]["kind"], jobs["weekly survey"]["goal"],
+                              jobs["weekly survey"]["created_by"]), ("court", "agent", "goal", "agents:court"))
+            self.assertEqual((jobs["daily digest"]["agent"], jobs["daily digest"]["kind"], jobs["daily digest"]["created_by"]),
+                             ("", "chat", "agents:master"))                # a chat job it files stays a chat job
+            detail = self.get("/api/agents/agent?id=court")
+            self.assertEqual((detail["runs"][0]["shape"], detail["runs"][0]["ok"]), ("goal", True))
+            # its models are the roles', not a router's pick
+            self.assertEqual(detail["routing"]["roles"], {"master": {"model": BIG, "why": "the big role"},
+                                                          "fast": {"model": SMALL, "why": "the fast role"}})
+        finally:
+            self.srv.request("POST", "/api/settings", {"roles": {"big": "", "fast": ""}})
+            for j in self.get("/api/jobs")["jobs"]:
+                if j.get("agent") == "court" or j["name"] == "daily digest":
+                    self.srv.request("POST", "/api/jobs", {"action": "delete", "id": j["id"]})
+
+    def test_6_the_court_wakes_on_a_schedule_answers_in_the_app_or_on_telegram_and_stays_built_in(self):
+        for agent, says in (({"id": "court", "wake": [{"kind": "mail", "from": ["someone@example.com"]}]}, "schedule only"),
+                            ({"name": "Court", "wake": [{"kind": "folder", "path": "/tmp/drop"}]}, "schedule only"),     # named, not id'd
+                            ({"id": "court", "channels": [{"kind": "mail", "to": "someone@example.com"}]}, "in the app or on Telegram")):
+            st, r = self.srv.request("POST", "/api/agents/agent", {"action": "save", "agent": agent})
+            self.assertEqual(st, 400, (agent, r))
+            self.assertIn(says, r["error"])
+        self.assertEqual((self.get("/api/agents/agent?id=court")["agent"]["wake"], self.get("/api/agents/agent?id=court")["agent"]["channels"]), ([], []))
+        try:
+            a = self.post({"action": "save", "agent": {"id": "court", "builtin": False, "channels": [{"kind": "telegram", "chat": "4242"}],
+                                                       "wake": [{"kind": "cron", "cron": "0 7 * * 1", "prompt": "the weekly survey"}]}})["agent"]
+            self.assertTrue(a["builtin"])                                  # what a save says of it does not change that
+            jobs = [j for j in self.get("/api/jobs")["jobs"] if j.get("agent") == "court"]
+            self.assertEqual([(j["id"], j["prompt"]) for j in jobs], [("agent-court-w0", "the weekly survey")])
+            self.assertFalse(self.post({"action": "save", "agent": {"id": "research", "builtin": True}})["agent"].get("builtin"))
+            self.post({"action": "create", "agent": {"id": "court", "purpose": "Another court.", "builtin": True}}, 400)
+        finally:
+            self.post({"action": "save", "agent": {"id": "court", "wake": [], "channels": []}})
+        # built in: not removed (bb agents rm court says so). A folder a hand removed is made again by an ask
+        st, r = self.srv.request("POST", "/api/agents/agent", {"action": "delete", "id": "court"})
+        self.assertEqual(st, 400, r)
+        self.assertIn("built in", r["error"])
+        folder = self.get("/api/agents/agent?id=court")["folder"]
+        gone = os.path.join(os.path.dirname(folder), ".court-removed-by-hand")
+        os.rename(folder, gone)
+        try:
+            self.assertNotIn("court", [x["id"] for x in self.get("/api/agents/list")["agents"]])
+            w = self.answer("a quick goal", agent="court")
+            self.assertEqual((w["state"], w["ok"]), ("done", True), w)
+            self.assertIn("court", [x["id"] for x in self.get("/api/agents/list")["agents"]])
+        finally:
+            shutil.rmtree(gone, ignore_errors=True)
+
+    def test_7_a_court_goal_that_never_says_its_answer_is_a_failure(self):
+        w = self.answer("a mute goal", agent="court")
+        self.assertEqual((w["state"], w["shape"]), ("error", "goal"), w)
+        self.assertIn("the goal ended without an answer", json.dumps(w))
+        self.assertNotIn("whatever a model wrote", w.get("answer") or "")
+
+    def test_8_the_courts_master_files_a_bounded_number_of_jobs(self):
+        made = []
+        try:
+            for i in range(20):
+                st, r = self.srv.request("POST", "/api/jobs", {"action": "save", "job": {
+                    "name": "filed %d" % i, "kind": "agent", "prompt": "goal %d" % i, "agent": "court", "created_by": "agents:court",
+                    "enabled": False, "schedule": {"kind": "interval", "every_min": 600}}})
+                self.assertEqual(st, 200, r)
+                made.append(r["job"]["id"])
+            d = self.ask("file a weekly job", agent="court")
+            w = self.wait("court", d["wake"])
+            self.assertEqual(w["state"], "done", w)
+            self.assertIn("console: could not file the job the master asked for: it has filed 20 jobs already", "\n".join(
+                l for l in self.lines(w["run"]) if l))
+            self.assertFalse([j for j in self.get("/api/jobs")["jobs"] if j["name"] == "weekly survey" and j.get("agent") == "court"])
+        finally:
+            for jid in made:
+                self.srv.request("POST", "/api/jobs", {"action": "delete", "id": jid})
+
 
 @unittest.skipIf(sys.platform == "win32", "a goal on this computer starts through env; on Windows agents work in WSL2")
 class OldHarness(Base):
@@ -427,6 +526,21 @@ class OldHarness(Base):
         sent = [r["body"] for r in self.eng.requests if r["path"].endswith("/chat/completions")][-1]
         self.assertNotIn("start_goal", [t["function"]["name"] for t in sent["tools"]])
         self.assertIs(self.get("/api/agents/list")["court_agent"], False)       # and the Agents tab says what to update
+
+    def test_the_court_runs_its_goal_here_on_the_workers_own_models(self):
+        # 0.9.1: the Court's goal carries no agent block, so it runs on such a harness as the Master tab's goal did. The
+        # worker is never handed the roles (it takes no run spec): it runs on its own models, and its runs record none
+        self.srv.request("POST", "/api/settings", {"roles": {"big": BIG, "fast": SMALL}})
+        try:
+            w = self.answer("survey the releases", agent="court")
+            self.assertEqual((w["state"], w["ok"], w["shape"]), ("done", True, "goal"), w)
+            self.assertIn("Sultan> the old court answers", w["answer"])
+            self.assertIn("model \n", w["answer"] + "\n")                  # no model reached it through its environment
+            detail = self.get("/api/agents/agent?id=court")
+            self.assertEqual((detail["runs"][0]["models"], detail["routing"]["roles"]), ({}, {}))
+            self.assertFalse([f for f in detail["memory"]])                 # the old court's memory line is no fact of the Court's
+        finally:
+            self.srv.request("POST", "/api/settings", {"roles": {"big": "", "fast": ""}})
 
 
 @unittest.skipIf(sys.platform == "win32", "a goal on this computer starts through env; on Windows agents work in WSL2")
@@ -1047,6 +1161,21 @@ class NightlyTidy(unittest.TestCase):
             # (home stays: when this test is the first to import the server, its own data folder is in there,
             # and the tests after this one in the same process still use it)
             shutil.rmtree(data, ignore_errors=True)
+
+
+class CourtMinutes(unittest.TestCase):
+    def test_the_courts_cap_is_its_time_limit_and_two_minutes(self):
+        home = tempfile.mkdtemp()
+        os.environ.setdefault("BYTEBUNKER_DATA", os.path.join(home, "data"))
+        os.environ.setdefault("BYTEBUNKER_CONFIG", os.path.join(home, "config.json"))
+        sys.path.insert(0, os.path.join(HERE, ".."))
+        import server
+        saved = server.CFG.get("agents")
+        server.CFG["agents"] = dict(saved or {}, run_timeout_s=3600)
+        try:
+            self.assertEqual(server.court_minutes(), 62)                    # the harness's own stop comes first
+        finally:
+            server.CFG["agents"] = saved
 
 
 class RackStatusTool(unittest.TestCase):

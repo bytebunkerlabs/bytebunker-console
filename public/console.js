@@ -76,8 +76,6 @@
     activeSkills: [],       // skills attached to the current chat (names)
     skillBodies: {},        // name -> body, fetched lazily and cached
     plugins: [],            // plugin list from /api/plugins
-    agentAbort: null,       // AbortController for a live agent run's stream
-    agentRun: null,         // the server's id for that run: Stop cancels it there
     agentDetail: null,      // {kind:"run"|"slave", id} shown in the right-hand pane
     hist: {},               // the agents worker's GPU and output traces (monitor nodes bring their own)
   };
@@ -1864,8 +1862,12 @@
     if (e.type === "racks" && state.screen === "recipes" && !$("add-rack-form")) renderRecipes();
   });
   onLive("runs", (e) => {
-    // a goal started elsewhere (another tab, a job, bb) shows up here
-    if (state.screen === "agents" && !state.streaming && e.type === "started" && (e.data || {}).kind === "agents") attachAgentRun();
+    // a goal started elsewhere (another tab, a job, bb, an agent) shows up here; one that ends joins the recent goals
+    const goalRun = (e.data || {}).kind === "agents" || ((e.data || {}).kind === "agent" && ((e.data || {}).meta || {}).shape === "goal");
+    if (state.screen === "agents" && goalRun && (e.type === "started" || e.type === "finished")) {
+      renderAgentSlaves();
+      if (e.type === "finished") fetch("/api/agents").then((r) => r.json()).then((d) => renderRecentGoals(d.recent || [])).catch(() => {});
+    }
     // a turn started elsewhere (bb, another tab) in the session open here
     const d = e.data || {};
     if (e.type === "started" && d.kind === "chat" && (d.meta || {}).session === state.session && !state.streaming) attachRunningTurn();
@@ -2990,17 +2992,21 @@
   function fmtWhen(ts) { if (!ts) return "\u2014"; const d = new Date(ts * 1000); return d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + " " + d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }); }
   function jobForm(existing) {
     const j = existing || {};
+    // a new job is one prompt: a goal on a schedule is a schedule of the Court (Agents, the Court, Setup). A job
+    // that runs a goal, made before 0.9.1, keeps running and keeps its type here; so does an agent's own
+    const goalJob = !!existing && j.kind === "agent";
     const card = document.createElement("div"); card.className = "card"; card.style.gap = "8px";
     const head = document.createElement("div"); head.className = "skill-head";
-    head.innerHTML = '<div class="skill-id"><b></b><span class="src mono">cron or every N minutes \u00b7 one prompt, or one goal for the agents</span></div>';
+    head.innerHTML = '<div class="skill-id"><b></b><span class="src mono"></span></div>';
+    head.querySelector(".src").textContent = "cron or every N minutes \u00b7 " + (goalJob ? "one goal for the agents" : "one prompt, with your tools and skills");
     head.querySelector("b").textContent = existing ? "Edit job" : "New job";
     const tgl = document.createElement("button"); tgl.type = "button"; tgl.className = existing ? "ghost-btn" : "solid-btn"; tgl.textContent = existing ? "Close" : "\uff0b New job";
     head.appendChild(tgl); card.appendChild(head);
     const form = document.createElement("div"); form.hidden = !existing; form.style.cssText = "display:flex;flex-direction:column;gap:8px";
     const name = inputEl("name"); name.value = j.name || "";
     const kind = document.createElement("select"); kind.className = "text-input";
-    for (const [v, l] of [["chat", "chat: one prompt, with tools and skills"], ["agent", "agent: a goal for the agents"]]) { const o = document.createElement("option"); o.value = v; o.textContent = l; kind.appendChild(o); }
-    kind.value = j.kind || "chat";
+    for (const [v, l] of [["chat", "chat: one prompt, with tools and skills"]].concat(goalJob ? [["agent", j.agent ? "agent: wakes " + j.agent : "agent: a goal for the agents"]] : [])) { const o = document.createElement("option"); o.value = v; o.textContent = l; kind.appendChild(o); }
+    kind.value = goalJob ? "agent" : "chat";
     const skind = document.createElement("select"); skind.className = "text-input";
     for (const [v, l] of [["cron", "cron expression"], ["interval", "every N minutes"]]) { const o = document.createElement("option"); o.value = v; o.textContent = l; skind.appendChild(o); }
     skind.value = (j.schedule || {}).kind || "cron";
@@ -3020,7 +3026,13 @@
     const cronRow = formRow("cron", cron), everyRow = formRow("every (minutes)", every);
     const sync = () => { const c = kind.value === "chat"; chatOnly.forEach((e) => e.hidden = !c); cronRow.hidden = skind.value !== "cron"; everyRow.hidden = skind.value !== "interval"; prompt.placeholder = c ? "What should the model do each time? Be concrete: what to look at, what to produce, where to write it." : "The goal for the agents, as you would type it on the Agents screen."; };
     kind.onchange = sync; skind.onchange = sync;
-    [formRow("name", name), formRow("type", kind), formRow("schedule", skind), cronRow, everyRow, formRow(kind.value === "chat" ? "prompt" : "goal", prompt)].concat(chatOnly).forEach((e) => form.appendChild(e));
+    const typeRow = formRow("type", kind); typeRow.hidden = !goalJob;
+    const toCourt = document.createElement("div"); toCourt.className = "hint"; toCourt.id = "job-court-hint"; toCourt.hidden = goalJob;
+    toCourt.appendChild(document.createTextNode("A goal for the agents on a schedule is a schedule of the Court. "));
+    const toCourtBtn = document.createElement("button"); toCourtBtn.type = "button"; toCourtBtn.className = "linky"; toCourtBtn.textContent = "Open the Court's schedules";
+    toCourtBtn.onclick = () => { go("agents"); agentsTab("agents"); openPA("court", "setup"); };
+    toCourt.appendChild(toCourtBtn);
+    [formRow("name", name), typeRow, toCourt, formRow("schedule", skind), cronRow, everyRow, formRow(kind.value === "chat" ? "prompt" : "goal", prompt)].concat(chatOnly).forEach((e) => form.appendChild(e));
     sync();
     const row = document.createElement("div"); row.style.cssText = "display:flex;gap:10px;align-items:center;flex-wrap:wrap";
     const save = document.createElement("button"); save.type = "button"; save.className = "solid-btn"; save.textContent = existing ? "Save changes" : "Create job";
@@ -4320,10 +4332,17 @@
     }
     card.textContent = "";
     card.oninput = card.onchange = () => { card.dataset.dirty = "1"; };
-    const court = JSON.parse(JSON.stringify(d.court || { roles: {} }));
-    court.roles = court.roles || {};
-    court.access = court.access || { folders: {}, mcp_servers: [] };
-    court.access.folders = court.access.folders || {}; court.access.mcp_servers = court.access.mcp_servers || [];
+    // what a hand wrote into the config (or a server that could not answer) draws the card all the same
+    const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+    if (!Array.isArray(d.defaults)) d.defaults = [];
+    const court = JSON.parse(JSON.stringify(isObj(d.court) ? d.court : { roles: {} }));
+    if (!isObj(court.roles)) court.roles = {};
+    if (!isObj(court.access)) court.access = { folders: {}, mcp_servers: [] };
+    if (!isObj(court.access.folders)) court.access.folders = {};
+    // a list of names; a config written by hand (or by an old version) may hold an object of settings
+    const shared = court.access.mcp_servers;
+    court.access.mcp_servers = Array.isArray(shared) ? shared : shared && typeof shared === "object" ? Object.keys(shared)
+      : typeof shared === "string" && shared.trim() ? [shared.trim()] : [];
     const defaultsById = Object.fromEntries((d.defaults || []).map((r) => [r.id, r]));
     // a role may hold data only if it never uses the network (the data could leave)
     const canHold = (rid, o) => { const b = defaultsById[rid] || defaultsById[o.base] || {}; return !o.network && !(b.network && o.network !== false); };
@@ -4656,7 +4675,9 @@
     b.appendChild(top);
     b.appendChild(mk("div", "purpose", r.purpose));
     const u = r.usage || {}, bud = r.budget || {};
-    const bits = [r.facts + " fact" + (r.facts === 1 ? "" : "s"), "runs today " + (u.runs || 0) + "/" + (bud.runs_day || 0)];
+    // the Court keeps no memory and has no budget: what it did today is its goals
+    const bits = r.id === "court" ? ["goals today " + (u.runs || 0)]
+      : [r.facts + " fact" + (r.facts === 1 ? "" : "s"), "runs today " + (u.runs || 0) + "/" + (bud.runs_day || 0)];
     if (r.last && (r.last.ended || r.last.started)) bits.push("last run " + paWhen(r.last.ended || r.last.started));
     for (const w of (r.wake || []).slice(0, 2)) bits.push("wakes on " + paWakeText(w));
     for (const c of r.channels || []) bits.push(c.kind + " " + (c.chat || c.to || ""));
@@ -4671,19 +4692,21 @@
   async function renderPA(listOnly) {
     let d = { agents: [] };
     try { d = await (await fetch("/api/agents/list")).json(); } catch (e) {}
-    state.pa.list = d.agents || []; state.pa.info = d;
+    // the app's own (the Court, the concierge) at the top, then yours
+    state.pa.list = (d.agents || []).slice().sort((x, y) => (y.builtin ? 1 : 0) - (x.builtin ? 1 : 0)); state.pa.info = d;
     const box = $("pa-list");
     if (!box) return;
     box.textContent = "";
-    const n = state.pa.list.length;
+    // the app's own (the Court, the concierge) are listed too; what is said of "your agents" counts the rest
+    const n = state.pa.list.filter((a) => !a.builtin).length;
     $("pa-sub").textContent = n ? n + " agent" + (n === 1 ? "" : "s") + " · each has a purpose, rules, a budget and a memory" : "each has a purpose, rules, a budget and a memory";
+    for (const r of state.pa.list) box.appendChild(paRow(r));
     if (!n) {
       const e = mk("div", "empty-state");
-      e.appendChild(mk("b", null, "No agents yet"));
-      e.appendChild(mk("span", null, "An agent keeps working between your visits: it remembers, wakes on a schedule or an ask, and answers where you asked. Start with one that watches something you check by hand today."));
+      e.appendChild(mk("b", null, "No agents of your own yet"));
+      e.appendChild(mk("span", null, "An agent keeps working between your visits: it remembers, wakes on a schedule or an ask, and answers where you asked. Start with one that watches something you check by hand today. A goal for the court is an ask of the Court."));
       box.appendChild(e);
     }
-    for (const r of state.pa.list) box.appendChild(paRow(r));
     if (n && d.goals && d.court_agent === false) {
       // the worker runs their goals, but its harness is older than this: say what is missing and where to fix it
       const old = mk("div", "hint"); old.id = "pa-old-worker";
@@ -4739,7 +4762,8 @@
         const row = mk("div", "pa-line"); row.dataset.pending = p.chat;
         row.appendChild(mk("span", "mono", p.chat));
         row.appendChild(mk("span", "hint", (p.title || p.from || "") + (p.text ? ": “" + p.text + "”" : "") + (p.count > 1 ? "  (" + p.count + " messages)" : "")));
-        const pick = mkSel(state.pa.list.filter((a) => a.id !== "concierge").map((a) => [a.id, a.name]).concat([["concierge", "the concierge (asks to no one in particular)"]]), (state.pa.list[0] || {}).id || "concierge");
+        // (offered first: your first agent, else the concierge; never the Court unless you pick it, as its asks are goals)
+        const pick = mkSel(state.pa.list.filter((a) => a.id !== "concierge").map((a) => [a.id, a.name]).concat([["concierge", "the concierge (asks to no one in particular)"]]), (state.pa.list.find((a) => !a.builtin) || {}).id || "concierge");
         pick.style.width = "170px";
         row.appendChild(pick);
         row.appendChild(mkBtn("Bind", "ghost-btn", async () => { try { await chPost({ action: "telegram_bind", chat: p.chat, agent: pick.value }); } catch (e) { fail(e); } renderPAChannels(); renderPA(true); }));
@@ -4863,11 +4887,14 @@
     if (!d) { const box = detailPane(id, "gone"); box.appendChild(mk("div", "hint", "This agent is no longer here.")); state.pa.open = null; return; }
     state.pa.detail = d;
     const a = d.agent, s = d.summary;
+    // the Court keeps no memory, and its rules are the court's own settings (the Settings tab)
+    const tabsOf = a.id === "court" ? PA_TABS.filter(([k]) => k !== "memory" && k !== "rules") : PA_TABS;
+    if (!tabsOf.some(([k]) => k === state.pa.tab)) state.pa.tab = "ask";
     const box = detailPane(a.name, a.id + "  ·  " + paStateOf(Object.assign({}, s, { run: (s.running || {}).run }))[0]);
     box.querySelector(".skill-head button").addEventListener("click", () => { state.pa.open = null; renderPA(true); });
     box.appendChild(mk("div", "skill-desc", a.purpose));
     const tabs = mk("div", "pa-tabs");
-    for (const [key, label] of PA_TABS) {
+    for (const [key, label] of tabsOf) {
       const n = key === "memory" ? d.memory.length : key === "inbox" ? d.inbox.filter((w) => ["new", "deferred", "parked", "running"].includes(w.state)).length : 0;
       const b = mkBtn(label + (n ? " " + n : ""), key === state.pa.tab ? "on" : "", () => openPA(id, key)); b.dataset.patab = key;
       tabs.appendChild(b);
@@ -4894,8 +4921,8 @@
     host.appendChild(card);
   }
   function paAskTab(body, d) {
-    const a = d.agent;
-    const ta = textareaEl("Ask " + a.name + "…", 3); ta.id = "pa-ask-text";
+    const a = d.agent, court = a.id === "court";
+    const ta = textareaEl(court ? "Describe the goal for the court…" : "Ask " + a.name + "…", 3); ta.id = "pa-ask-text";
     const opts = [["", "Auto"], ["chat", "Answer in one turn"]];
     if (state.pa.info.goals) opts.push(["goal", "Hand to the court"]);
     const shape = mkSel(opts, ""); shape.style.width = "170px"; shape.title = "Auto: it answers itself and hands big work to the court when the ask needs it";
@@ -4912,35 +4939,61 @@
     });
     go.id = "pa-ask-go";
     ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) go.click(); });
-    const line = mk("div", "pa-line"); line.appendChild(go); line.appendChild(shape);
-    line.appendChild(mkBtn("New thread", "linky", async () => { try { await paPost({ action: "new_thread", id: a.id }); note.textContent = "started over: its memory stays, this conversation does not"; } catch (e) { note.textContent = e.message; } }));
+    const line = mk("div", "pa-line"); line.appendChild(go);
+    if (!court) {
+      // (the Court runs every ask as a goal, and a goal is no conversation to start over)
+      line.appendChild(shape);
+      line.appendChild(mkBtn("New thread", "linky", async () => { try { await paPost({ action: "new_thread", id: a.id }); note.textContent = "started over: its memory stays, this conversation does not"; } catch (e) { note.textContent = e.message; } }));
+    }
     line.appendChild(note);
-    body.appendChild(ta); body.appendChild(line); body.appendChild(pre); body.appendChild(ans);
+    body.appendChild(ta); body.appendChild(line);
+    if (court) {
+      const n = mk("div", "hint"); n.id = "pa-court-note";
+      if (state.pa.info && state.pa.info.goals === false) n.appendChild(mkBtn("Agents are off: set them up →", "linky", showPlane));
+      else n.textContent = "Each ask is a goal: the master plans, sandboxed workers do the parts, and the answer comes back here. Its master, models, roles and access are on the Settings tab; Wrap up and Stop show while it works.";
+      body.appendChild(n);
+    }
+    body.appendChild(pre); body.appendChild(ans);
     // what it is doing now, or its last answer
     const live = d.inbox.find((w) => w.state === "running" && w.run);
     const last = d.inbox.find((w) => ["done", "error"].includes(w.state) && w.run) || d.inbox[0];
-    if (live) paFollow(a.id, live.id, live.run);
+    if (live) paFollow(a.id, live.id, live.run, live.shape === "goal");
     else if (last) fetch("/api/agents/wake?id=" + a.id + "&wake=" + last.id).then((r) => r.json()).then((x) => { if (state.pa.open === a.id && $("pa-answer") === ans && !ans.childNodes.length) paShowAnswer(ans, x.wake, a); }).catch(() => {});
   }
   // an ask was accepted: follow its run when it has one, else say why it waits (and follow it when it starts)
   function paWatch(r) {
     const note = $("pa-ask-note");
-    if (r.run) { if (note) note.textContent = ""; paFollow(r.agent, r.wake, r.run); return; }
+    if (r.run) { if (note) note.textContent = ""; paFollow(r.agent, r.wake, r.run, r.shape === "goal"); return; }
     state.pa.waiting = { agent: r.agent, wake: r.wake };
-    if (note) note.textContent = r.state === "new" ? "next in line: it starts when its current run ends" : (r.state || "waiting") + (r.why ? ": " + r.why : "");
+    if (note) note.textContent = r.state === "new" ? (r.agent === "court" ? "next in line: it starts when the worker takes another goal"
+      : "next in line: it starts when its current run ends") : (r.state || "waiting") + (r.why ? ": " + r.why : "");
   }
-  function paFollow(aid, wid, rid) {
+  function paFollow(aid, wid, rid, isGoal) {
     const pre = $("pa-stream"), ans = $("pa-answer");
     if (!pre || state.pa.open !== aid) return;
     if (state.pa.es) { try { state.pa.es.close(); } catch (e) {} }
     state.pa.waiting = null;
     pre.hidden = false; pre.textContent = ""; ans.textContent = "";
+    // a goal at work: Wrap up (the master answers with what it has) and Stop
+    const old = $("pa-run-ctl"); if (old) old.remove();
+    let ctl = null;
+    if (aid === "court" || isGoal) {
+      ctl = mk("div", "pa-line"); ctl.id = "pa-run-ctl";
+      ctl.appendChild(wrapButton(rid));
+      const stop = mkBtn("Stop", "ghost-btn", async () => {
+        stop.disabled = true;
+        try { await paPost({ action: "cancel_wake", id: aid, wake: wid }); } catch (e) { stop.disabled = false; }
+      });
+      stop.id = "pa-run-stop"; ctl.appendChild(stop);
+      pre.parentNode.insertBefore(ctl, pre);
+    }
     const draw = runPane(pre);
     state.pa.es = followRun(rid, (e) => {
       if (!document.body.contains(pre)) return;
       draw(e);
       if (e.topic === "runs" && e.type === "finished") {
         state.pa.es = null;
+        if (ctl) ctl.remove();
         fetch("/api/agents/wake?id=" + aid + "&wake=" + wid).then((r) => r.json()).then((x) => {
           if (state.pa.open !== aid || !document.body.contains(ans)) return;
           if ((x.wake || {}).answer) pre.hidden = true;
@@ -5073,8 +5126,55 @@
     }
   }
 
+  // "telegram:123, mail:you@example.com" as the channels an agent reports on, and back
+  const paChannels = (text) => text.split(/[,\s]+/).filter(Boolean).map((c) => { const i = c.indexOf(":"); const kind = i < 0 ? c : c.slice(0, i), where = i < 0 ? "" : c.slice(i + 1); return kind === "telegram" ? { kind, chat: where } : kind === "mail" ? { kind, to: where } : { kind }; });
+  const paChannelsText = (a) => (a.channels || []).filter((c) => c.kind !== "app").map((c) => c.kind + ":" + (c.chat || c.to || "")).join(", ");
+  // The Court's Setup: when it asks itself a goal, and where the answer goes. What its goals run with (the
+  // master, models, roles, access, the minutes a goal may take) is the court's own, on the Settings tab
+  function courtSetupTab(body, d) {
+    const a = d.agent;
+    body.appendChild(mk("div", "hint", "A schedule here asks the Court a goal at those times, as you would. Its master, models, roles and access, and the minutes a goal may take, are on the Settings tab."));
+    const chans = inputEl("telegram:123456789   (empty: the app)"); chans.value = paChannelsText(a); chans.id = "court-channels";
+    body.appendChild(formRow("channels: where a scheduled goal's answer goes (the app, or a Telegram chat)", chans));
+    body.appendChild(mk("div", "glabel", "Schedules"));
+    const wakes = mk("div"); wakes.style.cssText = "display:flex;flex-direction:column;gap:8px"; wakes.id = "court-wakes";
+    const hint = { cron: "0 7 * * 1-5", interval: "240" };
+    const addWake = (w) => {
+      const row = mk("div", "pa-line pa-wakerow");
+      const kind = mkSel([["cron", "cron"], ["interval", "every N minutes"]], w.kind === "interval" ? "interval" : "cron"); kind.style.width = "150px"; kind.dataset.f = "kind";
+      const spec = inputEl(hint[kind.value]); spec.value = w.kind === "interval" ? String(w.every_min || "") : (w.cron || ""); spec.style.flex = "1"; spec.dataset.f = "spec";
+      const prompt = inputEl("the goal, each time"); prompt.value = w.prompt || ""; prompt.style.flex = "1 1 100%"; prompt.dataset.f = "prompt";
+      kind.onchange = () => { spec.placeholder = hint[kind.value]; };
+      row.appendChild(kind); row.appendChild(spec);
+      row.appendChild(mkBtn("remove", "linky", () => row.remove()));
+      row.appendChild(prompt);
+      row.dataset.orig = JSON.stringify(w);
+      wakes.appendChild(row);
+    };
+    for (const w of a.wake || []) addWake(w);
+    body.appendChild(wakes);
+    body.appendChild(mkBtn("Add a schedule", "ghost-btn", () => addWake({ kind: "cron" })));
+    const readWakes = () => [...wakes.children].map((row) => {
+      const kind = row.querySelector('[data-f="kind"]').value, spec = row.querySelector('[data-f="spec"]').value.trim(), prompt = row.querySelector('[data-f="prompt"]').value.trim();
+      const orig = JSON.parse(row.dataset.orig || "{}");
+      const w = orig.kind === kind ? Object.assign({}, orig) : { kind };
+      if (kind === "cron") w.cron = spec; else w.every_min = parseInt(spec, 10) || 0;
+      if (prompt) w.prompt = prompt; else delete w.prompt;
+      return w;
+    });
+    const note = mk("span", "hint");
+    const line = mk("div", "pa-line");
+    line.appendChild(mkBtn("Save", "solid-btn", async () => {
+      try { await paPost({ action: "save", agent: { id: a.id, channels: paChannels(chans.value), wake: readWakes() } }); note.style.color = ""; note.textContent = "saved"; await renderPA(true); openPA(a.id, "setup"); }
+      catch (e) { note.textContent = e.message; note.style.color = "var(--err)"; }
+    }));
+    line.appendChild(mkBtn(a.enabled === false ? "Switch on" : "Switch off", "ghost-btn", async () => { try { await paPost({ action: a.enabled === false ? "enable" : "disable", id: a.id }); } catch (e) { alert(e.message); } await renderPA(true); openPA(a.id, "setup"); }));
+    line.appendChild(note); body.appendChild(line);
+    if (d.jobs.length) body.appendChild(mk("div", "hint", d.jobs.length + " job" + (d.jobs.length === 1 ? "" : "s") + " of the Court on the Jobs screen"));
+  }
   function paSetupTab(body, d) {
     const a = d.agent;
+    if (a.id === "court") return courtSetupTab(body, d);
     const name = inputEl("name"); name.value = a.name;
     const purpose = textareaEl("purpose", 3); purpose.value = a.purpose;
     const instr = textareaEl("Standing instructions (optional): how it should work, what a report looks like.", 3); instr.value = a.instructions || "";
@@ -5103,7 +5203,7 @@
     body.appendChild(two);
     // where it reports, and what wakes it
     body.appendChild(mk("div", "glabel", "Channels and wakes"));
-    const chans = inputEl("telegram:123456789, mail:you@example.com   (empty: the app)"); chans.value = (a.channels || []).filter((c) => c.kind !== "app").map((c) => c.kind + ":" + (c.chat || c.to || "")).join(", ");
+    const chans = inputEl("telegram:123456789, mail:you@example.com   (empty: the app)"); chans.value = paChannelsText(a);
     body.appendChild(formRow("channels: where it reports when nobody asked", chans));
     const wakes = mk("div"); wakes.style.cssText = "display:flex;flex-direction:column;gap:8px";
     const KINDS = [["cron", "cron"], ["interval", "every N minutes"], ["rack", "the rack"], ["mail", "mail"], ["poller", "a feed"], ["folder", "a folder"]];
@@ -5150,7 +5250,7 @@
         id: a.id, name: name.value.trim(), purpose: purpose.value.trim(), instructions: instr.value.trim(), shape: shape.value,
         roles: { master: roleSel.master.value, thinking: roleSel.thinking.value, fast: roleSel.fast.value }, needs: n,
         skills: split(skills.value), access: Object.assign({}, a.access || {}, { mcp_servers: split(servers.value) }),
-        channels: split(chans.value).map((c) => { const i = c.indexOf(":"); const kind = i < 0 ? c : c.slice(0, i), where = i < 0 ? "" : c.slice(i + 1); return kind === "telegram" ? { kind, chat: where } : kind === "mail" ? { kind, to: where } : { kind }; }),
+        channels: paChannels(chans.value),
         wake: readWakes(),
       };
       try { await paPost({ action: "save", agent }); note.style.color = ""; note.textContent = "saved"; await renderPA(true); openPA(a.id, "setup"); }
@@ -5191,8 +5291,12 @@
     paSoon();
     const w = state.pa.waiting;
     if (w && d.agent === w.agent && d.id === w.wake && e.type === "state") {
-      if (d.run && d.state === "running") paFollow(w.agent, w.wake, d.run);
+      if (d.run && d.state === "running") paFollow(w.agent, w.wake, d.run, d.shape === "goal");
       else { const note = $("pa-ask-note"); if (note && d.state !== "new") note.textContent = d.state + (d.why ? ": " + d.why : ""); }
+    } else if (e.type === "state" && d.state === "running" && d.run && state.screen === "agents" && state.pa.open === d.agent &&
+               state.pa.tab === "ask" && !state.pa.es) {
+      // a run of the agent open here that was asked elsewhere (bb, Telegram, its schedule): followed here too
+      paFollow(d.agent, d.id, d.run, d.shape === "goal");
     }
     if (state.screen === "agents" && state.pa.open === d.agent && state.pa.tab === "inbox" && e.type === "state") openPA(d.agent, "inbox");
   });
@@ -5243,16 +5347,16 @@
     }, 1500);
   }
 
-  // Agents has three tabs: Agents (the ones that persist), Master (run a goal through the court, watch it)
-  // and Settings (where agents work, the master's setup)
+  // Agents has two tabs: Agents (the ones that persist, the Court among them: a goal through the court is
+  // an ask of the Court) and Settings (where agents work, the court's setup)
   try { state.agentsTab = localStorage.getItem("bb.agentsTab") || "agents"; } catch (e) { state.agentsTab = "agents"; }
   function agentsTab(tab) {
+    if (tab !== "settings") tab = "agents";          // (a Master tab remembered from before 0.9.1 is the Court now)
     state.agentsTab = tab;
     try { localStorage.setItem("bb.agentsTab", tab); } catch (e) {}
     for (const b of document.querySelectorAll("#agents-tabs button")) b.classList.toggle("on", b.dataset.atab === tab);
     for (const el of document.querySelectorAll("#screen-agents .agents-left > [data-apane]")) {
-      if (el.id === "agents-one-machine" && el.dataset.off === "1") { el.hidden = true; continue; }
-      el.hidden = el.dataset.apane !== tab;
+      el.hidden = el.dataset.off === "1" || el.dataset.apane !== tab;      // (off: a card that has nothing to say here)
     }
   }
   for (const b of document.querySelectorAll("#agents-tabs button")) b.onclick = () => agentsTab(b.dataset.atab);
@@ -5262,24 +5366,12 @@
     const c = $("agents-plane");
     if (c) { c.scrollIntoView({ behavior: "smooth", block: "start" }); c.classList.remove("flash"); void c.offsetWidth; c.classList.add("flash"); }
   }
-  function agentsSummary(d) {
-    const el = $("agents-summary"); el.textContent = "";
-    const line = document.createElement("div"); line.className = "sum-line";
-    const who = document.createElement("b"); who.textContent = d.master_name || "Your master agent"; line.appendChild(who);
-    const where = document.createElement("span"); where.className = "deploy-meta";
-    where.textContent = !d.enabled ? "agents are off" : "works on " + (d.mode === "ssh" ? d.host : "this computer") +
-      ((d.court_models || {}).master ? "  ·  master " + d.court_models.master : "") + ((d.court_models || {}).fast ? "  ·  minions " + d.court_models.fast : "");
-    line.appendChild(where);
-    const set = document.createElement("button"); set.type = "button"; set.className = "linky"; set.textContent = d.enabled ? "Settings" : "Set up agents";
-    set.onclick = d.enabled ? () => agentsTab("settings") : showPlane; line.appendChild(set);
-    el.appendChild(line);
-  }
   async function renderAgents() {
     renderPA();
     if (state.pa.open && state.pa.tab !== "rules" && state.pa.tab !== "setup") openPA(state.pa.open, state.pa.tab);
     let d = {};
     try { d = await (await fetch("/api/agents")).json(); } catch (e) {}
-    agentsSummary(d);
+    state.agents = d;
     $("agents-sub").textContent = d.enabled
       ? (d.mode === "ssh" ? "working on " + d.host : "working on this computer")
       : "off";
@@ -5290,8 +5382,8 @@
     const modelHosts = [...new Set(gws.map((g) => hostOf(g.url)))];
     let warn = $("agents-one-machine");
     if (!warn) {
-      warn = document.createElement("div"); warn.id = "agents-one-machine"; warn.className = "card agents-warn"; warn.dataset.apane = "master";
-      $("agents-topology").parentNode.insertBefore(warn, $("agents-topology"));
+      warn = document.createElement("div"); warn.id = "agents-one-machine"; warn.className = "card agents-warn"; warn.dataset.apane = "agents";
+      $("pa-models").parentNode.insertBefore(warn, $("pa-models"));
     }
     const one = modelHosts.length <= 1 || d.mode === "local" || (d.host && modelHosts.includes(d.host));
     warn.dataset.off = one ? "" : "1";
@@ -5391,38 +5483,36 @@
       sel.value = d[sel.dataset.key] || "";
     }
 
-    $("agent-run").disabled = !d.enabled || state.streaming;
     state.agentsOn = !!d.enabled;
-    const note = $("agent-launch-note"); note.textContent = "";
-    if (!d.enabled) {
-      const go = document.createElement("button"); go.type = "button"; go.className = "linky"; go.textContent = "Agents are off: set them up \u2192";
-      go.onclick = showPlane; note.appendChild(go);
-    }
-    if (d.enabled && !state.streaming) attachAgentRun();
-
     renderAgentSlaves();
+    renderRecentGoals(d.recent || []);
+  }
 
+  // Every goal of the last two weeks, whoever asked it (the Court, an agent, bb, a job): its whole log a click away
+  function renderRecentGoals(recent) {
     const runs = $("agents-runs");
+    if (!runs) return;
     runs.textContent = "";
-    if (!(d.recent || []).length) {
-      runs.innerHTML = "<div class='empty-state'><b>No runs yet</b><span>Launched goals show here. Click a run to read its full log. Each run is also written to the trace log for the training export.</span></div>";
-    } else {
-      for (const r of d.recent) {
-        const card = document.createElement("div");
-        card.className = "card run-card";
-        card.style.gap = "6px"; card.style.cursor = "pointer";
-        const top = document.createElement("div");
-        top.className = "skill-head";
-        top.innerHTML = "<b style='font-size:13px;font-weight:500'></b><span class='src mono'></span>";
-        top.children[0].textContent = (r.goal || "").slice(0, 120) || "(no goal)";
-        top.children[1].textContent = (r.killed ? r.killed : ("exit " + r.exit)) + " · " + (r.lines || 0) + " lines";
-        const when = document.createElement("div");
-        when.className = "skill-tags mono";
-        when.textContent = (r.host || "") + " · " + relTime((r.ts || 0) * 1000) + (r.id ? "  ·  click to read" : "");
-        card.appendChild(top); card.appendChild(when);
-        if (r.id) card.onclick = () => openRunLog(r.id);
-        runs.appendChild(card);
-      }
+    if (!recent.length) {
+      runs.innerHTML = "<div class='empty-state'><b>No goals yet</b><span>Each goal shows here, the Court's or an agent's. Click one to read its full log.</span></div>";
+      return;
+    }
+    const whose = (via) => !via || via === "app" ? "bb" : String(via).startsWith("agent:") ? String(via).slice(6) : String(via).startsWith("job:") ? "a job" : String(via);
+    for (const r of recent) {
+      const card = document.createElement("div");
+      card.className = "card run-card";
+      card.style.gap = "6px"; card.style.cursor = "pointer";
+      const top = document.createElement("div");
+      top.className = "skill-head";
+      top.innerHTML = "<b style='font-size:13px;font-weight:500'></b><span class='src mono'></span>";
+      top.children[0].textContent = (r.goal || "").slice(0, 120) || "(no goal)";
+      top.children[1].textContent = (r.killed ? r.killed : ("exit " + r.exit)) + " · " + (r.lines || 0) + " lines";
+      const when = document.createElement("div");
+      when.className = "skill-tags mono";
+      when.textContent = whose(r.via) + " · " + (r.host || "") + " · " + relTime((r.ts || 0) * 1000) + (r.id ? "  ·  click to read" : "");
+      card.appendChild(top); card.appendChild(when);
+      if (r.id) { card.dataset.run = r.id; card.onclick = () => openRunLog(r.id); }
+      runs.appendChild(card);
     }
   }
 
@@ -5435,7 +5525,7 @@
     head.querySelector(".src").textContent = sub || "";
     head.querySelector("button").onclick = () => {
       state.agentDetail = null;
-      box.innerHTML = "<div class='empty-state'><b>Nothing open</b><span>Click a run or an agent on the left to read it here.</span></div>";
+      box.innerHTML = "<div class='empty-state'><b>Nothing open</b><span>Click an agent, a goal or a worker of the court to read it here.</span></div>";
     };
     box.appendChild(head);
     return box;
@@ -5443,14 +5533,14 @@
 
   async function openRunLog(id) {
     state.agentDetail = { kind: "run", id };
-    const box = detailPane("run " + id, "loading\u2026");
+    const box = detailPane("goal " + id, "loading…");
     try {
       const d = await (await fetch("/api/agents/log?id=" + encodeURIComponent(id))).json();
       if (d.error) { box.appendChild(document.createTextNode("error: " + d.error)); return; }
-      box.querySelector(".src").textContent = (d.host || "") + "  \u00b7  " + (d.killed ? d.killed : "exit " + d.exit) +
-        "  \u00b7  " + (d.output || []).length + " lines";
+      box.querySelector(".src").textContent = (d.host || "") + "  ·  " + (d.killed ? d.killed : "exit " + d.exit) +
+        "  ·  " + (d.output || []).length + " lines";
       const g = document.createElement("div"); g.className = "skill-desc"; g.textContent = d.goal || ""; box.appendChild(g);
-      const pre = document.createElement("pre"); pre.className = "skill-body";
+      const pre = document.createElement("pre"); pre.className = "skill-body"; pre.id = "run-log";
       pre.textContent = (d.output || []).join("\n") || "(no output recorded)";
       box.appendChild(pre);
     } catch (e) { box.appendChild(document.createTextNode("error: " + e.message)); }
@@ -5544,10 +5634,34 @@
     return card;
   }
 
+  // Wrap up: the master answers now with what it has (unlike Stop, you still get an answer)
+  function wrapButton(run, wrapping) {
+    const b = mkBtn(wrapping ? "Wrapping up…" : "Wrap up", "ghost-btn", async () => {
+      b.disabled = true;
+      try {
+        const r = await (await fetch("/api/agents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "wrapup", run }) })).json();
+        b.textContent = r.ok ? "Wrapping up…" : (r.error || "could not ask");
+      } catch (e) { b.disabled = false; }
+    });
+    b.disabled = !!wrapping; b.dataset.wrap = run;
+    b.title = "The master answers now with what it has: no new workers";
+    return b;
+  }
+
+  // What the court is doing, on the Agents tab: the goal running now (the Court's, or another agent's), else
+  // the last one. While one runs it looks again every few seconds, and so does a worker open on the right
   async function renderAgentSlaves() {
     const box = $("agents-slaves");
     let d = { ok: false };
     try { d = await (await fetch("/api/agents/slaves")).json(); } catch (e) {}
+    const live = $("agents-live");
+    if (live) { live.dataset.off = state.agentsOn === false ? "1" : ""; live.hidden = live.dataset.off === "1" || state.agentsTab !== "agents"; }
+    clearTimeout(state.slavesTimer);
+    if (d.running) state.slavesTimer = setTimeout(() => {
+      if (state.screen !== "agents") return;
+      renderAgentSlaves();
+      if (state.agentDetail && state.agentDetail.kind === "slave") openSlaveDetail(state.agentDetail.id, true);
+    }, 5000);
     box.textContent = "";
     box.appendChild(answerCard(d));
     // The master's own decisions, live: spawns, waits, results collected,
@@ -5568,6 +5682,8 @@
         const mins = (x) => Math.round((x || 0) / 60);
         st.textContent = g.wrapping ? "\u25c6 wrapping up" : "\u25c6 deciding"; st.classList.add("live-dot");
         if (g.round) mh.querySelector(".src").textContent = "round " + g.round + "  \u00b7  " + mins(g.elapsed_s) + (g.deadline_s ? " of " + mins(g.deadline_s) : "") + " min  \u00b7  workers " + (g.done || 0) + " of " + (g.spawned || 0) + " done" + (g.running ? ", " + g.running + " running" : "");
+        const run = ((d.goals || [])[0] || {}).run;
+        if (run) mh.appendChild(wrapButton(run, g.wrapping));
       }
       else { st.textContent = ended ? "\u2713 answered" + (last.ts ? " \u00b7 " + relTime(last.ts * 1000) : "") : "idle"; mc.classList.remove("live-card"); }
       mc.appendChild(mh);
@@ -5603,6 +5719,13 @@
       box.appendChild(card);
     }
     if (!d.ok || (!(d.slaves || []).length && !(d.live || []).length)) {
+      if (d.running) {
+        // a goal has started and no worker yet: say so under what the master has decided so far
+        const n = document.createElement("div"); n.className = "hint"; n.id = "court-live-wait";
+        n.textContent = "A goal is running: the workers its master spawns show here as they start.";
+        box.appendChild(n);
+        return;
+      }
       box.innerHTML = "<div class='empty-state'><b>No agent activity yet</b><span>" +
         (state.agentsOn === false ? "Agents are off: pick where they work in Settings." :
          d.error && /No such file/.test(d.error) ? "Nothing has run on this worker yet." :
@@ -5702,113 +5825,6 @@
   function minionPoolValue() {
     return [...document.querySelectorAll("#minion-pool input[type=checkbox]:checked")].map((cb) => ({
       model: cb.dataset.model, slots: parseInt(cb.parentElement.querySelector(".pool-slots").value, 10) || 4 }));
-  }
-
-  async function runAgent() {
-    const goal = $("agent-goal").value.trim();
-    if (!goal || state.streaming) return;
-    await followAgentRun((signal) => fetch("/api/agents", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ goal }), signal,
-    }));
-  }
-
-  // A goal runs on the server, not in this tab: closing or reloading the tab
-  // leaves it going, and opening the Agents screen again re-attaches to it.
-  async function attachAgentRun() {
-    if (state.streaming) return;
-    let d = { runs: [] };
-    try { d = await (await fetch("/api/runs?kind=agents&limit=5")).json(); } catch (e) { return; }
-    const live = (d.runs || []).find((r) => r.state === "running" || r.state === "queued");
-    if (!live || state.streaming) return;
-    await followAgentRun((signal) => fetch("/api/runs/" + encodeURIComponent(live.id) + "/events?format=data", { signal }),
-                         "following the goal already running: " + (live.title || live.id));
-  }
-
-  async function followAgentRun(open, banner) {
-    const out = $("agent-stream");
-    out.hidden = false; out.textContent = "";
-    state.streaming = true;
-    state.agentRun = null;
-    $("agent-run").disabled = true;
-    $("agent-stop").hidden = false;
-    $("agent-stop").disabled = false;
-    $("agent-wrap").hidden = false;
-    $("agent-wrap").disabled = false;
-    $("agent-wrap").textContent = "Wrap up";
-    const ctl = new AbortController();
-    state.agentAbort = ctl;
-    const append = (t) => { out.textContent += t + "\n"; out.scrollTop = out.scrollHeight; };
-    if (banner) append("\u2014 " + banner + " \u2014");
-    const liveTimer = setInterval(() => {
-      if (state.screen !== "agents") return;
-      renderAgentSlaves();
-      if (state.agentDetail && state.agentDetail.kind === "slave") openSlaveDetail(state.agentDetail.id, true);
-    }, 5000);
-    let attachTo = null;
-    try {
-      const r = await open(ctl.signal);
-      if (r.status === 409) {
-        const x = await r.json().catch(() => ({}));
-        if (x.run) attachTo = x.run; else append("error: " + (x.error || "busy"));
-      } else if (!r.ok) { append("error: " + upstreamText(await r.text())); }
-      else {
-        const reader = r.body.getReader();
-        const dec = new TextDecoder();
-        let buf = "";
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buf += dec.decode(value, { stream: true });
-          const parts = buf.split("\n");
-          buf = parts.pop();
-          for (const ln of parts) {
-            if (!ln.startsWith("data:")) continue;
-            let o; try { o = JSON.parse(ln.slice(5).trim()); } catch (e) { continue; }
-            if (o.run) { state.agentRun = o.run; continue; }
-            if (o.phase === "start") append("— launching on " + o.host + " (" + o.mode + (o.isolated ? ", isolated" : ", NOT isolated") + ") —");
-            else if (o.job) { append("\u2014 job filed: " + o.job.name + " \u2014"); }
-            else if (o.phase === "done") append("— finished: " + (o.killed ? o.killed : "exit " + o.exit) + " —");
-            else if (o.error) append("error: " + o.error);
-            else if (o.line != null) append(o.line);
-          }
-        }
-      }
-    } catch (e) {
-      if (e.name !== "AbortError") append("error: " + e.message);
-    } finally {
-      clearInterval(liveTimer);
-      state.streaming = false;
-      state.agentAbort = null;
-      state.agentRun = null;
-      $("agent-run").disabled = false;
-      $("agent-stop").hidden = true;
-      $("agent-wrap").hidden = true;
-      if (!attachTo) renderAgents();
-    }
-    if (attachTo) {
-      await followAgentRun((signal) => fetch("/api/runs/" + encodeURIComponent(attachTo) + "/events?format=data", { signal }),
-                           "a goal is already running; one runs at a time. Following it");
-    }
-  }
-
-  // Wrap up: the master answers now with what it has (unlike Stop, you still get an answer)
-  $("agent-wrap").onclick = async () => {
-    const b = $("agent-wrap"); b.disabled = true;
-    try {
-      const r = await (await fetch("/api/agents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "wrapup" }) })).json();
-      b.textContent = r.ok ? "Wrapping up\u2026" : (r.error || "could not ask");
-    } catch (e) { b.disabled = false; }
-  };
-  async function stopAgentRun() {
-    // the goal runs on the server: stop it there; the stream ends when the worker has stopped it
-    if (state.agentRun) {
-      $("agent-stop").disabled = true;
-      try {
-        await fetch("/api/runs/" + encodeURIComponent(state.agentRun) + "/cancel",
-                    { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-      } catch (e) { $("agent-stop").disabled = false; }
-    } else if (state.agentAbort) state.agentAbort.abort();
   }
 
   function renderServers(status, cfg) {
@@ -6744,8 +6760,6 @@
   }
 
   $("export-all").onclick = () => openOut("/api/export");
-  $("agent-run").onclick = runAgent;
-  $("agent-stop").onclick = stopAgentRun;
   $("master-save").onclick = saveMaster;
   $("export-good").onclick = () => openOut("/api/export?rated=up");
   $("new-chat").onclick = newChat;

@@ -1114,15 +1114,17 @@ def _when(ts):
 
 
 def agents_ls(srv, out):
-    rows = srv.get("/api/agents/list")["agents"]
-    if not rows:
-        out.say('no agents yet: bb agents new ops --purpose "Keeps the rack serving."')
-        return EXIT_OK
-    out.say(table([[r["id"], r["name"], _agent_state(r), r["facts"],
-                    "%d/%d" % (r["usage"]["runs"], (r.get("budget") or {}).get("runs_day") or 0),
-                    ago((r.get("last") or {}).get("ended") or (r.get("last") or {}).get("started")),
-                    r["purpose"]] for r in rows],
-                  ["agent", "name", "state", "facts", "runs today", "last run", "purpose"]))
+    # the app's own agents (the Court, the concierge) first, as the app lists them; the Court has no budget
+    rows = sorted(srv.get("/api/agents/list")["agents"], key=lambda r: not r.get("builtin"))
+    if rows:
+        out.say(table([[r["id"], r["name"], _agent_state(r), r["facts"],
+                        "%d" % r["usage"]["runs"] if r["id"] == "court" else
+                        "%d/%d" % (r["usage"]["runs"], (r.get("budget") or {}).get("runs_day") or 0),
+                        ago((r.get("last") or {}).get("ended") or (r.get("last") or {}).get("started")),
+                        r["purpose"]] for r in rows],
+                      ["agent", "name", "state", "facts", "runs today", "last run", "purpose"]))
+    if not any(not r.get("builtin") for r in rows):
+        out.say('no agents of your own yet: bb agents new ops --purpose "Keeps the rack serving."')
     return EXIT_OK
 
 

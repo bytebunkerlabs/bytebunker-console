@@ -7,7 +7,7 @@ summary: Agents that persist: a purpose, rules, a budget and a memory, on your o
 ---
 An agent keeps working between your visits. It has a purpose, rules about what it may do alone, a budget, and a memory it reads when it wakes and writes when it learns something. An ask, a schedule, a chat on your phone, a mail, a feed or the rack itself wakes it; it answers where the ask came from. Its models are picked from what is serving at that moment.
 
-Agents has three tabs: **Agents**, for the ones that persist; **Master**, to hand one goal to the court of sandboxed workers and follow it; and **Settings**, for where agents work, the master and the court.
+Agents has two tabs: **Agents**, for the ones that persist (the built-in **Court** among them, which hands a goal to the court of sandboxed workers), and **Settings**, for where agents work, the master and the court.
 
 ## Make an agent
 
@@ -90,11 +90,13 @@ Connecting a worker by hand (an SSH address and **Test**) is still there, folded
 
 ## Run a goal
 
-On the **Master** tab, type the goal and press **Run**. This is the court without an agent around it: no memory, no rules of its own, one answer. It runs on the server: closing or reloading this tab does not stop it, and opening Agents again follows it. **Stop** ends it on the worker. From a terminal: `bb agents "goal"`, `bb agents stop`.
+Ask the **Court**, a built-in agent at the top of the list: open it and type the goal in **Ask**. Every ask of it is a goal for the court, with the court's own settings on the Settings tab (the master, the models of your roles, the court's roles and access, the minutes a goal may take). It has no memory, no budget and no quiet hours, and nothing in its own rules: one goal, one answer. Its panel follows the goal as it runs, with **Wrap up** (the master answers now with what it has) and **Stop**; closing or reloading the page does not stop it, and opening the Court again follows it, as does an open panel when the goal was asked elsewhere. While a goal runs, **What the court is doing** under the list shows the master's decisions and each worker; under it, **Recent goals** lists every goal of the last two weeks, whoever asked it, and a click opens its whole log. From a terminal: `bb agents ask court "goal"`, or `bb agents "goal"` and `bb agents stop`, which run it without the Court's inbox.
 
-One goal runs at a time from this tab; a second one is refused with the one that is running. Your agents' own goals run beside it, two at once by default.
+Only you start the Court's goals: an ask from this app, `bb`, a Telegram chat you bound to it, or its own schedule. Its workers act with the access you set for your own goals, so a mail, a feed, a dropped file or another agent never reaches it (an agent hands big work to the court with its own `start_goal`). To run a goal on a schedule, give the Court one in its **Setup**: cron or every N minutes, and the goal. A recurring goal its master files becomes one of its schedules too. A scheduled goal's answer goes to the app, or to a Telegram chat named in its Setup. The Court is built in: it cannot be removed, only switched off.
 
-A goal that ends without an answer says how it ended and why (it timed out, it was stopped, the master failed). A goal on this computer stops cleanly when you quit or restart the app, instead of running on with no one to report to.
+Goals queue for the worker's slots, two at once by default, the Court's and your agents' alike.
+
+A goal that ends without an answer says how it ended and why (it timed out, it was stopped, the master failed). A goal on this computer stops cleanly when you quit or restart the app, instead of running on with no one to report to. A goal of the Court's that the app was running when it stopped is not started again when the app comes back: it ends, and says so where it was asked. An agent's own goal starts again.
 
 ## Spread the minions over several machines
 

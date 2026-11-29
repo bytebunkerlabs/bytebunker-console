@@ -56,6 +56,16 @@ class CourtAccess(unittest.TestCase):
         self.assertTrue(names["pg"]["ok_name"])
         self.assertFalse(names["my_server"]["ok_name"])          # "_" would break server__tool names
 
+    def test_shared_servers_written_as_an_object_or_one_name_are_names(self):
+        # an older config held them as an object of settings; a hand may write one name as a string
+        for written in ({"pg": {"command": "npx"}}, "pg", ["pg", "pg", " ", 3]):
+            self.assertEqual(sorted(set(agents.server_names(written))), ["pg"], written)
+            c = agents.clean_court({"roles": {"khazin": {"mcp": ["pg__*"]}}, "access": {"mcp_servers": written}})
+            self.assertEqual(c["access"]["mcp_servers"], ["pg"], written)
+            run = agents.court_for_run({"roles": {}, "access": {"mcp_servers": written}}, {"court": True, "access": True}, MCP)
+            self.assertEqual(sorted(run["access"]["mcp_servers"]), ["pg"], written)
+        self.assertEqual((agents.server_names(None), agents.server_names(5)), ([], []))
+
 
 if __name__ == "__main__":
     unittest.main()

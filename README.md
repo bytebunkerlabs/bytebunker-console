@@ -294,8 +294,8 @@ on every push.
 ## Agents (the harness)
 
 The **Agents** screen launches your agent harness (`bytebunker-agents`) on a
-goal and streams the Master's progress, while the console itself runs no agent
-code. This follows the separation NVIDIA's agentic-safety guidance calls for —
+goal (an ask of the built-in **Court**, or an agent's own) and streams the
+master's progress, while the console itself runs no agent code. This follows the separation NVIDIA's agentic-safety guidance calls for —
 three planes, each on its own host:
 
 - **Model plane** — the Sparks. Serve the LLM only.
@@ -312,13 +312,13 @@ it empty runs the harness locally on the console host with **no isolation** (dev
 and the screen says so). Each run is written to the trace log, so agent goals
 feed the same training export as chats.
 
-**Watching a run.** The Agents screen streams the master's narration live
-(launched unbuffered), and *What your agents are doing* shows every running
+**Watching a run.** The Court's panel streams the master's narration live
+(launched unbuffered), and *What the court is doing* shows every running
 slave's steps, tool calls and verifier verdicts as they happen — slaves write
 their events to their task dir on the worker and the console tails them.
-Every finished run is stored; click one under *Recent runs* to reopen its log.
+Every finished run is stored; click one under *Recent goals* to reopen its log.
 
-**Stopping a run.** Stop (or closing the tab) reaches the worker: the harness
+**Stopping a run.** Stop reaches the worker: the harness
 runs in its own process group and is terminated when the console drops the
 connection, and any slave container it leaves behind is swept. A run that is
 silent for minutes still notices a gone client thanks to SSE keepalives.

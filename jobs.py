@@ -204,9 +204,10 @@ class JobStore:
         with self._lock:
             old = next((j for j in self.jobs if j["id"] == job["id"]), None)
             if old is None and not spec.get("id"):
-                # a master that retries a filing must not create twins
+                # a master that retries a filing must not create twins. A job that wakes another agent (or none) is
+                # no twin: the same name, prompt and schedule filed for the Court is the Court's own job
                 old = next((j for j in self.jobs if j["name"] == job["name"] and j["prompt"] == job["prompt"]
-                            and j["schedule"] == job["schedule"]), None)
+                            and j["schedule"] == job["schedule"] and (j.get("agent") or "") == job["agent"]), None)
                 if old:
                     return dict(old)
             if old:

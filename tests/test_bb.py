@@ -320,7 +320,10 @@ class AgentsCliTest(unittest.TestCase):
 
     def test_1_new_ls_and_show(self):
         r = self.bb("agents", "ls")
-        self.assertIn("no agents yet", r.stdout)
+        # the built-in Court is there from the start, and says how much it ran today without a budget
+        self.assertIn("no agents of your own yet", r.stdout)
+        self.assertTrue(r.stdout.splitlines()[1].startswith("court"), r.stdout)
+        self.assertNotIn("/10000", r.stdout)
         r = self.bb("agents", "new", "ops", "--purpose", "Keeps the rack serving.", "--name", "Ops",
                     "--cron", "0 7 * * 1-5", "--prompt", "Morning report.")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -329,8 +332,17 @@ class AgentsCliTest(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("there is already an agent 'ops'", r.stderr)
         r = self.bb("agents", "ls")
-        self.assertIn("ops", r.stdout.splitlines()[1])
+        self.assertIn("ops", r.stdout.splitlines()[2])                  # after the Court, the app's own
         self.assertIn("Keeps the rack serving.", r.stdout)
+        self.assertNotIn("no agents of your own yet", r.stdout)
+        # the app's own first, as the app lists them, whatever the ids; and the Court is not removed
+        self.assertEqual(self.bb("agents", "new", "alpha", "--purpose", "Comes before the Court by its id.").returncode, 0)
+        lines = self.bb("agents", "ls").stdout.splitlines()
+        self.assertEqual([l.split()[0] for l in lines[1:4]], ["court", "alpha", "ops"], lines)
+        self.assertEqual(self.bb("agents", "rm", "alpha").returncode, 0)
+        r = self.bb("agents", "rm", "court")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("built in", r.stderr)
         r = self.bb("agents", "show", "ops")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("master: glm-5.3-flash (the only live model that fits", r.stdout)

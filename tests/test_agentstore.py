@@ -38,6 +38,12 @@ class Base(unittest.TestCase):
 
 
 class Records(Base):
+    def test_only_the_court_takes_a_reserved_word_and_only_as_the_apps_built_in(self):
+        for raw in ({"id": "master", "purpose": "x", "builtin": True}, {"id": "court", "purpose": "x"}):
+            with self.assertRaises(agentstore.AgentError, msg=raw):
+                self.store.save(raw)
+        self.assertTrue(self.store.save({"id": "court", "purpose": "Runs goals.", "builtin": True})["builtin"])
+
     def test_the_briefs_first_agent_is_stored_as_its_file_reads(self):
         a = self.store.save(OPS)
         self.assertEqual(a["roles"], {"master": "auto", "thinking": "auto", "fast": "auto"})

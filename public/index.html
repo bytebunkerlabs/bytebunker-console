@@ -154,7 +154,7 @@
 
     <section class="screen" id="screen-agents">
       <header><h1>Agents</h1><span class="sub">Agents that persist, and a court of sandboxed workers · <span id="agents-sub">—</span></span><div class="grow"></div><button type="button" class="ghost-btn" id="agents-how" style="font-size:12px" title="On bytebunkerlabs.ai: how agents run, their sandbox and their access to your data">How agents run ↗</button></header>
-      <div class="chat-tabs sub-tabs" id="agents-tabs"><button class="on" data-atab="agents">Agents</button><button data-atab="master">Master</button><button data-atab="settings">Settings</button></div>
+      <div class="chat-tabs sub-tabs" id="agents-tabs"><button class="on" data-atab="agents">Agents</button><button data-atab="settings">Settings</button></div>
       <div class="scroll agents-grid">
         <div class="agents-left">
         <div class="card" id="pa-box" data-apane="agents">
@@ -163,9 +163,14 @@
           <div id="pa-form"></div>
           <div id="pa-list" class="cards-col"></div>
         </div>
+        <div id="agents-live" data-apane="agents">
+          <div class="glabel" style="margin-bottom:8px">What the court is doing</div>
+          <div id="agents-slaves" class="cards-col"></div>
+          <div class="glabel" style="margin:12px 0 8px">Recent goals · click one to read its log</div>
+          <div id="agents-runs" class="cards-col"></div>
+        </div>
         <div class="card" id="pa-models" data-apane="agents"></div>
         <div class="card" id="pa-channels" data-apane="agents"></div>
-        <div class="card" id="agents-summary" data-apane="master"></div>
         <div id="agents-topology" class="card" data-apane="settings"></div>
         <div class="card" id="agents-master" data-apane="settings">
           <div class="glabel">Your master agent</div>
@@ -204,28 +209,9 @@
             <span class="hint" id="master-note">The master reads these on the next run. Slaves are isolated; only the master sees this.</span>
           </div>
         </div>
-        <div class="card" id="agents-launch" data-apane="master">
-          <div class="glabel">Run a goal</div>
-          <textarea id="agent-goal" class="sys-input" rows="3" placeholder="Describe the goal for the Master agent…"></textarea>
-          <div style="display:flex;gap:8px;align-items:center">
-            <button class="solid-btn" id="agent-run">Run</button>
-            <button class="ghost-btn" id="agent-wrap" hidden title="The master answers now with what it has: no new workers">Wrap up</button>
-            <button class="ghost-btn" id="agent-stop" hidden>Stop</button>
-            <span class="hint" id="agent-launch-note"></span>
-          </div>
-          <pre id="agent-stream" class="skill-body" hidden style="max-height:420px"></pre>
-        </div>
-        <div data-apane="master">
-          <div class="glabel" style="margin-bottom:8px">What your agents are doing</div>
-          <div id="agents-slaves" class="cards-col"></div>
-        </div>
-        <div data-apane="master">
-          <div class="glabel" style="margin-bottom:8px">Recent runs · click one to read its log</div>
-          <div id="agents-runs" class="cards-col"></div>
-        </div>
         </div>
         <aside id="agents-detail" class="agents-detail card">
-          <div class="empty-state"><b>Nothing open</b><span>Click a run or an agent on the left to read it here — the full log, the answer, its evidence, and every step it took.</span></div>
+          <div class="empty-state"><b>Nothing open</b><span>Click an agent, or a worker of the court, to read it here: its answers, its evidence and every step it took. A goal through the court is an ask of the Court.</span></div>
         </aside>
       </div>
     </section>
@@ -363,7 +349,7 @@
       <header><h1>Jobs</h1><span class="sub">Prompts and workflows that run on a schedule · <span id="jobs-sub">—</span></span></header>
       <div class="scroll agents-grid">
         <div class="agents-left" id="jobs-left"></div>
-        <aside class="agents-detail" id="jobs-detail"><div class="hint">Pick a job to see its runs and what the model produced. A chat job is one prompt with the app's tools and skills; an agent job hands a goal to the harness. Times are this computer's local time.</div></aside>
+        <aside class="agents-detail" id="jobs-detail"><div class="hint">Pick a job to see its runs and what the model produced. A chat job is one prompt with the app's tools and skills. A goal on a schedule is a schedule of the Court (Agents, the Court, Setup), and every agent's schedule shows here too. Times are this computer's local time.</div></aside>
       </div>
     </section>
 

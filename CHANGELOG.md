@@ -6,6 +6,22 @@ app opens on the new version's section, and Settings → What's new shows them a
 ## 0.9.1 — 2026-11-25
 
 ### Changed
+- **The Master tab is the Court.** A goal for the court of workers is an ask
+  of **Court**, a built-in agent at the top of the agents list. It runs as a
+  goal on the Master tab did: with the court's own settings (the master, your
+  roles' models, the court's roles and access, its time limit), no memory, no
+  budget and no quiet hours. Its panel follows the goal, with **Wrap up** and
+  **Stop**, and **What the court is doing**, under the list, shows the master
+  and its workers while any goal runs, above the **Recent goals** with their
+  logs. Only you start one: from the app, `bb agents ask court`, a Telegram
+  chat you bind to it, or its schedule. A mail, a feed, a file or another agent
+  never reaches it. It answers in the app or on Telegram. A goal the app was
+  running when it stopped is not started again: it ends, and says so.
+- **A goal on a schedule is a schedule of the Court.** The Jobs form makes
+  chat jobs; give the Court a schedule in its Setup instead. A recurring goal
+  the court's master files becomes one of the Court's schedules, and a chat
+  job it files stays a chat job. Goal jobs made before keep running.
+  `bb agents "goal"` still runs a goal with no agent around it.
 - **The court runs on your roles.** Agents → Settings had three model pickers,
   for the master, the thinking roles and the minions, beside the roles in
   Settings that they fell back to. The pickers are gone: the master runs on
@@ -30,12 +46,22 @@ app opens on the new version's section, and Settings → What's new shows them a
   the engines.
 
 ### Removed
+- **The Master tab** on Agents. Its goal, Wrap up and Stop are the Court's;
+  the court's live view and the recent goals are on the Agents tab.
 - **The older recipes on Deploy** (vLLM on a CUDA GPU, Ollama on Windows), with
   their **Register in litellm**. Deploy serves a model with dgx-serve.
 - **The Prometheus fallback** for the Playground's "engine is busy" hint
   (`prometheus_url`). The hint reads your rack monitors.
 
 ### Fixed
+- The court card on Agents → Settings stopped after the roles, with no Access
+  and no Save, when `config.json` held the MCP servers shared with the court
+  as an object of their settings, as an older version could write them. They
+  are read as names, and the file is brought to a list of names.
+- A job one agent's master filed was taken for another agent's job when both
+  had the same name, prompt and schedule, so the second was never made.
+- While a goal on the Master tab was followed, the Playground did not send:
+  the two shared the flag that says a reply is streaming.
 - `bb` left an empty folder named after its first word wherever it was run:
   `ask` after `bb ask ...`, `-m` after `bb -m ...`. The terminal tool made it
   when it was only being loaded. It makes its folder when it starts as a

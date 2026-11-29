@@ -41,6 +41,7 @@ ID = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 FACT_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 RESERVED = ("new", "ls", "list", "show", "ask", "memory", "rules", "rm", "inbox", "stop", "court", "planes", "log",
             "slaves", "stats", "slave", "agent", "auto", "all", "none", "master", "you", "owner", "trash")
+BUILT_IN = ("court",)       # reserved words a built-in agent of the app goes by (dispatch.COURT_AGENT): only it may
 # names Windows keeps for devices: a folder or a file called so cannot be made there, so no agent or fact is
 DEVICES = ("con", "prn", "aux", "nul") + tuple("com%d" % i for i in range(1, 10)) + tuple("lpt%d" % i for i in range(1, 10))
 ROLES = ("master", "thinking", "fast")
@@ -252,7 +253,7 @@ def clean(raw, existing=None):
         aid = slug(raw["name"], 32)
     if not ID.match(aid):
         raise AgentError("an agent's id is lower-case letters, digits and -, starting with a letter (32 at most)")
-    if aid in RESERVED and not old:
+    if aid in RESERVED and not old and not (aid in BUILT_IN and raw.get("builtin")):
         raise AgentError("%r is a word bb and the app use: pick another id" % aid)
     if aid in DEVICES and not old:
         raise AgentError("%r is a name Windows keeps for a device: pick another id" % aid)
@@ -804,15 +805,19 @@ class AgentStore:
         # report (sorted() keeps the arrival order within each group)
         return sorted(ready, key=lambda w: AHEAD.get(str(w.get("source") or "").split(":", 1)[0], 4))
 
-    def recover(self, aid, live_runs=()):
+    def recover(self, aid, live_runs=(), again=True, why=None):
         """Wakes left "running" with no run behind them (the app stopped, or a run ended without
-        saying how): back in the queue (one that already went that way twice is closed as an error)."""
+        saying how): back in the queue (one that already went that way twice is closed as an error).
+        again=False: closed at once, as an error that says why; the ids returned are the ones closed."""
         out = []
         wakes, _ = self._fold(aid)
         for w in wakes.values():
             if w.get("state") == "running" and w.get("run") not in live_runs:
                 tries = int(w.get("tries") or 0) + 1
-                if tries > 2:
+                if not again:
+                    self.set_state(aid, w["id"], "error", why=why or "its run ended without a word", tries=tries, ok=False)
+                    out.append(w["id"])
+                elif tries > 2:
                     self.set_state(aid, w["id"], "error", why="its run ended without a word, twice", tries=tries, ok=False)
                 else:
                     self.set_state(aid, w["id"], "new", why="its run ended without a word: starting again", tries=tries)

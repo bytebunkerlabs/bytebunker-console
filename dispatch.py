@@ -51,6 +51,22 @@ CONCIERGE_AGENT = {
     "shape": "chat",
     "budget": {"tokens_day": 500000, "minutes_run": 10, "runs_day": 200, "quiet": ""},
 }
+# The Court: a goal through the court of workers, asked of an agent like any other. It runs as a goal you
+# start yourself always has (the Agents screen's Master tab, before 0.9.1): with the court the Settings tab
+# sets up (the app's roles, the court's roles and access, the master's name and instructions, its time
+# limit), with no memory, no identity of its own and no requests waiting on you. Its workers act with the
+# access you set for your own goals, so only you start one: an ask from the app, bb, a Telegram chat you
+# bound to it, or its schedule. Mail, feeds, files and other agents never reach it.
+COURT = "court"
+COURT_AGENT = {
+    "id": COURT, "name": "Court", "builtin": True,
+    "purpose": "Runs what you ask as a goal through the court on the agents machine: a master plans, sandboxed "
+               "workers do the parts, and the answer comes back where you asked. Its master, models, roles and "
+               "access are set on the Settings tab.",
+    "shape": "goal",
+    # no budget and no quiet hours, as a goal you start yourself has none: the most each one may be
+    "budget": {"tokens_day": 10 ** 10, "minutes_run": 1440, "runs_day": 10000, "quiet": ""},
+}
 
 
 def _fn(name, desc, props=None, required=()):
@@ -181,11 +197,13 @@ def thread_of(agent, wake):
 
 
 def default_reply(agent):
-    """Where an agent reports when nobody asked: its first channel, else the app."""
+    """Where an agent reports when nobody asked: its first channel, else the app. The Court answers in the
+    app or on Telegram: a mail answer asks first by an agent's rules, and it has none to say yes with (a
+    mail channel a hand wrote into its file is passed over)."""
     for c in agent.get("channels") or []:
         if c.get("kind") == "telegram" and c.get("chat"):
             return {"kind": "telegram", "chat": c["chat"]}
-        if c.get("kind") == "mail" and c.get("to"):
+        if c.get("kind") == "mail" and c.get("to") and agent.get("id") != COURT:
             return {"kind": "mail", "to": c["to"]}
     return {"kind": "app"}
 
@@ -208,6 +226,8 @@ class Dispatcher(threading.Thread):
       plan(agent, wake, shape)       the router's plan, with what is live now
       chat(run, emit, sid, req)      one chat turn on the runner -> (result, message)
       goal(run, emit, agent, wake, plan, text, hooks)   a goal through the court -> (result, answer)
+      court_goal(run, emit, agent, wake, text)   the Court's goal: the court as the app sets it up -> (result, answer)
+      court_minutes()                the Court's cap on one goal, in minutes
       goals_enabled()                whether a worker is set up
       channels                       {kind: object with send(reply, text, **kw)}
       mcp_tools()                    the app's MCP tool definitions
@@ -283,11 +303,12 @@ class Dispatcher(threading.Thread):
         store = self.d.store
         agents = store.list()
         if not self._recovered:
-            # wakes a stopped server left "running": back in the queue, once
+            # wakes a stopped server left "running": back in the queue, once (the Court's goal is not started
+            # again behind your back: as a goal you start yourself always was, it ended with the app)
             live = [r.id for r in self.d.runs.active()]
             for a in agents:
                 try:
-                    store.recover(a["id"], live)
+                    self._recover(a, live, "the app stopped during it")
                     # ... and what a stopped server left waiting for a model is watched for one again
                     self._waiting.update((a["id"], w["id"]) for w in store.inbox(a["id"], 1000)
                                          if w.get("state") == "parked" and w.get("move"))
@@ -300,7 +321,7 @@ class Dispatcher(threading.Thread):
             live = [r.id for r in self.d.runs.active()]
             for a in agents:
                 try:
-                    store.recover(a["id"], live)        # a wake left "running" by a run that is over
+                    self._recover(a, live, "its run ended without a word")      # a wake left "running" by a run that is over
                 except Exception as e:   # noqa: BLE001
                     self._log("keep %s: %s" % (a.get("id"), e))
             self._keep(agents, now)                     # an answer its channel did not take
@@ -318,6 +339,19 @@ class Dispatcher(threading.Thread):
             except Exception as e:   # noqa: BLE001 - one agent's trouble is its own
                 self._log("agent %s: %s: %s" % (a.get("id"), type(e).__name__, e))
         return started
+
+    def _recover(self, agent, live, reason):
+        """A wake left "running" with no run behind it: an agent's goes back in line; the Court's is closed
+        and its asker told, since a goal nobody asked for again would run with your access."""
+        aid = agent["id"]
+        if aid != COURT:
+            return self.d.store.recover(aid, live)
+        closed = self.d.store.recover(aid, live, again=False, why=reason + ": ask again to run it")
+        for wid in closed:
+            w = self.d.store.get_wake(aid, wid)
+            if w:
+                self.say_later(agent, w, "The Court's goal ended: %s. Ask again to run it." % reason)
+        return closed
 
     # ------------------------------------------------------------- one agent
     def _set(self, aid, wid, state, **fields):
@@ -355,11 +389,13 @@ class Dispatcher(threading.Thread):
         ev = wake.get("event") or {}
         if ev.get("kind") == "engine_down" and ev.get("recipe") and not wake.get("reflex") and self.d.can_switch():
             self._reflex(agent, wake, ev)        # bring it back by rule (or ask to), whatever model is up to report
-        if len(self.active()) >= max(1, self._cfg("agents_parallel", 3)):
-            return False                        # every slot is taken: it stays first in line
+        # every agents' slot is taken: it stays first in line. The Court's goals hold goal slots only (below), as a
+        # goal you start yourself always has, so a long one never keeps an agent's chat from its answer
+        if aid != COURT and len([r for r in self.active() if r.key != "agent:" + COURT]) >= max(1, self._cfg("agents_parallel", 3)):
+            return False
         shape, text, off = self.shape_of(agent, wake)
         if shape == "goal" and not self.d.goal_slot_free():
-            return False                        # every goal slot is taken (a goal on the Master tab holds one too)
+            return False                        # every goal slot is taken (a goal from bb or a job holds one too)
         plan = self.d.plan(agent, wake, shape)
         if not plan.get("ok"):
             self._hold(agent, wake, plan, now)
@@ -377,6 +413,10 @@ class Dispatcher(threading.Thread):
         quiet = rulesmod.in_quiet(budget.get("quiet"), now)
         used = None
         for wake in pending:
+            if aid == COURT and wake.get("trust") != "owner":
+                # its workers act with the access set for your own goals: nothing but you starts one
+                self._drop(agent, wake, "the Court takes asks from you only")
+                continue
             # a chain of agents asking agents ends at two hops, and never loops back
             # (an answer to its own question always comes home: it is in that chain because it asked)
             chain = list(wake.get("chain") or [])
@@ -425,6 +465,9 @@ class Dispatcher(threading.Thread):
                 if low.startswith("/" + word + " ") or low.startswith("/" + word + "\n"):
                     forced, text = word, text.lstrip()[len(word) + 2:].lstrip()
         shape = forced or (agent.get("shape") if agent.get("shape") in ("chat", "goal") else "chat")
+        if agent.get("id") == COURT:
+            # the Court runs goals only; a worker that is not set up is its answer, as on the Agents screen before
+            return "goal", text, None
         off = self.court_off(agent) if shape == "goal" else None
         if off:
             shape = "chat"                      # the agent answers itself, and its answer says why
@@ -562,7 +605,8 @@ class Dispatcher(threading.Thread):
             meta["model"] = models.get("master") or ""
 
         ready = threading.Event()               # set once the wake says "running": a run that ends at once must not write first
-        minutes = rulesmod.minutes_run(agent.get("budget"))    # (the default when a hand wrote something that is no number)
+        # (the default when a hand wrote something that is no number)
+        minutes = self._court_minutes() if aid == COURT else rulesmod.minutes_run(agent.get("budget"))
 
         def target(run):
             ready.wait(5)
@@ -621,6 +665,14 @@ class Dispatcher(threading.Thread):
     def _cap(self, run, minutes):
         run.capped = True
         self.d.runs.cancel(run.id)
+
+    def _court_minutes(self):
+        """The Court's cap on one goal: the court's own time limit (Settings) and a little more, so that the
+        harness's own stop, which says how far the goal got, comes first."""
+        try:
+            return max(1, int(self.d.court_minutes()))
+        except Exception:   # noqa: BLE001 - deps from before the Court, or a limit that is no number
+            return rulesmod.minutes_run(None)
 
     def _finish(self, run, agent, wake, shape, plan, res, answer, t0):
         aid, wid = agent["id"], wake["id"]
@@ -837,7 +889,8 @@ class Dispatcher(threading.Thread):
     # --------------------------------------------------------- chat shape
     def _peers(self, agent):
         return [{"id": a["id"], "name": a["name"], "purpose": a["purpose"]}
-                for a in self.d.store.list() if a["id"] != agent["id"] and a.get("enabled", True) and a["id"] != CONCIERGE]
+                for a in self.d.store.list() if a["id"] != agent["id"] and a.get("enabled", True)
+                and a["id"] not in (CONCIERGE, COURT)]
 
     def _channel_names(self, agent):
         return ["%s:%s" % (c["kind"], c.get("chat") or c.get("to") or "") for c in agent.get("channels") or []
@@ -1101,7 +1154,8 @@ class Dispatcher(threading.Thread):
         to = str(to or "").strip().lower()
         other = store.get(to) or next((a for a in store.list() if a["name"].lower() == to), None)
         text = str(text or "").strip()
-        if other is None or other["id"] == agent["id"] or not other.get("enabled", True):
+        # (the Court is asked by its owner only: an agent hands big work to the court with start_goal)
+        if other is None or other["id"] in (agent["id"], COURT) or not other.get("enabled", True):
             return "no agent %r to ask (there are: %s)" % (to, ", ".join(p["id"] for p in self._peers(agent)) or "none"), True
         if not text:
             return "nothing to ask", True
@@ -1216,6 +1270,8 @@ class Dispatcher(threading.Thread):
 
     # ---------------------------------------------------------- goal shape
     def _goal(self, run, agent, wake, text, plan):
+        if agent["id"] == COURT:
+            return self._court_goal(run, agent, wake, text)
         store = self.d.store
         hooks = {
             # what the master does itself goes through the agent's rules, as a turn's tools do
@@ -1245,12 +1301,28 @@ class Dispatcher(threading.Thread):
         res.setdefault("tokens_total", int(res.get("tokens") or 0))
         return res, strip_think(answer or "")       # a master on an engine with no reasoning parser
 
+    def _court_goal(self, run, agent, wake, text):
+        """The Court's goal: the court the Settings tab sets up, with no memory, no identity and no
+        requests to answer. What its master does is what the court's own settings let it do."""
+        res, answer = self.d.court_goal(run, lambda obj: self.d.runs.emit(run, "out", obj), agent, wake,
+                                        self.body(wake, text))
+        res = dict(res or {})
+        res.setdefault("tokens_total", int(res.get("tokens") or 0))
+        return res, strip_think(answer or "")
+
     # --------------------------------------------------------- unaddressed
     def concierge(self):
         """The agent that takes an ask addressed to nobody; made the first time one arrives."""
         a = self.d.store.get(CONCIERGE)
         if a is None:
             a = self.d.store.save(dict(CONCIERGE_AGENT))
+        return a
+
+    def court(self):
+        """The agent a goal through the court is asked of; made when the app starts (and when it is asked)."""
+        a = self.d.store.get(COURT)
+        if a is None:
+            a = self.d.store.save(dict(COURT_AGENT))
         return a
 
     def ask(self, agent_id, text, source="app", reply=None, trust="owner", **extra):

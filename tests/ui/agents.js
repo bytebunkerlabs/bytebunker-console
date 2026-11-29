@@ -21,9 +21,10 @@ const check = (name, ok, detail) => { results.push([name, !!ok, detail || ""]); 
   await page.click('#agents-tabs [data-atab="agents"]');
   await page.waitForTimeout(300);
 
-  // ---- the list starts empty and says what an agent is
+  // ---- the list starts with the built-in Court alone, and says what an agent is
   const empty = await page.locator("#pa-list").innerText();
-  check("agents: an empty list says what an agent is", empty.includes("No agents yet") && empty.includes("remembers"), empty.slice(0, 80));
+  check("agents: a list with no agent of yours says what an agent is", empty.includes("No agents of your own yet") && empty.includes("remembers") &&
+        await page.locator('#pa-list .pa-row[data-agent="court"]').count() === 1 && await page.locator("#pa-ask-any").isHidden(), empty.slice(0, 160));
   check("agents: the router says what auto picks now", (await page.locator("#pa-models").innerText()).includes("master: fake-model"),
         (await page.locator("#pa-models").innerText()).slice(0, 200));
 
@@ -202,6 +203,9 @@ const check = (name, ok, detail) => { results.push([name, !!ok, detail || ""]); 
   await tg("/_fake/message", { chat: 4242, text: "/start" });
   await page.waitForSelector('#pa-channels [data-pending="4242"]', { timeout: 10000 }).catch(() => {});
   check("channels: a chat that wrote /start waits to be bound", await page.locator('#pa-channels [data-pending="4242"]').count() === 1, (await page.locator("#pa-channels").innerText()).slice(0, 300));
+  // offered first: your first agent, never the Court (listed at the top), whose asks are goals
+  const offered = await page.locator('#pa-channels [data-pending="4242"] select').inputValue().catch(() => "");
+  check("channels: the chat is offered to your first agent, not to the Court", offered === "ops", offered);
   await page.locator('#pa-channels [data-pending="4242"] select').selectOption("ops").catch(() => {});
   await page.locator('#pa-channels [data-pending="4242"] button', { hasText: "Bind" }).click().catch(() => {});
   await page.waitForFunction(() => document.querySelector("#pa-channels").innerText.includes("\u2192 ops"), null, { timeout: 8000 }).catch(() => {});

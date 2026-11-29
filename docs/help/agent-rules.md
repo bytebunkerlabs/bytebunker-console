@@ -87,7 +87,7 @@ bb agents rules scout egress=any                      a research agent: any publ
 
 The same list holds in a chat turn. A tool that reaches outside this computer, such as a fetch from an [MCP](#mcp) server you gave the agent, runs without asking for a listed address. For any other address the call counts as an outward action: it asks you first, and the request names the address. Only a value that is one plainly written address is checked against the list. A link inside a sentence or a page, and an address that two programs could read as two different hosts, are treated as off the list, so those calls ask as well. With **outward: deny** it is refused. **Always** on such a request puts the addresses it names on the list (three at most, the ones the request shows), unless the run began with a mail, a feed or a file. An address on your own network cannot be listed, so a call to one asks each time.
 
-The goal you start yourself on the **Master** tab is not an agent's: there the court's network roles work as before.
+A goal you ask of the built-in **Court** is not an agent's in this sense: it runs with the court's own settings, and there the court's network roles work as before. That is why only you start one (→ [Agents](help:agents)).
 
 ## Its own computer
 

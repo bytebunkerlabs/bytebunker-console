@@ -22,6 +22,8 @@ const check = (name, ok, detail) => { results.push([name, !!ok, detail || ""]); 
   await page.waitForTimeout(1200);
   check("jobs: new job appears live", await page.locator("#jobs-left .job-item", { hasText: "from elsewhere" }).count() === 1);
   check("jobs: typed form survives the refresh", (await nameBox.inputValue()) === "half-typed name", await nameBox.inputValue());
+  check("jobs: a new job is one prompt, and a goal on a schedule is the Court's", await page.locator("#jobs-left .job-new #job-court-hint").isVisible().catch(() => false) &&
+        !(await page.locator("#jobs-left .job-new select option[value=agent]").count()), await page.locator("#jobs-left .job-new").innerText().catch(() => ""));
   // run it; the card shows the run's result after the job's events
   await post("/api/jobs", { action: "run_now", id: saved.job.id });
   await page.waitForTimeout(1500);
@@ -40,6 +42,34 @@ const check = (name, ok, detail) => { results.push([name, !!ok, detail || ""]); 
   check("agents: Settings has the court, every role, yours to name", courtText.includes("court") && courtText.includes("researcher") &&
         courtText.includes("malikah") && await page.locator('#agents-court [data-role="researcher"] input.text-input').first().isVisible().catch(() => false),
         courtText.slice(0, 120) + " " + errors.slice(-3).join(" | "));
+  // a config from before held the court's shared MCP servers as an object of settings: the card still draws in full
+  // (it stopped after the roles, with no Access and no Save, before 0.9.1)
+  await page.route("**/api/agents/court", async (route) => {
+    const r = await route.fetch();
+    const j = await r.json();
+    j.court = Object.assign({}, j.court, { access: { mcp_servers: { fake: { command: "x" } } },
+                                           roles: Object.assign({}, (j.court || {}).roles, { khazin: { mcp: ["fake__*"] } }) });
+    await route.fulfill({ response: r, json: j });
+  });
+  const beforeObj = errors.length;
+  await page.click('[data-nav="playground"]');
+  await page.click('[data-nav="agents"]');
+  await page.click('#agents-tabs [data-atab="settings"]');
+  await page.waitForSelector("#court-save", { timeout: 8000 }).catch(() => {});
+  const khazinRow = await page.locator('#agents-court [data-role="khazin"]').innerText().catch(() => "");
+  check("agents: a court whose servers a file holds as an object draws in full, Save included", await page.locator("#court-save").count() === 1 &&
+        khazinRow.includes("fake tools") && errors.length === beforeObj, khazinRow.slice(0, 120) + " " + errors.slice(beforeObj).join(" | "));
+  await page.unroute("**/api/agents/court");
+  // an answer of another shape altogether (a court written as text, no defaults): the card still draws, Save included
+  await page.route("**/api/agents/court", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ court: "x" }) }));
+  const beforeOdd = errors.length;
+  await page.click('[data-nav="playground"]');
+  await page.click('[data-nav="agents"]');
+  await page.click('#agents-tabs [data-atab="settings"]');
+  await page.waitForSelector("#court-save", { timeout: 8000 }).catch(() => {});
+  check("agents: a court of another shape still draws its card", await page.locator("#court-save").count() === 1 && errors.length === beforeOdd,
+        errors.slice(beforeOdd).join(" | "));
+  await page.unroute("**/api/agents/court");
   // the court's models are the app's roles: shown on this tab, changed in Settings. What the server says is
   // stubbed here (its own tests cover that); this is the page's part, whatever harness this run has
   let courtSays = { harness_state: "spec", roles_unused: [], court_models: { master: "", thinking: "", fast: "fake-model" }, unserved: {},
@@ -70,12 +100,14 @@ const check = (name, ok, detail) => { results.push([name, !!ok, detail || ""]); 
   check("agents: Save on the master's card saves", (await page.locator("#master-note").innerText().catch(() => "")).includes("Saved") && savedSlots === 6,
         (await page.locator("#master-note").innerText().catch(() => "")) + " slots " + savedSlots + " " + errors.slice(-2).join(" | "));
   await post("/api/agents", { action: "config", master_name: "", master_instructions: "", minion_slots: 4 });
+  // 0.9.1: the Master tab is gone; a goal through the court is an ask of the built-in Court
   await page.click('[data-nav="playground"]');
   await page.click('[data-nav="agents"]');
-  await page.click('#agents-tabs [data-atab="master"]');
-  await page.waitForFunction(() => ((document.querySelector("#agents-summary") || {}).textContent || "").includes("minions fake-model"), null, { timeout: 15000 }).catch(() => {});
-  const summary = await page.locator("#agents-summary").innerText().catch(() => "");
-  check("agents: the Master tab's summary names the minions' model", summary.includes("minions fake-model"), summary);
+  await page.click('#agents-tabs [data-atab="agents"]');
+  await page.waitForSelector('#pa-list .pa-row[data-agent="court"]', { timeout: 8000 }).catch(() => {});
+  const courtRow = await page.locator('#pa-list .pa-row[data-agent="court"]').innerText().catch(() => "");
+  check("agents: no Master tab, and the Court is in the list, built in", await page.locator('#agents-tabs [data-atab="master"]').count() === 0 &&
+        courtRow.includes("Court") && courtRow.includes("built in") && courtRow.includes("goals today"), courtRow.replace(/\n/g, " | "));
   // a role whose model nobody serves is marked where the court's models are shown
   courtSays = Object.assign({}, courtSays, { court_models: { master: "", thinking: "gone-model", fast: "fake-model" }, unserved: { thinking: "gone-model" } });
   await courtAgain(() => !!document.querySelector('#court-models [data-role="thinking"] .not-served'));
@@ -139,34 +171,70 @@ const check = (name, ok, detail) => { results.push([name, !!ok, detail || ""]); 
         savedCourt.court.access.folders.sales === "~/data/sales", JSON.stringify(savedCourt.court).slice(0, 200));
   check("agents: a network role is offered no data", await page.locator('#agents-court [data-role="researcher"] .court-access').count() === 0);
   await fetch(BASE + "/api/agents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "court", court: { roles: {} } }) });
-  await page.click('#agents-tabs [data-atab="master"]');
+  // ---- The Court: a goal asked of it streams in its panel; Wrap up and Stop show while it works
+  await page.click('#agents-tabs [data-atab="agents"]');
   await page.waitForTimeout(400);
-  check("agents: Master hides the settings", !(await page.locator("#agents-master").isVisible().catch(() => true)) &&
-        !(await page.locator("#agents-court").isVisible().catch(() => true)));
-  // start a slow goal from "another client" and walk away from it
-  const ctl = new AbortController();
-  fetch(BASE + "/api/agents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ goal: "slow" }), signal: ctl.signal })
-    .then(async (r) => { const rd = r.body.getReader(); await rd.read(); ctl.abort(); }).catch(() => {});
-  await page.waitForTimeout(2500);
-  const out = await page.locator("#agent-stream").innerText();
-  check("agents: attaches to a goal started elsewhere", out.includes("following the goal already running") && out.includes("line 3"), out.slice(0, 160).replace(/\n/g, " | "));
-  check("agents: Stop is shown", await page.locator("#agent-stop").isVisible());
-  if (await page.locator("#agent-stop").isVisible()) await page.click("#agent-stop");
-  await page.waitForTimeout(4000);
-  const out2 = await page.locator("#agent-stream").innerText();
-  check("agents: Stop ends the goal on the server", out2.includes("finished: stopped"), out2.slice(-120).replace(/\n/g, " | "));
-  const runs = await (await fetch(BASE + "/api/runs?kind=agents")).json();
-  check("agents: run recorded as cancelled", runs.runs[0] && runs.runs[0].state === "cancelled", runs.runs[0] && runs.runs[0].state);
-  // a goal from this screen, reload mid-run, it is still there
-  await page.fill("#agent-goal", "slow");
-  await page.click("#agent-run");
-  await page.waitForTimeout(1200);
+  check("agents: the Agents tab hides the settings and shows what the court is doing", !(await page.locator("#agents-master").isVisible().catch(() => true)) &&
+        !(await page.locator("#agents-court").isVisible().catch(() => true)) && await page.locator("#agents-live").isVisible().catch(() => false));
+  await page.click('#pa-list .pa-row[data-agent="court"]');
+  await page.waitForSelector("#pa-ask-text", { timeout: 8000 }).catch(() => {});
+  const courtTabs = await page.locator(".pa-tabs [data-patab]").evaluateAll((els) => els.map((e) => e.dataset.patab)).catch(() => []);
+  check("agents: the Court's panel asks for a goal, with no memory, rules or shape to pick",
+        ((await page.locator("#pa-ask-text").getAttribute("placeholder").catch(() => "")) || "").includes("goal for the court") &&
+        JSON.stringify(courtTabs) === '["ask","inbox","setup"]' && await page.locator("#pa-body select").count() === 0, JSON.stringify(courtTabs));
+  // its Setup: where a scheduled goal's answer goes (the app or Telegram) and its schedules, nothing of an agent's
+  await page.click('.pa-tabs [data-patab="setup"]');
+  await page.waitForSelector("#court-wakes", { timeout: 5000 }).catch(() => {});
+  check("agents: the Court's Setup has its channels and schedules only", await page.locator("#court-wakes").count() === 1 &&
+        await page.locator("#pa-body .pa-grid").count() === 0 && !((await page.locator("#court-channels").getAttribute("placeholder").catch(() => "")) || "mail").includes("mail"));
+  await page.click('.pa-tabs [data-patab="ask"]');
+  await page.waitForSelector("#pa-ask-text", { timeout: 5000 }).catch(() => {});
+  // a goal asked from another client (bb, Telegram) is followed in the panel that is open, without a click
+  const asked = await post("/api/agents/agent", { action: "ask", id: "court", text: "slow" });
+  await page.waitForFunction(() => /line 3/.test((document.querySelector("#pa-stream") || {}).textContent || ""), null, { timeout: 15000 }).catch(() => {});
+  const out = await page.locator("#pa-stream").innerText().catch(() => "");
+  check("agents: the Court's open panel follows a goal asked elsewhere", !!asked.run && out.includes("line 3"), out.slice(0, 160).replace(/\n/g, " | ") + " " + JSON.stringify(asked).slice(0, 160));
+  check("agents: Wrap up and Stop show while it works, for that goal", await page.locator("#pa-run-ctl [data-wrap]").isVisible().catch(() => false) &&
+        await page.locator("#pa-run-stop").isVisible().catch(() => false) &&
+        (await page.locator("#pa-run-ctl [data-wrap]").getAttribute("data-wrap").catch(() => "")) === asked.run);
+  await page.waitForFunction(() => ((document.querySelector("#agents-live") || {}).textContent || "").includes("A goal is running"), null, { timeout: 8000 }).catch(() => {});
+  check("agents: what the court is doing says a goal is running", (await page.locator("#agents-live").innerText().catch(() => "")).includes("A goal is running"),
+        (await page.locator("#agents-live").innerText().catch(() => "")).slice(0, 160));
+  if (await page.locator("#pa-run-stop").isVisible().catch(() => false)) await page.click("#pa-run-stop");
+  let stopped = {};
+  for (let i = 0; i < 40 && stopped.state !== "cancelled"; i++) {
+    await page.waitForTimeout(250);
+    stopped = ((await (await fetch(BASE + "/api/runs?kind=agent")).json()).runs || []).find((r) => r.id === asked.run) || {};
+  }
+  check("agents: Stop ends the Court's goal on the server", stopped.state === "cancelled", stopped.state);
+  await page.waitForFunction(() => !document.querySelector("#pa-run-ctl"), null, { timeout: 8000 }).catch(() => {});
+  check("agents: Wrap up and Stop go when the goal ends", await page.locator("#pa-run-ctl").count() === 0);
+  // a goal asked here, a reload mid-run (with a Master tab remembered from before), and the panel follows it again
+  await page.waitForTimeout(1000);
+  await page.fill("#pa-ask-text", "slow");
+  await page.click("#pa-ask-go");
+  await page.waitForTimeout(1500);
+  await page.evaluate(() => { try { localStorage.setItem("bb.agentsTab", "master"); } catch (e) {} });
   await page.reload();
-  await page.waitForTimeout(2500);
-  const out3 = await page.locator("#agent-stream").innerText();
-  check("agents: a reload re-attaches to the running goal", out3.includes("following the goal already running") && /line \d+/.test(out3), out3.slice(0, 120).replace(/\n/g, " | "));
-  if (await page.locator("#agent-stop").isVisible()) await page.click("#agent-stop");
+  await page.waitForTimeout(1500);
+  await page.click('[data-nav="agents"]').catch(() => {});
+  await page.click('#pa-list .pa-row[data-agent="court"]');
+  await page.waitForFunction(() => /line \d+/.test((document.querySelector("#pa-stream") || {}).textContent || ""), null, { timeout: 15000 }).catch(() => {});
+  const out3 = await page.locator("#pa-stream").innerText().catch(() => "");
+  check("agents: after a reload the Court's panel follows its goal again, on the Agents tab", /line \d+/.test(out3) &&
+        await page.locator('#agents-tabs [data-atab="agents"].on').count() === 1, out3.slice(0, 120).replace(/\n/g, " | "));
+  if (await page.locator("#pa-run-stop").isVisible().catch(() => false)) await page.click("#pa-run-stop");
   await page.waitForTimeout(3000);
+  // every goal of the last two weeks, whoever asked it, with its log a click away
+  await page.click('[data-nav="playground"]');
+  await page.click('[data-nav="agents"]');
+  await page.waitForSelector("#agents-runs .run-card", { timeout: 8000 }).catch(() => {});
+  const recentGoal = await page.locator("#agents-runs .run-card").first().innerText().catch(() => "");
+  check("agents: recent goals list the Court's, by who asked", recentGoal.includes("slow") && recentGoal.includes("court"), recentGoal.replace(/\n/g, " | "));
+  await page.locator("#agents-runs .run-card").first().click().catch(() => {});
+  await page.waitForSelector("#run-log", { timeout: 8000 }).catch(() => {});
+  check("agents: a click opens a recent goal's whole log", /line \d+/.test(await page.locator("#run-log").innerText().catch(() => "")),
+        (await page.locator("#agents-detail").innerText().catch(() => "")).slice(0, 160));
 
   // ---- A chat's command mode: local by default; full access asks, and shows a red bar
   await page.click('[data-nav="playground"]');

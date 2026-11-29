@@ -138,6 +138,29 @@ class ConfigTest(unittest.TestCase):
             f.write("p.add_argument('--spec')\n")
         self.assertEqual(shown({"enabled": True, "dir": empty})[0], "spec")
 
+    def test_an_unserved_fast_model_is_no_minion_engine_for_a_worker_that_keeps_its_own(self):
+        # the minions' engines start from the fast role's model: one nobody serves is none, also for a worker too old
+        # to be handed the roles (looked up with the rest, it is never taken for the first gateway's)
+        self.start(json.dumps({"config_version": 4, "monitors": [], "racks": [], "roles": {"fast": "qwen"},
+                               "gateways": [{"name": "away", "url": "http://127.0.0.1:9/v1", "key": "", "enabled": True}],
+                               "agents": {"enabled": True, "ssh": "you@worker", "dir": "~/h", "harness": {"checked": 1, "pool": False}}}))
+        st, d = self.srv.request("GET", "/api/agents")
+        self.assertEqual((st, d["harness_state"], d["pool_engines"]), (200, "old", []))
+
+    def test_a_court_written_by_hand_into_something_else_still_draws(self):
+        # the court, its roles, its access or its folders, hand-edited into text, a list or a number: the card and the
+        # goals read objects, so what is none is dropped where the file comes in and the defaults stand
+        for court in ("x", ["x"], {"roles": "x", "access": 7}, {"roles": {}, "access": "notes"}, {"roles": {}, "access": {"folders": ["a"]}}):
+            self.srv.stop() if getattr(self, "srv", None) else None
+            self.start(json.dumps({"config_version": 4, "gateways": [], "monitors": [], "racks": [], "agents": {"court": court}}))
+            st, d = self.srv.request("GET", "/api/agents/court")
+            self.assertEqual(st, 200, (court, d))
+            self.assertIsInstance(d["court"]["roles"], dict)
+            acc = d["court"].get("access")
+            self.assertTrue(acc is None or (isinstance(acc, dict) and isinstance(acc.get("folders", {}), dict)), (court, acc))
+            st, r = self.srv.request("POST", "/api/agents", {"action": "court", "court": d["court"]})
+            self.assertEqual(st, 200, (court, r))                          # and saving it from the card works
+
     def test_an_odd_old_file_still_starts(self):
         # hand-edited files: roles that is not an object, a pick that is not text, a version written as text
         self.start(json.dumps({"config_version": "3", "gateways": [], "monitors": [], "racks": [], "roles": "big",
@@ -178,6 +201,28 @@ class ConfigTest(unittest.TestCase):
         st, d = self.srv.request("GET", "/api/agents")
         self.assertEqual((st, d["court_models"]), (200, {"master": "", "thinking": "", "fast": "qwen"}))
         self.assertEqual((self.disk()["roles"], self.disk()["agents"].get("enabled")), ({"fast": "qwen"}, False))
+
+    def test_the_courts_shared_servers_as_an_object_become_their_names(self):
+        # an older file held the MCP servers shared with the court as an object of their settings, and the Court
+        # card could not draw that: the step to 4 writes their names, and a file at 4 written so by hand still
+        # reads as names. A run takes the settings from the app's own MCP servers, so nothing is lost
+        notes = {"command": "npx", "args": ["mcp-remote", "http://127.0.0.1:9876/mcp"], "max_concurrent": 1}
+        court = {"roles": {"khazin": {"mcp": ["notes__*"]}}, "access": {"mcp_servers": {"notes": notes}}}
+        self.start(json.dumps({"config_version": 3, "gateways": [], "monitors": [], "racks": [],
+                               "mcp_servers": {"notes": dict(notes, enabled=True)}, "agents": {"court": court}}))
+        self.assertEqual(self.disk()["agents"]["court"], {"roles": {"khazin": {"mcp": ["notes__*"]}}, "access": {"mcp_servers": ["notes"]}})
+        st, d = self.srv.request("GET", "/api/agents/court")
+        self.assertEqual(d["court"]["access"]["mcp_servers"], ["notes"])
+        for written, names in (({"notes": notes}, ["notes"]), ("notes", ["notes"]), (7, []), (["notes", 3, " "], ["notes"])):
+            self.srv.stop()
+            self.start(json.dumps({"config_version": 4, "gateways": [], "monitors": [], "racks": [],
+                                   "agents": {"court": {"roles": {}, "access": {"mcp_servers": written}}}}))
+            st, d = self.srv.request("GET", "/api/agents/court")
+            self.assertEqual((st, d["court"]["access"]["mcp_servers"]), (200, names), written)
+        # saved from the card again, it is a list of names in the file too
+        st, r = self.srv.request("POST", "/api/agents", {"action": "court", "court": {"roles": {}, "access": {"mcp_servers": {"notes": notes}}}})
+        self.assertEqual((st, r["court"]["access"]["mcp_servers"]), (200, ["notes"]), r)
+        self.assertEqual(self.disk()["agents"]["court"]["access"]["mcp_servers"], ["notes"])
 
     def test_an_older_file_put_back_while_the_app_runs_is_kept_too(self):
         self.start(json.dumps({"config_version": 4, "gateways": [], "monitors": [], "racks": []}))

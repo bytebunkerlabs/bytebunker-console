@@ -328,6 +328,13 @@ def migrate_config(cfg):
                 # two settings said different things. The role stays as it is (profiles, jobs and bb use
                 # it too) and the court follows it from now on: said once, where the app shows its warnings
                 _MIGRATION_NOTES.append("%s ran on %s, and the %s role names %s" % (who, m, role, had))
+        # the MCP servers shared with the court are a list of names; a file from before could hold them as an
+        # object of their settings, which the Court card could not draw (a run takes the settings from the
+        # app's own MCP servers by name, so nothing is lost)
+        court = a.get("court")
+        acc = court.get("access") if isinstance(court, dict) else None
+        if isinstance(acc, dict) and "mcp_servers" in acc and not isinstance(acc["mcp_servers"], list):
+            acc["mcp_servers"] = agentmod.server_names(acc["mcp_servers"])
         for k in ("prometheus_url", "litellm"):
             cfg.pop(k, None)
         steps.append("4: the court's models are the app's roles")
@@ -346,6 +353,19 @@ def _fresh_config(disk):
             cfg.pop(k)
             if k in DEFAULT_CONFIG:
                 cfg[k] = dict(DEFAULT_CONFIG[k])
+    # so is the court in it, or its roles, access or folders, written into something else: the court card and
+    # every goal read objects, and the court's defaults stand
+    a = cfg.get("agents")
+    court = a.get("court") if isinstance(a, dict) else None
+    if isinstance(a, dict) and "court" in a and not isinstance(court, dict):
+        cfg["agents"] = {k: v for k, v in a.items() if k != "court"}
+    elif isinstance(court, dict):
+        if "roles" in court and not isinstance(court["roles"], dict):
+            court["roles"] = {}
+        if "access" in court and not isinstance(court["access"], dict):
+            court.pop("access")
+        elif isinstance(court.get("access"), dict) and "folders" in court["access"] and not isinstance(court["access"]["folders"], dict):
+            court["access"]["folders"] = {}
     return cfg
 
 
@@ -1566,9 +1586,9 @@ def minion_pool(a, first, remote, gone=None):
     return out
 
 
-def agent_goal(run, emit, goal, via="app", agent=None):
+def agent_goal(run, emit, goal, via="app", agent=None, job_agent=None):
     """One goal on the agents worker, its lines streamed through emit. Shared
-    by the Agents screen, agent-kind jobs and persistent agents. Returns
+    by the Court, bb, agent-kind jobs and persistent agents. Returns
     (result, lines); the result carries the answer and the tokens spent when
     the harness reports them.
 
@@ -1576,7 +1596,10 @@ def agent_goal(run, emit, goal, via="app", agent=None):
     the harness, "models": the router's choice per role, "court": its own
     court, "name", "timeout_s", "hooks": {"memory": fn(op), "ask": fn(to,
     text), "job": fn(spec, file), "job_hold", "job_held": fn(job)} for what
-    the master does}."""
+    the master does}.
+
+    job_agent (the Court's goal): the agent a recurring goal its master files
+    wakes, as a schedule of that agent; a chat job it files stays one."""
     ag = agent or {}
     models = ag.get("models") or None
     flat = {r: m["model"] for r, m in (models or {}).items() if isinstance(m, dict) and m.get("model")}
@@ -1608,7 +1631,8 @@ def agent_goal(run, emit, goal, via="app", agent=None):
         os.chmod(spec_path, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(spec)
-    # Wrap up (the Master tab's button): an event the run's watchdog turns into the master's signal
+    # Wrap up (a button of the Court's panel and of the court's live view): an event the run's watchdog turns
+    # into the master's signal
     run.wrap_event = threading.Event()
     wrap_file = None
     if st["mode"] != "ssh":
@@ -1677,11 +1701,18 @@ def agent_goal(run, emit, goal, via="app", agent=None):
             try:
                 spec = dict(spec)
                 spec.pop("id", None)                    # a job the master files is a new job: it names no other's
+                # ... and wakes no agent it names: only the one whose goal this is (below). A job that names an agent
+                # wakes it as you, and the court's master never says which (an older harness's line could be forged)
+                spec.pop("agent", None)
                 spec["created_by"] = "agents:" + str(spec.get("created_by") or "master")[:30]
                 if ag.get("id"):
                     # recurring work an agent files wakes that agent again, with its memory
                     spec.update(agent=ag["id"], created_by="agents:" + ag["id"])
                     agent_job_room(ag["id"])
+                elif job_agent and spec.get("kind") == "agent" and not spec.get("workflow"):
+                    # a recurring goal the Court's master files is a schedule of the Court: it runs as an ask to it
+                    spec.update(agent=job_agent, goal="goal", created_by="agents:" + job_agent)
+                    agent_job_room(job_agent)
                 held = hooks.get("job_hold")
                 if held:
                     # this run began with content nobody vouches for: the job waits, switched off, for the owner
@@ -1722,7 +1753,7 @@ def agent_goal(run, emit, goal, via="app", agent=None):
                 if evt.get("type") == "job_filed" and isinstance(evt.get("job"), dict):
                     job_line(evt["job"])
                 elif evt.get("type") == "master_round":
-                    # where the master is: the Master tab's progress line
+                    # where the master is: the progress line of the court's live view (Agents)
                     run.meta["progress"] = {k: evt.get(k) for k in ("round", "elapsed_s", "deadline_s", "spawned",
                                                                    "done", "running", "wrapping")}
                 elif evt.get("type") == "wrap_up":
@@ -2943,6 +2974,14 @@ def monitors_fresh():
 
 def agent_plan(agent, wake=None, shape="chat"):
     """The router's plan for one run of this agent: a model per role, or the move when one is missing."""
+    if agent.get("id") == dispatchmod.COURT:
+        # the Court runs on the app's roles, as the court's goals always have: nothing to route. A role's
+        # model that is not served is the goal's own answer (agents_ready), said at once, as it always was.
+        # A worker too old to be handed the roles (or one that cannot be read) runs on its own models: none
+        # is named for it, so its runs record none (court_status says the same on Agents, Settings)
+        handed = harness_state(CFG.get("agents") or {}, agents_caps_known()) not in ("old", "unread")
+        cm = court_models(roles=handed)
+        return {"ok": True, "roles": {r: {"model": cm[r], "why": "the %s role" % app} for r, app, _ in COURT_ROLES if cm[r]}}
     monitors_fresh()
     roles = ("master",) if shape == "chat" else routermod.ROLES
     pins = {r: v for r, v in (agent.get("roles") or {}).items() if v and v != "auto"}
@@ -3016,7 +3055,7 @@ def agent_goal_for(run, emit, agent, wake, plan, text, hooks, memory=""):
     """A persistent agent's goal through the court: (result, answer)."""
     aid = agent["id"]
     peers = [{"id": a["id"], "name": a["name"], "purpose": a["purpose"][:300]} for a in AGENTS.list()
-             if a["id"] != aid and a.get("enabled", True) and a["id"] != dispatchmod.CONCIERGE]
+             if a["id"] != aid and a.get("enabled", True) and a["id"] not in (dispatchmod.CONCIERGE, dispatchmod.COURT)]
     ctx = {"id": aid, "name": agent["name"], "purpose": agent["purpose"], "memory": memory,
            "instructions": (agent.get("instructions") or "").strip(), "skills": list(agent.get("skills") or []),
            "peers": peers, "hop": int(wake.get("hop") or 0), "source": dispatchmod.describe_source(wake),
@@ -3034,6 +3073,27 @@ def agent_goal_for(run, emit, agent, wake, plan, text, hooks, memory=""):
         else:
             answer = "\n".join(lines[-40:])             # a harness from before events
     return res, answer
+
+
+def court_goal_for(run, emit, agent, wake, text):
+    """The Court's goal: (result, answer). The court as the app's settings make it (the app's roles, the
+    court's roles and access, the master's name and instructions, its time limit), as a goal from the
+    Agents screen ran before the Court was an agent. No identity, memory or egress list of an agent goes
+    with it, so a worker whose harness predates persistent agents runs it too."""
+    res, lines = agent_goal(run, emit, text, via="agent:" + agent["id"], job_agent=agent["id"])
+    answer = res.get("answer") or ""
+    if not answer and res.get("ok"):
+        if res.get("keyed"):
+            res = dict(res, ok=False, error="the goal ended without an answer")
+        else:
+            answer = "\n".join(lines[-40:])             # a harness from before events
+    return res, answer
+
+
+def court_minutes():
+    """The Court's cap on one goal, for the dispatcher: the court's time limit and two minutes more, so
+    the harness's own stop (it says how far the goal got) comes first."""
+    return int(agent_run_timeout(CFG)) // 60 + 2
 
 
 def agents_rack_status(probe=False):
@@ -3316,6 +3376,7 @@ def dispatcher():
         DISPATCH = dispatchmod.Dispatcher(types.SimpleNamespace(
             store=AGENTS, runs=RUNS, bus=BUS, audit=AUDIT, trace=TRACE, approvals=APPROVALS,
             client_results=CLIENT_RESULTS, cfg=lambda: CFG, plan=agent_plan, chat=agent_chat, goal=agent_goal_for,
+            court_goal=court_goal_for, court_minutes=court_minutes,
             goals_enabled=agents_court_ready, goal_slot_free=goal_slot_free,
             channels=CHANNELS, mcp_tools=mcp_tools, tool_annotations=annotations, tool_level=tool_level,
             shell_tools=terminal_tools, owner_servers=jobs_servers,
@@ -4413,7 +4474,7 @@ class Handler(BaseHTTPRequestHandler):
                 if e.get("kind") == "agent_run":
                     runs.append({"id": e.get("id"), "ts": e.get("ts"), "goal": e.get("goal"),
                                  "exit": e.get("exit"), "killed": e.get("killed"),
-                                 "lines": e.get("lines"), "host": e.get("host")})
+                                 "lines": e.get("lines"), "host": e.get("host"), "via": e.get("via")})
             st["recent"] = runs[-40:][::-1]
             self._json(st)
         elif path == "/api/agents/list":
@@ -4478,7 +4539,13 @@ class Handler(BaseHTTPRequestHandler):
             self._json(channels_status())
         elif path == "/api/agents/court":
             a = CFG.get("agents") or {}
-            self._json({"defaults": agentmod.COURT_DEFAULTS, "court": a.get("court") or {"roles": {}},
+            court = json.loads(json.dumps(a.get("court") if isinstance(a.get("court"), dict) else {}))
+            if not isinstance(court.get("roles"), dict):
+                court["roles"] = {}
+            if isinstance(court.get("access"), dict) and "mcp_servers" in court["access"]:
+                # a list of names, whatever a hand wrote in the file (the card iterates it)
+                court["access"]["mcp_servers"] = agentmod.server_names(court["access"]["mcp_servers"])
+            self._json({"defaults": agentmod.COURT_DEFAULTS, "court": court,
                         "harness_knows": bool((a.get("harness") or {}).get("court")),
                         "harness_access": bool((a.get("harness") or {}).get("access")),
                         "mcp": agentmod.shareable_mcp(CFG.get("mcp_servers") or {}),
@@ -5174,9 +5241,20 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if action in ("save", "create"):
                 raw = body.get("agent") if isinstance(body.get("agent"), dict) else {k: v for k, v in body.items() if k != "action"}
+                # a built-in agent is the app's to make (dispatcher().court(), .concierge()): one saved here
+                # keeps what it is, and no other becomes one
+                raw = {k: v for k, v in raw.items() if k != "builtin"}
                 if isinstance(raw.get("court"), dict) and raw["court"]:
                     raw = dict(raw, court=agentmod.clean_court(raw["court"]))
-                mine = str(raw.get("id") or "").strip().lower()
+                # the id the store will give it: the one sent, else one made from its name (as AgentStore.save does)
+                mine = str(raw.get("id") or "").strip().lower() or (storemod.slug(str(raw["name"]), 32) if raw.get("name") else "")
+                if mine == dispatchmod.COURT:
+                    if any(not isinstance(w, dict) or w.get("kind") not in ("cron", "interval") for w in raw.get("wake") or []):
+                        raise storemod.AgentError("the Court wakes on a schedule only (cron, or every N minutes): its goals "
+                                                  "run with the access set for your own, so nothing but you starts one")
+                    if any(not isinstance(c, dict) or c.get("kind") not in ("app", "telegram") for c in raw.get("channels") or []):
+                        # a mail answer asks first by an agent's rules, and the Court has none to say yes with
+                        raise storemod.AgentError("the Court answers in the app or on Telegram")
                 for c in raw.get("channels") or []:
                     if isinstance(c, dict) and c.get("kind") == "telegram":
                         other = next((a["id"] for a in AGENTS.list() if a["id"] != mine and any(
@@ -5207,6 +5285,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not text and not body.get("attachments"):
                     self._json({"error": "nothing to ask"}, 400)
                     return
+                if aid == dispatchmod.COURT:
+                    dispatcher().court()                    # built in: made again if a hand removed it
                 if aid and AGENTS.get(aid) is None:
                     self._json({"error": "no agent %r" % aid}, 404)
                     return
@@ -5225,12 +5305,15 @@ class Handler(BaseHTTPRequestHandler):
                 # the client follows a run: wait a moment for the dispatcher to start it (or say why not)
                 w = d.wait_started(agent_id, w["id"], timeout=float(body.get("wait") or 8)) or w
                 self._json({"ok": True, "agent": agent_id, "wake": w["id"], "state": w.get("state"),
-                            "run": w.get("run"), "why": w.get("why"), "not_before": w.get("not_before")}, 202)
+                            "run": w.get("run"), "why": w.get("why"), "not_before": w.get("not_before"),
+                            "shape": w.get("shape")}, 202)
                 return
             a = AGENTS.get(aid) if storemod.ID.match(aid) else None
             if a is None:
                 self._json({"error": "no agent %r" % aid}, 404)
                 return
+            if action == "delete" and aid == dispatchmod.COURT:
+                raise storemod.AgentError("the Court is built in: switch it off in its Setup instead")
             if action == "delete":
                 going = DISPATCH.active(aid) if DISPATCH else []
                 for r in going:
@@ -6354,6 +6437,10 @@ def serve(bind=None, port=None, idle_exit=None):
             sync_agent_jobs(a)               # an agent.json edited by hand: its schedule follows
         except Exception as e:   # noqa: BLE001 - one agent's file never keeps the app from starting
             TRACE.log("agents", action="agent.schedule.bad", id=a.get("id"), error="%s: %s" % (type(e).__name__, str(e)[:200]))
+    try:
+        dispatcher().court()                 # the built-in agent a goal through the court is asked of
+    except Exception as e:   # noqa: BLE001 - the app starts without it; an ask to it makes it
+        TRACE.log("agents", action="court.make", error="%s: %s" % (type(e).__name__, str(e)[:200]))
     dispatcher().start()                     # inboxes into runs, runs into replies
     start_channels()                         # Telegram, mail, feeds, a drop folder, the rack: all of them pull
     threading.Thread(target=watch_models, name="models", daemon=True).start()

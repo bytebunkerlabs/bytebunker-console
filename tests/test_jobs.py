@@ -89,6 +89,15 @@ class StoreTest(unittest.TestCase):
         got = self.store.get("agent-ops-w0")
         self.assertEqual((got["last_run"], got["runs"]), (t, 0))
 
+    def test_a_filing_said_twice_is_one_job_and_the_same_job_for_another_agent_is_its_own(self):
+        spec = {"name": "weekly survey", "kind": "agent", "prompt": "survey again", "schedule": {"kind": "interval", "every_min": 10080}}
+        first = self.store.upsert(dict(spec, agent="ops"))
+        self.assertEqual(self.store.upsert(dict(spec, agent="ops"))["id"], first["id"])        # a master that retried
+        court = self.store.upsert(dict(spec, agent="court"))                                  # the Court's own
+        bare = self.store.upsert(dict(spec))                                                  # a goal job of before 0.9.1
+        self.assertEqual(len({first["id"], court["id"], bare["id"]}), 3)
+        self.assertEqual([j.get("agent") for j in self.store.list()], ["ops", "court", ""])
+
     def test_a_weekday_morning_schedule_fires_five_times_in_a_week_and_never_in_quiet_hours(self):
         # the brief's first agent: "0 7 * * 1-5" with quiet hours until 07:00. A whole week, looked at every 20 seconds
         # as the scheduler does, starting on a Monday at midnight (local time, as cron is read)
