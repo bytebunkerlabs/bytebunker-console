@@ -34,13 +34,20 @@ if [ -n "${MACOS_CERT_P12:-}" ]; then
   KC="$TMP/bb-sign-$$.keychain-db"
   KCPW=$(uuidgen)
   P12="$TMP/bb-cert-$$.p12"
-  printf '%s' "$MACOS_CERT_P12" | base64 --decode > "$P12"
+  (umask 077; printf '%s' "$MACOS_CERT_P12" | base64 --decode > "$P12")
   security create-keychain -p "$KCPW" "$KC"
   security set-keychain-settings -lut 3600 "$KC"
   security unlock-keychain -p "$KCPW" "$KC"
   security import "$P12" -k "$KC" -P "${MACOS_CERT_PASSWORD:-}" -T /usr/bin/codesign >/dev/null
   security set-key-partition-list -S apple-tool:,apple: -s -k "$KCPW" "$KC" >/dev/null
-  security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+  # this keychain first in the user's search list, then the ones there now, one a line: a path may hold spaces
+  # (delete-keychain takes it out of the list again when the script ends)
+  kcs=()
+  while IFS= read -r k; do
+    k=${k#"${k%%[![:space:]]*}"}; k=${k%\"}; k=${k#\"}
+    [ -n "$k" ] && kcs+=("$k")
+  done < <(security list-keychains -d user)
+  security list-keychains -d user -s "$KC" ${kcs[@]+"${kcs[@]}"}
   IDENTITY=$(security find-identity -v -p codesigning "$KC" | sed -n 's/.*"\(Developer ID Application:.*\)"/\1/p' | head -1)
 else
   IDENTITY=$MACOS_SIGN_IDENTITY
@@ -58,14 +65,17 @@ notarize() {   # notarize <file to submit>
     || { echo "sign-mac: APPLE_API_KEY_ID and APPLE_API_ISSUER are needed to notarize" >&2; exit 1; }
   KEY="$TMP/AuthKey_$$.p8"
   (umask 077; printf '%s' "$APPLE_API_KEY_P8" > "$KEY")
-  # Apple took 34 minutes over the first app (2026-11-28); a release build's job allows 90 for both submissions
+  # Apple took 34 minutes over the first app (2026-11-28); a release build's job allows 90 for both submissions.
+  # A wait that runs out exits non-zero: what notarytool said is still printed, with the submission to look up
+  rc=0
   out=$(xcrun notarytool submit "$1" --key "$KEY" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" \
-        --wait --timeout 60m --output-format json)
+        --wait --timeout 60m --output-format json) || rc=$?
   echo "$out"
   if ! printf '%s' "$out" | grep -q '"status" *: *"Accepted"'; then
     id=$(printf '%s' "$out" | sed -n 's/.*"id" *: *"\([^"]*\)".*/\1/p' | head -1)
     [ -n "$id" ] && xcrun notarytool log "$id" --key "$KEY" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" || true
-    echo "sign-mac: Apple did not accept $1" >&2; exit 1
+    echo "sign-mac: Apple did not accept $1 (notarytool exit $rc)${id:+: submission $id, see xcrun notarytool info $id}" >&2
+    exit 1
   fi
 }
 
