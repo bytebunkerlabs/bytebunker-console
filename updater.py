@@ -169,7 +169,7 @@ def unpacked_version(app):
 
 
 def signature_ok(app):
-    """On a Mac the bundle's own signature (ad-hoc for now) must verify."""
+    """On a Mac the bundle's own signature must verify: a release's Developer ID, or ad-hoc."""
     if sys.platform != "darwin":
         return True
     return subprocess.run(["codesign", "--verify", "--deep", "--strict", app], capture_output=True).returncode == 0

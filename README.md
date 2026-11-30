@@ -25,9 +25,12 @@ the model servers it can reach. No Python, no config file to write.
 | Windows 10/11, x64 | `ByteBunker-<version>-win-x64.zip` | unzip anywhere, run `ByteBunker\ByteBunker.exe` |
 
 Builds come from the **desktop** workflow (Actions tab: run it, or push a `v*`
-tag, which attaches both files to a draft release). They are not code-signed
-yet: on macOS right-click the app and choose Open the first time; on Windows
-choose "More info" then "Run anyway" in SmartScreen.
+tag, which attaches both files to a draft release). A release's Mac app is
+signed with a Developer ID and notarized by Apple, so it opens like any other
+app. A build run from the Actions tab is not: the first time, right-click it
+and choose Open, or on macOS 15 and later allow it in System Settings →
+Privacy & Security. The Windows build is not code-signed yet: choose "More
+info" then "Run anyway" in SmartScreen.
 
 **First run.** The Playground says no engine is connected and offers **Find
 engines**, which looks on this machine, on hosts of gateways you already have,
@@ -67,8 +70,8 @@ pip install --python desktop/.venv/bin/python pywebview pyinstaller` then
 `--smoke-gui out.json` opens the window, checks what rendered and quits;
 `desktop/ci_smoke.py` tests a running build over HTTP.
 
-Not yet: an Intel Mac build, code signing, and the built-in terminal tool on
-Windows.
+Not yet: an Intel Mac build, and on Windows code signing and the built-in
+terminal tool.
 
 ## Install
 

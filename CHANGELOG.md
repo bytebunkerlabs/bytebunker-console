@@ -3,9 +3,15 @@
 What changed in each version of ByteBunker, newest first. After an update the
 app opens on the new version's section, and Settings → What's new shows them all.
 
-## 0.9.1 — 2026-11-25
+## 0.9.1 — 2026-11-30
 
 ### Changed
+- **The Mac app is signed and notarized.** ByteBunker for Mac now carries a
+  Developer ID signature and Apple's notarization, so macOS opens a download
+  like any other app's: no right-click, no trip to Privacy & Security. A
+  firewall app may ask about ByteBunker once more after this update, because
+  its signature changed; after that its rules hold across updates. The Windows
+  build is not signed yet.
 - **The Master tab is the Court.** A goal for the court of workers is an ask
   of **Court**, a built-in agent at the top of the agents list. It runs as a
   goal on the Master tab did: with the court's own settings (the master, your
