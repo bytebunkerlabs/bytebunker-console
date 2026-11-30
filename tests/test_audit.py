@@ -5,6 +5,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -78,18 +79,24 @@ class FromTheApi(unittest.TestCase):
         cls.srv.stop()
         shutil.rmtree(cls.data, ignore_errors=True)
 
-    def entries(self, **q):
+    def entries(self, want=(), **q):
+        """Newest first. A request's line is written just after its reply goes out, and a slow
+        machine can answer the next request first, so this waits for the actions in want."""
         qs = "&".join("%s=%s" % kv for kv in q.items())
-        code, d = self.srv.request("GET", "/api/audit" + ("?" + qs if qs else ""))
-        self.assertEqual(code, 200)
-        return d["entries"]
+        deadline = time.time() + 10
+        while True:
+            code, d = self.srv.request("GET", "/api/audit" + ("?" + qs if qs else ""))
+            self.assertEqual(code, 200)
+            if set(want) <= {e["action"] for e in d["entries"]} or time.time() > deadline:
+                return d["entries"]
+            time.sleep(0.05)
 
     def test_changes_are_recorded_with_who_and_outcome(self):
+        self.srv.request("POST", "/api/usage-event", {"model": "m", "prompt_tokens": 1})          # not a change
         self.srv.request("POST", "/api/settings", {"user": "ops"}, headers={"X-BB-Client": "cli"})
         self.srv.request("POST", "/api/gateways", {"name": "lab", "url": "http://127.0.0.1:9/v1", "key": "sk-secret"})
         self.srv.request("POST", "/api/sessions", {"id": "s-nope", "action": "access", "access": "nonsense"})
-        self.srv.request("POST", "/api/usage-event", {"model": "m", "prompt_tokens": 1})          # not a change
-        es = {e["action"]: e for e in self.entries()}
+        es = {e["action"]: e for e in self.entries(want=("settings", "gateways.add", "sessions.access"))}
         self.assertEqual((es["settings"]["actor"], es["settings"]["ok"], es["settings"]["detail"]), ("cli", True, {"user": "ops"}))
         self.assertEqual(es["gateways.add"]["detail"]["key"], "***")
         self.assertEqual(es["sessions.access"]["category"], "access")

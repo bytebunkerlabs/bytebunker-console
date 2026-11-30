@@ -136,7 +136,8 @@ class ChannelsApi(unittest.TestCase):
             self.assertEqual(json.load(f)["secrets"]["telegram"], TOKEN)
         if os.name != "nt":
             self.assertEqual(stat.S_IMODE(os.stat(secrets).st_mode), 0o600)
-        line = [e for e in self.get("/api/audit?category=access&q=telegram_connect")["entries"]][0]
+        line = self.until(lambda: next(iter(self.get("/api/audit?category=access&q=telegram_connect")["entries"]), None),
+                          what="the telegram_connect audit line")                  # written just after the reply
         self.assertEqual(line["detail"]["token"], "***")                       # the audit line never holds it
 
     def test_2_a_chat_is_bound_from_the_ones_that_wrote_to_the_bot(self):

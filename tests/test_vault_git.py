@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler
 
@@ -181,9 +182,15 @@ class Api(unittest.TestCase):
         self.assertTrue(p, d)
         self.assertIn("secret-skill", p["skills"])
 
-        # the audit log recorded the connect with the token masked
-        _, a = self.srv.request("GET", "/api/audit")
-        line = next((e for e in a.get("entries") or [] if e.get("action") == "git.connect"), None)
+        # the audit log recorded the connect with the token masked; the line is written just
+        # after the connect's reply, so a slow machine may answer this request first
+        deadline = time.time() + 10
+        while True:
+            _, a = self.srv.request("GET", "/api/audit")
+            line = next((e for e in a.get("entries") or [] if e.get("action") == "git.connect"), None)
+            if line or time.time() > deadline:
+                break
+            time.sleep(0.05)
         self.assertTrue(line, a)
         self.assertNotIn("ghp_the_right_token", json.dumps(line))
 
