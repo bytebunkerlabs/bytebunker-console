@@ -55,7 +55,9 @@ const check = (name, ok, detail) => { results.push([name, !!ok, detail || ""]); 
   await page.click('[data-nav="playground"]');
   await page.click('[data-nav="agents"]');
   await page.click('#agents-tabs [data-atab="settings"]');
-  await page.waitForSelector("#court-save", { timeout: 8000 }).catch(() => {});
+  // (the card of the step before is still on the page with its Save: wait for the row this court adds, not for the button)
+  await page.waitForFunction(() => { const r = document.querySelector('#agents-court [data-role="khazin"]'); return !!r && r.innerText.includes("fake tools") && !!document.querySelector("#court-save"); },
+                             null, { timeout: 8000 }).catch(() => {});
   const khazinRow = await page.locator('#agents-court [data-role="khazin"]').innerText().catch(() => "");
   check("agents: a court whose servers a file holds as an object draws in full, Save included", await page.locator("#court-save").count() === 1 &&
         khazinRow.includes("fake tools") && errors.length === beforeObj, khazinRow.slice(0, 120) + " " + errors.slice(beforeObj).join(" | "));
@@ -333,8 +335,8 @@ const check = (name, ok, detail) => { results.push([name, !!ok, detail || ""]); 
   // Deploy sits in the sidebar's Models group, as its second tab
   await page.click('[data-group="models"]');
   await page.waitForTimeout(300);
-  check("sidebar: Models opens a group with Models, Deploy and Gateways tabs",
-        (await page.locator("#group-models").innerText().catch(() => "")).replace(/\s+/g, " ").trim() === "Models Deploy Gateways");
+  check("sidebar: Models opens a group with Models, Deploy, Gateways and Evals tabs",
+        (await page.locator("#group-models").innerText().catch(() => "")).replace(/\s+/g, " ").trim() === "Models Deploy Gateways Evals");
   await page.click('[data-nav="recipes"]');
   await page.waitForTimeout(1200);
   // with no machine added, Deploy opens on this computer, and offers to install dgx-serve here

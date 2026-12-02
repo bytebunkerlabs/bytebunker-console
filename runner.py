@@ -566,16 +566,22 @@ class Runner:
                     body1["max_tokens"], capped = min(bound, room), True
             trace_id = self.d.trace.new_id()
             who = {"id": trace_id, "session": sid, "turn": bot.get("turn"), "purpose": purpose}
-            started = time.time()
             attempt = 0
             while True:
                 if run.cancelled:
                     raise Cancelled()
+                started = time.time()            # each request's own start: a refused one is not part of the next one's time
                 try:
                     payload = json.loads(json.dumps(body1))      # the proxy's view: its own copy, changed in place
                     resp, gw = self._open(run, payload)
                     who["gateway"] = gw["name"] if gw else None
                     break
+                except Cancelled:
+                    # stopped while the engine was still silent (reading a long prompt, or busy): the wait is
+                    # worth a line, since it is the call someone gave up on
+                    self.d.trace.log("chat", status=None, request=upstream.trace_safe(payload), response=None,
+                                     error="client disconnected", ms=int((time.time() - started) * 1000), **who)
+                    raise
                 except upstream.UpstreamError as e:
                     who["gateway"] = e.gateway["name"] if e.gateway else None
                     self.d.trace.log("chat", status=e.status, request=upstream.trace_safe(payload), response=None,
@@ -824,9 +830,16 @@ class Runner:
         seed, json, stop}, effort, system, skills, tools, client_tools,
         tool_policy, yes, interactive, max_hops, auto_compress, source;
         unattended (a job: a tool that would ask is refused, with the
-        reason); ephemeral (not saved as a session). Returns the run's
+        reason); ephemeral (not saved as a session; with history, the
+        turns that came before it). Returns the run's
         result; out["message"] gets the finished message."""
-        sess = self.d.sessions.get(sid) or {"id": sid, "messages": [], "created": int(time.time() * 1000)}
+        sess = self.d.sessions.get(sid)
+        if sess is None:
+            sess = {"id": sid, "messages": [], "created": int(time.time() * 1000)}
+            if req.get("ephemeral") and req.get("history"):
+                # a turn that is not saved may bring the turns before it (an eval's test made from a chat)
+                sess["messages"] = [{"role": "user" if m.get("role") == "user" else "bot", "content": str(m.get("content") or "")}
+                                    for m in req["history"] if isinstance(m, dict)]
         messages = sess.setdefault("messages", [])
         text = (req.get("text") or "").strip()
         atts = list(req.get("attachments") or [])

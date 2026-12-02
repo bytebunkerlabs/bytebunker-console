@@ -1,0 +1,16 @@
+{
+ "name": "Maths word problems",
+ "about": "200 grade-school word problems with one right number each. Scored strictly: the answer must end with the line Final answer: and the number.",
+ "instruction": "Solve this problem. End your reply with a line of the form `Final answer: <number>`, with the number alone.",
+ "scorer": {
+  "type": "number",
+  "strict": true
+ },
+ "source": {
+  "name": "GSM8K (test split)",
+  "license": "MIT",
+  "repo": "openai/gsm8k",
+  "revision": "740312add88f781978c0658806c59bc2815b9866",
+  "picked": "200 of 1319, seed 20261104"
+ }
+}

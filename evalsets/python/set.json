@@ -1,0 +1,17 @@
+{
+ "name": "Python functions",
+ "about": "50 Python functions to complete, each checked by running it against many inputs in the sandbox. Needs python3 on this computer.",
+ "instruction": "Complete this Python function. Reply with the whole function, signature included, in one ```python code block.",
+ "instruction_first": true,
+ "scorer": {
+  "type": "python"
+ },
+ "source": {
+  "name": "HumanEval+",
+  "license": "Apache-2.0",
+  "repo": "evalplus/humanevalplus",
+  "revision": "d32357cf319e50e9c8d8dab5ea876c72b0fd321b",
+  "picked": "the first 50 tasks of our pinned 100 whose checks are under 60000 characters; each proven in a sandbox with plain Python standing in for numpy",
+  "left_out": {}
+ }
+}

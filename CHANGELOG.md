@@ -3,6 +3,64 @@
 What changed in each version of ByteBunker, newest first. After an update the
 app opens on the new version's section, and Settings → What's new shows them all.
 
+## 0.9.2 — 2026-12-02
+
+### New
+- **Traces.** A new screen lists every model call and tool run, newest first,
+  whoever started it: the Playground, `bb`, a job, a workflow or an agent in
+  the app. Each line shows the tokens in and out, the wait for the first
+  token, the speed and how long it took, with **Errors** and **Slow** to find
+  the ones that went wrong. Click one for the prompt exactly as the engine got
+  it, the reply with its thinking and tool calls, and every step of its turn
+  on one time line, so a slow turn shows where the time went. It reads the
+  trace log the app has always kept, so your earlier days are there too.
+- **Traces in the OpenTelemetry shape.** **Copy as OpenTelemetry** puts a turn
+  on the clipboard as an OpenTelemetry trace with OpenInference's attribute
+  names, the open conventions for model calls, tools and agents, so any tool
+  that reads such traces shows the messages and token counts as they are.
+  Nothing is sent anywhere.
+
+- **Evals.** A new tab beside Models, Deploy and Gateways measures a model on
+  a set of tests. Pick a set and one or more models and press **Start**: each
+  test is asked through the same engine as a chat, scored, and kept. A run
+  shows its pass rate with the range that rate is really in, every test with
+  its answer and why it passed or failed, and **Open in Traces** for the call
+  itself. **Compare with** holds two runs of a set side by side and keeps the
+  tests where they differ. A run survives a reload, **Stop** ends it, and **Go
+  on** picks it up without asking again what was scored.
+- **Two test sets come with the app**: 200 maths word problems and 50 Python
+  functions, each function checked by running it against many inputs in the
+  sandbox. They are pinned subsets of GSM8K and HumanEval+.
+- **Tests from your own chats.** Under an answer, **test** saves the question
+  as a test, asked after the messages before it, with that answer as the good
+  one. A set of yours is scored by a judge model with a rubric you write, or
+  by what an answer must contain, an exact answer, a number, a pattern or
+  valid JSON.
+
+- **Health.** Cluster shows what your engines are doing now; **Health**, a new
+  tab under Observe, keeps it. Once a minute the app writes down what each rack
+  monitor reports and keeps a month: speed, requests running and waiting, the
+  wait for the first token, how full the context memory is, prefix cache hits,
+  and each machine's GPU, memory and fullest disk, charted over an hour, a
+  day, a week or a month.
+- **Alerts.** Six rules watch the same numbers: an engine that stops
+  answering, a machine or its monitor that stops answering, requests that
+  wait, a context memory that stays full, a full disk, and model calls that
+  fail. A firing alert shows on Health, puts a dot on Observe from any
+  screen, and is written to the Audit log when it fires and when it clears.
+  Each rule can be switched off and its number changed. To be told on
+  Telegram or by mail, give an agent a rack wake, as before.
+
+- **Usage says how the calls went.** For each model over the last 14 days:
+  its calls, how many failed, how many you stopped, how many were slow, and the
+  usual wait for the first token and speed; and the tools that returned
+  errors. **See the failed ones** opens them in Traces.
+
+### Changed
+- **Observe.** Usage, Traces, Health and the Audit log sit under one
+  **Observe** entry in the sidebar, as tabs, the way Models and Tools do.
+- **Models** has a fourth tab, Evals.
+
 ## 0.9.1 — 2026-11-30
 
 ### Changed

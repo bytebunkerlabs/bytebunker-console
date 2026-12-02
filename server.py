@@ -25,6 +25,14 @@ API:
   POST /api/archive          file away compressed turns  |  GET /api/archive/<name>
   POST /api/rate             thumbs up/down on a turn, into the trace log
   GET  /api/traces           trace log stats  |  GET /api/export?...  training JSONL
+  GET  /api/traces/spans     model calls and tool runs, newest first (?day= kind= state= slow_ms= model= session= q= before=)
+  GET  /api/traces/span      one of them in full (?day=&id=; &otel=1 adds its turn as an OTLP trace)
+  GET  /api/traces/quality   how the calls of the last ?days= went, by model and by tool
+  GET  /api/evals            test sets and runs  |  /api/evals/set?id=  /api/evals/run?id=  /api/evals/compare?a=&b=
+  GET  /api/evals/scores     each model's newest score on each set, for the Models screen
+  GET  /api/health           engines and machines over ?window= seconds, alerts firing and past, the alert rules
+                             |  POST {action: rules, rules}
+  POST /api/evals            run, resume, delete_run, save_set, delete_set, add_item, delete_item (action in the body)
   GET  /api/skills           skill catalog  |  GET /api/skills/<name>  full body
   GET  /api/plugins          installed plugins  |  POST enable/disable/rescan
   GET  /api/agents           harness status + recent runs  |  POST run a goal (SSE)
@@ -58,6 +66,9 @@ import uuid
 from http.server import BaseHTTPRequestHandler
 
 from traces import TraceLog, StreamCapture, export_lines
+import traces as tracemod
+import evals as evalsmod
+import health as healthmod
 import skills as skillmod
 import agents as agentmod
 import mcp_catalog as catmod
@@ -1232,7 +1243,8 @@ AUDIT_CATEGORY = {"settings": "settings", "profiles": "settings", "update": "set
                   "mcp": "tools", "plugins": "tools", "skills": "tools", "tools": "tools", "git": "access",
                   "gateways": "serving", "monitors": "serving", "racks": "serving", "rack": "serving",
                   "machines": "serving", "engine": "serving",
-                  "agents": "agents", "jobs": "runs", "workflows": "runs", "runs": "runs",
+                  "agents": "agents", "jobs": "runs", "workflows": "runs", "runs": "runs", "evals": "runs",
+                  "health": "settings",
                   "approvals": "access", "terminal": "access", "channels": "access",
                   "sessions": "data", "projects": "data", "archive": "data", "export": "data"}
 
@@ -1284,7 +1296,7 @@ def audit_action(method, path, body, query):
     if not target and path == "/api/channels" and body.get("chat"):
         target = str(body["chat"])[:80]                                 # a Telegram chat; a mailbox has a name
     # secrets (token, key, password...) are masked to *** by audit.py's SECRET filter
-    detail = {k: v for k, v in body.items() if k not in ("action", "messages", "data", "content")}
+    detail = {k: v for k, v in body.items() if k not in ("action", "messages", "data", "content", "item")}
     return cat, action, target, detail
 
 
@@ -1296,7 +1308,9 @@ def audit_from_trace(evt):
     """How the long jobs a request started ended (a deploy, a pairing, an install, a goal), and the
     training-data export, which is a GET: from the trace log into the audit log."""
     kind = evt.get("kind")
-    if kind == "export":
+    if kind in ("chat", "tool"):
+        BUS.publish("traces", "span", {"kind": kind})      # the Traces screen lists it as it lands
+    elif kind == "export":
         AUDIT.record("data", "export.training_data", None, True, examples=evt.get("examples"), query=evt.get("query"))
     elif kind == "agent_run":
         AUDIT.record("agents", "agents.run.finished", evt.get("id"), evt.get("exit") == 0 and not evt.get("killed"),
@@ -2146,6 +2160,187 @@ def _int(v, default):
         return int(v)
     except (TypeError, ValueError):
         return default
+
+
+# ------------------------------------------------------------------ traces --
+def span_chats(rows):
+    """What the Traces screen calls each span's session: a chat's title, a job's or an agent's name."""
+    index = {s["id"]: s for s in SESSIONS.list()}
+    jobs = None
+    out = {}
+    for sid in {r["session"] for r in rows if r.get("session")}:
+        s = index.get(sid)
+        if s:
+            out[sid] = {"title": s.get("title") or "", "source": s.get("source") or "app", "saved": True}
+        elif sid.startswith("job-"):
+            if jobs is None:
+                jobs = {j["id"]: j.get("name") or "" for j in JOBS.list()}
+            out[sid] = {"title": jobs.get(sid[4:]) or "", "source": "job", "saved": False}
+        elif sid.startswith(("ag-", "agent-")):
+            out[sid] = {"title": "", "source": "agent", "saved": False}
+        elif sid.startswith("eval-"):
+            out[sid] = {"title": "", "source": "eval", "saved": False}
+    return out
+
+
+def trace_span(day, span_id, otel=False):
+    """One span for the Traces screen: the row, the line as logged, its turn's rows; with otel, the
+    turn as an OpenTelemetry trace (OTLP JSON, OpenInference's attribute names) to copy out."""
+    d = TRACE.span(day, span_id)
+    if d is None:
+        return None
+    d["chats"] = span_chats(d["turn"])
+    if otel:
+        events = TRACE.turn_events(day, d["span"]["turn"]) if d["span"]["turn"] else [d["record"]]
+        d["otel"] = tracemod.otlp(tracemod.turn_spans(events), VERSION)
+    return d
+
+
+# ------------------------------------------------------------------- evals --
+EVALS = evalsmod.Store(DATA, os.path.join(ROOT, "evalsets"))
+_EVAL_SLOT = threading.Semaphore(1)         # eval runs ask one after another: they share the engine with your chats
+
+
+def eval_overview():
+    """What the Evals screen opens on: the sets, the runs (going, stopped short, finished), what code tests need."""
+    active = {r.meta.get("eval"): {"run": r.id, "state": r.state} for r in RUNS.active("eval")}
+    rows, shown = [], set()
+    for rec in EVALS.unfinished():
+        # its record says running: it is going now, or the app stopped while it ran. What it has scored is kept
+        # either way, and one cut short can go on.
+        live = active.get(rec["id"])
+        rows.append(dict(rec, state=live["state"] if live else "interrupted", run=live["run"] if live else None,
+                         **evalsmod.summarize(EVALS.results(rec["id"]))))
+        shown.add(rec["id"])
+    return {"sets": EVALS.sets(), "runs": rows + [r for r in EVALS.ledger_rows() if r["id"] not in shown],
+            "sandbox": {"kind": cmdbox.kind(), "python": bool(evalsmod.python_here()), "patterns": evalsmod.patterns_usable()},
+            "profiles": sorted(profiles()), "default_profile": CFG.get("default_profile") or "Default"}
+
+
+def eval_set_view(sid):
+    got = EVALS.get_set(sid)
+    if not got:
+        return None
+    items = []
+    for it in got["items"]:
+        v = {"id": it["id"], "prompt": str(it.get("prompt") or "")[:4000], "scorer": evalsmod.scorer_of(got["set"], it)["type"]}
+        for k in ("expect", "note", "entry_point", "from"):
+            if it.get(k) not in (None, ""):
+                v[k] = it[k]
+        for k in ("reference", "rubric", "system"):
+            if it.get(k):
+                v[k] = str(it[k])[:4000]
+        if it.get("history"):
+            v["history"] = len(it["history"])
+        if it.get("test"):
+            v["test_chars"] = len(it["test"])
+        items.append(v)
+    return {"set": got["set"], "items": items}
+
+
+def launch_eval(set_id, model, opts=None, source="app", resume=None, check_only=False):
+    """Start (or go on with) one run: one model, every test of a set. Returns (the server run, the eval's record).
+    ValueError for what cannot start: no such set, a model that is not served, a judge the set needs and lacks, a
+    run with nothing left to ask. check_only: say whether it could start, and start nothing."""
+    opts = dict(opts or {})
+    got = EVALS.get_set(set_id)
+    if not got:
+        raise ValueError("no test set %r" % set_id)
+    meta, items = got["set"], got["items"]
+    if resume:
+        rec = EVALS.run(resume)
+        if not rec:
+            raise ValueError("no such run")
+        if rec.get("hash") != meta["hash"]:
+            raise ValueError("the test set changed since this run began: start a new run")
+        model, opts = rec["model"], dict(opts, profile=rec.get("profile"), judge=rec.get("judge"), limit=rec.get("limit"))
+    limit = max(0, _int(opts.get("limit"), 0))
+    if limit:
+        items = items[:limit]
+    if not items:
+        raise ValueError("this test set has no tests yet")
+    model = resolve_model(model)
+    if not model:
+        raise ValueError("choose a model to test")
+    judge_model = resolve_model(opts.get("judge") or "") or ""
+    if evalsmod.needs_judge(meta, items) and not judge_model:
+        raise ValueError("this set has tests a judge scores: choose a judge model")
+    if opts.get("profile") and opts["profile"] not in profiles():
+        raise ValueError("no profile named %r" % opts["profile"])
+    if resume and not evalsmod.unscored(EVALS, rec, items):
+        raise ValueError("every test of this run has its verdict: there is nothing left to ask")
+    if check_only:
+        return None, None
+    if resume:
+        rec = dict(rec, state="running")            # going again: listed as running, with what it has so far
+        rec.pop("problem", None)
+        rec.pop("finished", None)
+        EVALS.save_run(rec)
+    else:
+        rec = EVALS.new_run(meta, model, dict(opts, judge=judge_model, limit=limit, total=len(items), source=source))
+    quiet = lambda t, d=None: None                 # a test's tokens are not this run's events: its verdict is
+    judged = [0]
+
+    def target(run):
+        def ask(i, item):
+            sid = "eval-%s-%d" % (rec["id"], i)
+            out = {}
+            try:
+                req = apply_profile({
+                    "text": evalsmod.prompt_of(meta, item), "model": model, "profile": rec.get("profile") or None,
+                    "system": item.get("system") or meta.get("system") or None, "tools": bool(meta.get("tools")),
+                    "max_hops": 8, "auto_compress": False, "unattended": True, "ephemeral": True, "interactive": False,
+                    "source": "eval", "history": item.get("history") or None, "params": {"seed": 1000 + i}})
+                req["model"] = model
+                res = runner().turn(run, quiet, sid, req, out=out)
+            except Exception as e:   # noqa: BLE001 - a test the engine failed on is that test's error
+                return {"error": str(e) or e.__class__.__name__}
+            msg = out.get("message") or {}
+            if msg.get("error"):
+                return {"error": msg["error"]}
+            return {"text": msg.get("content") or "", "tokens": res.get("tokens"), "prompt_tokens": res.get("prompt_tokens"),
+                    "tps": res.get("decode_tok_s"), "session": sid, "turn": res.get("turn")}
+
+        def judge(msgs):
+            judged[0] += 1
+            out = {}
+            runner().turn(run, quiet, "eval-%s-judge-%d" % (rec["id"], judged[0]), {
+                "text": msgs[1]["content"], "system": msgs[0]["content"], "model": judge_model, "tools": False,
+                "skills": [], "max_hops": 1, "auto_compress": False, "unattended": True, "ephemeral": True,
+                "interactive": False, "source": "eval", "params": {"temperature": 0, "max_tokens": 4000}}, out=out)
+            msg = out.get("message") or {}
+            if msg.get("error"):
+                raise RuntimeError(msg["error"])
+            return msg.get("content") or ""
+
+        RUNS.set_state(run, "queued")
+        while not _EVAL_SLOT.acquire(timeout=1):
+            if run.cancelled:
+                EVALS.finish(rec, "stopped")
+                return {"ok": False, "error": "stopped before it started"}
+        try:
+            RUNS.set_state(run, "running")
+            BUS.publish("evals", "started", {"id": rec["id"], "run": run.id})
+            state = "error"
+            try:
+                state = evalsmod.run_items(EVALS, rec, meta, items, ask, judge if judge_model else None,
+                                           emit=lambda t, d=None: RUNS.emit(run, t, d), cancelled=lambda: run.cancelled)
+            except Exception as e:   # noqa: BLE001 - a run that broke is a failed run with its reason, never a finished one
+                rec["problem"] = "The run broke: %s" % (str(e)[:300] or e.__class__.__name__)
+            finally:
+                final = EVALS.finish(rec, state)
+                BUS.publish("evals", "finished", {"id": rec["id"], "run": run.id, "state": state})
+            TRACE.log("eval", run=run.id, id=rec["id"], set=set_id, model=model, state=state, score=final.get("score"),
+                      passed=final.get("passed"), failed=final.get("failed"), errors=final.get("errors"))
+            return {"ok": state == "done", "error": None if state == "done" else rec.get("problem") or "stopped",
+                    "score": final.get("score"), "passed": final.get("passed"), "failed": final.get("failed"),
+                    "errors": final.get("errors")}
+        finally:
+            _EVAL_SLOT.release()
+
+    run = RUNS.start("eval", source, target, title="%s on %s" % (meta.get("name") or set_id, model),
+                     meta={"eval": rec["id"], "set": set_id, "model": model}, key="eval:" + rec["id"])
+    return run, rec
 
 
 # ---------------------------------------------------------------- sessions --
@@ -3392,7 +3587,7 @@ def dispatcher():
 # (channels/): Telegram, mail, feed pollers, a drop folder, the rack monitors.
 # Every one of them pulls; nothing here listens on a port.
 TICKER = None
-TELEGRAM = MAIL = POLLERS = FOLDERS = RACKWATCH = None
+TELEGRAM = MAIL = POLLERS = FOLDERS = RACKWATCH = HEALTH = None
 
 
 def channel_wake(agent_id, source, text, reply=None, **kw):
@@ -3450,7 +3645,7 @@ def nightly_tidy(now=None):
 
 def start_channels():
     """Build the channels and start their threads (serve() calls it once)."""
-    global TICKER, TELEGRAM, MAIL, POLLERS, FOLDERS, RACKWATCH
+    global TICKER, TELEGRAM, MAIL, POLLERS, FOLDERS, RACKWATCH, HEALTH
     if TICKER is not None:
         return
     import types
@@ -3490,11 +3685,15 @@ def start_channels():
         store=AGENTS, state=channelsmod.State(root, "rack"), wake=channel_wake, remember=remember, log=log,
         cluster=rack_cluster,
         last_recipe=lambda: FACTS.last_serving().get("recipe") or ""))
+    HEALTH = healthmod.Health(types.SimpleNamespace(
+        data=DATA, cluster=rack_cluster, rows=TRACE.rows, rules=lambda: CFG.get("alerts"), log=log,
+        publish=lambda type_, data: BUS.publish("health", type_, data),
+        audit=lambda action, target, ok, **kw: AUDIT.record("serving", action, target, ok, **{k: v for k, v in kw.items() if v is not None})))
     CHANNELS.update(telegram=TELEGRAM, mail=MAIL)
     cap = _int(os.environ.get("BYTEBUNKER_POLL_CAP_S"), 0)
     TICKER = channelsmod.Ticker(log=log, step=0.5 if cap else 2.0, cap=cap or None)
     for name, fn, first in (("mail", MAIL.poll, 5), ("pollers", POLLERS.poll, 7), ("folders", FOLDERS.poll, 3),
-                            ("rack", RACKWATCH.poll, 4), ("tidy", nightly_tidy, 30)):
+                            ("rack", RACKWATCH.poll, 4), ("health", HEALTH.tick, 6), ("tidy", nightly_tidy, 30)):
         TICKER.add(name, fn, first_in=first)
     TELEGRAM.start()
     TICKER.start()
@@ -4646,6 +4845,59 @@ class Handler(BaseHTTPRequestHandler):
                         "config": CFG.get("mcp_servers", {})})
         elif path == "/api/traces":
             self._json(TRACE.stats())
+        elif path == "/api/traces/quality":
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            self._json(TRACE.quality(_int((q.get("days") or [""])[0], 14)))
+        elif path in ("/api/traces/spans", "/api/traces/span"):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            g = lambda k: (q.get(k) or [None])[0]
+            if path == "/api/traces/span":
+                d = trace_span(g("day") or "", g("id") or "", otel=g("otel") == "1")
+                self._json(d or {"error": "no such span"}, 200 if d else 404)
+                return
+            try:
+                d = TRACE.spans(day=g("day") or None, before=g("before"), limit=int(g("limit") or 200),
+                                kind=g("kind") if g("kind") in ("llm", "tool") else None,
+                                state=g("state") if g("state") in ("ok", "error", "stopped") else None,
+                                slow_ms=int(g("slow_ms") or 0), model=g("model"), session=g("session"),
+                                turn=g("turn"), q=g("q"))
+            except ValueError:
+                self._json({"error": "bad day, limit, slow_ms or before"}, 400)
+                return
+            self._json(dict(d, days=TRACE.days(), chats=span_chats(d["spans"])))
+        elif path == "/api/health/alerts":
+            self._json({"firing": HEALTH.alerts()["firing"] if HEALTH else []})
+        elif path == "/api/health":
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            if HEALTH is None:
+                self._json({"error": "the sampler has not started yet"}, 503)
+                return
+            d = HEALTH.series(_int((q.get("window") or [""])[0], 3600))
+            d.update(alerts=HEALTH.alerts(), rules=healthmod.rules_of(CFG.get("alerts")), last=HEALTH.last,
+                     monitors=sum(1 for m in MON.list() if m.get("enabled", True)), keep_days=healthmod.KEEP_DAYS)
+            self._json(d)
+        elif path == "/api/evals/scores":
+            self._json({"scores": EVALS.latest_scores()})
+        elif path in ("/api/evals", "/api/evals/set", "/api/evals/run", "/api/evals/compare"):
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            g = lambda k: (q.get(k) or [""])[0]
+            try:
+                if path == "/api/evals":
+                    d = eval_overview()
+                elif path == "/api/evals/set":
+                    d = eval_set_view(g("id"))
+                elif path == "/api/evals/compare":
+                    d = evalsmod.compare(EVALS, g("a"), g("b"))
+                else:
+                    rec = EVALS.run(g("id"))
+                    live = next((r for r in RUNS.active("eval") if r.meta.get("eval") == g("id")), None)
+                    rows = EVALS.results(g("id")) if rec else []
+                    d = rec and {"run": dict(rec, **evalsmod.summarize(rows)) if live or rec.get("state") == "running" else rec,
+                                 "results": rows, "active": {"run": live.id, "state": live.state} if live else None}
+            except ValueError as e:
+                self._json({"error": str(e)}, 400)
+                return
+            self._json(d or {"error": "no such set or run"}, 200 if d else 404)
         elif path == "/api/export":
             self._export(urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query))
         elif path == "/api/usage":
@@ -4770,7 +5022,7 @@ class Handler(BaseHTTPRequestHandler):
         if path not in ("/api/chat", "/api/sessions", "/api/usage-event",
                         "/api/tool-call", "/api/mcp", "/api/archive", "/api/rate",
                         "/api/plugins", "/api/git", "/api/skills", "/api/rack", "/api/racks", "/api/machines", "/api/upload", "/api/jobs", "/api/gateways", "/api/monitors", "/api/settings", "/api/agents", "/api/agents/slave", "/api/agents/agent", "/api/channels",
-                        "/api/update/apply", "/api/projects", "/api/terminal", "/api/audit", "/api/handoff"):
+                        "/api/update/apply", "/api/projects", "/api/terminal", "/api/audit", "/api/handoff", "/api/evals", "/api/health"):
             self._drain()  # unread bodies desync HTTP/1.1 keep-alive
             self._json({"error": "not found"}, 404)
             return
@@ -4921,6 +5173,27 @@ class Handler(BaseHTTPRequestHandler):
             res = agentmod.kill_slave(CFG, str(body.get("id") or ""))
             TRACE.log("slave_kill", id=body.get("id"), result=res.get("result"), ok=res.get("ok"))
             self._json(res)
+        elif path == "/api/evals":
+            self._evals_admin(body)
+        elif path == "/api/health":
+            # {action: rules, rules: {name: {on, minutes, pct, count}}}: what is not named keeps its value
+            if not isinstance(body, dict) or body.get("action") != "rules" or not isinstance(body.get("rules"), dict):
+                self._json({"error": "expected {action: rules, rules: {...}}"}, 400)
+                return
+            unknown = sorted(set(body["rules"]) - set(healthmod.DEFAULTS))
+            if unknown:
+                self._json({"error": "there is no rule named %s (there are %s)" % (", ".join(unknown), ", ".join(healthmod.DEFAULTS))}, 400)
+                return
+            merged = dict(CFG.get("alerts") if isinstance(CFG.get("alerts"), dict) else {})
+            for name, r in body["rules"].items():
+                if isinstance(r, dict):
+                    merged[name] = dict(merged.get(name) if isinstance(merged.get(name), dict) else {}, **r)
+            CFG["alerts"] = {n: {k: v for k, v in r.items() if healthmod.DEFAULTS[n].get(k) != v}
+                             for n, r in healthmod.rules_of(merged).items()}
+            CFG["alerts"] = {n: r for n, r in CFG["alerts"].items() if r}       # only what differs from the defaults is kept
+            save_config()
+            BUS.publish("health", "rules")
+            self._json({"ok": True, "rules": healthmod.rules_of(CFG.get("alerts"))})
         elif path == "/api/rate":
             if not isinstance(body, dict):
                 self._json({"error": "expected object"}, 400)
@@ -6338,6 +6611,57 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": True, "added": name}
         self._run_streamed("mcp-install", "install " + name, work, meta={"catalog": entry["id"], "name": name},
                            key="mcp-install:" + name)
+
+    def _evals_admin(self, body):
+        """POST /api/evals {action}: run (set, models, profile, judge, limit), resume, delete_run, save_set,
+        delete_set, add_item, delete_item."""
+        if not isinstance(body, dict):
+            self._json({"error": "expected object"}, 400)
+            return
+        act = body.get("action")
+        try:
+            if act == "run":
+                models = body.get("models") if isinstance(body.get("models"), list) else [body.get("model")]
+                models = [m for m in dict.fromkeys(str(m or "").strip() for m in models) if m][:8]
+                if not models:
+                    raise ValueError("choose a model to test")
+                started = []
+                opts = {k: body.get(k) for k in ("profile", "judge", "limit")}
+                for m in models:                    # all of them can start, or none does
+                    launch_eval(str(body.get("set") or ""), m, opts, check_only=True)
+                for m in models:
+                    run, rec = launch_eval(str(body.get("set") or ""), m, opts, source=self._client())
+                    started.append({"id": rec["id"], "run": run.id, "model": rec["model"]})
+                self._json({"ok": True, "runs": started}, 202)
+            elif act == "resume":
+                rec = EVALS.run(str(body.get("id") or ""))
+                if not rec:
+                    raise ValueError("no such run")
+                run, rec = launch_eval(rec["set"], rec["model"], source=self._client(), resume=rec["id"])
+                self._json({"ok": True, "runs": [{"id": rec["id"], "run": run.id, "model": rec["model"]}]}, 202)
+            elif act == "delete_run":
+                rid = str(body.get("id") or "")
+                if any(r.meta.get("eval") == rid for r in RUNS.active("eval")):
+                    raise ValueError("this run is still going: stop it first")
+                self._json({"ok": EVALS.delete_run(rid)})
+            elif act == "save_set":
+                self._json({"ok": True, "id": EVALS.save_set(body)})
+            elif act == "delete_set":
+                self._json({"ok": EVALS.delete_set(str(body.get("id") or ""))})
+            elif act == "add_item":
+                if not isinstance(body.get("item"), dict):
+                    raise ValueError("a test is an object: {prompt, ...}")
+                self._json({"ok": True, "item": EVALS.add_item(str(body.get("set") or ""), body["item"])})
+            elif act == "delete_item":
+                self._json({"ok": EVALS.delete_item(str(body.get("set") or ""), str(body.get("id") or ""))})
+            else:
+                self._json({"error": "expected an action: run, resume, delete_run, save_set, delete_set, add_item, delete_item"}, 400)
+                return
+            BUS.publish("evals", str(act))
+        except runsmod.Busy:
+            self._json({"error": "this run is already going"}, 409)
+        except ValueError as e:
+            self._json({"error": str(e)}, 400)
 
     # ---- streaming chat proxy ----
     def _chat(self, payload):

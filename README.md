@@ -521,6 +521,30 @@ launchd recipe above, so it survives a reboot.
 
 ---
 
+## Traces and Evals
+
+**Traces** (under Observe) reads the trace log as a list of every model call
+and tool run: tokens in and out, the wait for the first token, the speed and
+how long it took, with **Errors** and **Slow** to find the ones that went
+wrong. Open one for the prompt exactly as the engine got it, the reply, and
+every step of its turn on one time line. **Copy as OpenTelemetry** gives the
+turn as an OTLP JSON trace with OpenInference's attribute names, for any tool
+that reads one; nothing is sent anywhere.
+
+**Evals** (under Models) measures a model on a set of tests and keeps every
+score. Two sets ship with the app, pinned subsets of public data: 200 maths
+word problems from GSM8K (MIT) and 50 Python functions from HumanEval+
+(Apache-2.0), each function checked by running it in the sandbox. Your own
+sets come from your chats: **test** under an answer saves the question, the
+messages before it and that answer. A set is scored by a number, an exact
+answer, what it must contain, a pattern, valid JSON, running the code, or a
+judge model with a rubric you write. Runs survive a reload, stop and go on,
+and two runs of a set compare test by test. `scripts/evalsets.py` rebuilds the
+shipped sets and proves every code task in the sandbox.
+
+The plan for both, and what comes next (health history, alerts, a goal's time
+line), is in [docs/PLAN-EVALS.md](docs/PLAN-EVALS.md).
+
 ## What's real, and what isn't yet
 
 Everything on screen is streamed from the upstream, measured on the wire, or read
@@ -533,6 +557,9 @@ schedules) and what is deliberately still an empty state.
 ```
 server.py     HTTP server: static files, streaming chat proxy, sessions,
               usage ledger, MCP admin
+traces.py     the trace log, and its reading as spans for the Traces screen
+evals.py      test sets, scoring and the record of eval runs
+evalsets/     the two test sets that ship with the app
 mcp.py        MCP host — stdio JSON-RPC clients, tool discovery and calls
 public/       index.html · console.css · console.js   (no build step)
 config.json   yours, gitignored; config.json.example is the template

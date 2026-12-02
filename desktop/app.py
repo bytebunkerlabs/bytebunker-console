@@ -4,6 +4,7 @@
     ByteBunker                          open the app
     ByteBunker --headless [--port N]    serve without a window and print the URL
     ByteBunker --mcp <script> [args]    run a built-in MCP server on stdio
+    ByteBunker --eval-match             try one test's pattern on one answer (JSON on stdin; evals.py starts it)
                                         (the app launches itself this way)
     ByteBunker --smoke-gui <out.json>   open the window, check what rendered,
                                         write the result, quit (tests and CI)
@@ -316,6 +317,13 @@ def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv[:1] == ["--mcp"]:
         return run_mcp(argv[1:])
+    if argv[:1] == ["--eval-match"]:
+        # a test's pattern, tried in a process of its own so that one that never ends can be stopped (evals.py)
+        root = code_root()
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        import evals
+        return evals.match_main()
     if argv[:1] == ["--cli"]:
         # the bb command: the installed shim runs the app binary with --cli
         import bb

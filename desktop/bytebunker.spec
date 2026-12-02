@@ -22,12 +22,13 @@ datas = [
     (os.path.join(ROOT, "config.json.example"), "."),
     (os.path.join(ROOT, "CHANGELOG.md"), "."),
     (os.path.join(ROOT, "recipes_catalog.json"), "."),
+    (os.path.join(ROOT, "evalsets"), "evalsets"),
     (os.path.join(ROOT, "docs", "help"), os.path.join("docs", "help")),
 ]
 # the console is imported at run time by the launcher, and the built-in MCP
 # servers by --mcp: name them so the analysis bundles them and their imports
 hidden = ["server", "version", "instance", "paths", "commands", "bb", "approvals", "workspace", "events", "runs", "sessions", "upstream", "runner", "model_facts",
-          "gateways", "monitors", "racks", "machines", "jobs", "agents", "skills", "traces",
+          "gateways", "monitors", "racks", "machines", "jobs", "agents", "skills", "traces", "evals", "health",
           "mcp", "mcp_catalog", "mcp_jobs", "mcp_terminal", "cmdbox", "updater", "changelog", "audit", "vault",
           # persistent agents: the store, the rules, the dispatcher, the router and the channels
           "agentstore", "rules", "dispatch", "router", "channels", "channels.telegram", "channels.mail",

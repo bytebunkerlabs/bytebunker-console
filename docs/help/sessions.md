@@ -13,7 +13,7 @@ A chat is named after its first message. To give it your own name, hover its row
 
 ## The trace log
 
-Every request to a model, every tool call and every rating is also written to the trace log (one file a day, compressed after the day ends). It is the full record: what was sent, what came back, how long it took. **Export** writes it as JSONL for fine-tuning; **rated up only** keeps the turns you marked good.
+Every request to a model, every tool call and every rating is also written to the trace log (one file a day, compressed after the day ends). It is the full record: what was sent, what came back, how long it took. [Traces](#traces) lists it call by call. **Export** writes it as JSONL for fine-tuning; **rated up only** keeps the turns you marked good.
 
 ## Deleting
 

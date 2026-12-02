@@ -178,6 +178,21 @@ post("/api/agents/agent", {"action": "delete", "id": "smoke"})
 guides = [g.get("id") for g in json.loads(get("/api/help")[1]).get("guides", [])]
 checks.append(("agents: their guides", all(g in guides for g in ("agents", "agent-rules", "agent-channels"))))
 
+# Observe and Evals: the test sets are data a bundle can leave out, a pattern is tried by the app starting
+# itself (--eval-match), and the three screens have their guides
+ev = json.loads(get("/api/evals")[1])
+sizes = {s.get("id"): s.get("n") for s in ev.get("sets", []) if s.get("builtin")}
+checks.append(("evals: the two sets that ship", sizes == {"maths": 200, "python": 50}))
+checks.append(("evals: a pattern is tried by the app", (ev.get("sandbox") or {}).get("patterns") is True))
+one = json.loads(get("/api/evals/set?id=python")[1])
+checks.append(("evals: a set's tests are read", len(one.get("items") or []) == 50 and bool(one["items"][0].get("test_chars"))))
+hl = json.loads(get("/api/health")[1])
+checks.append(("health: the rules and the sampler", sorted(hl.get("rules") or {}) == ["disk_high", "engine_down", "errors", "kv_full", "node_down", "waiting"]
+               and hl.get("alerts", {}).get("firing") == []))
+tr = json.loads(get("/api/traces/spans?limit=5")[1])
+checks.append(("traces: the log is read as spans", isinstance(tr.get("spans"), list) and isinstance(tr.get("days"), list)))
+checks.append(("observe and evals: their guides", all(g in guides for g in ("traces", "evals", "health"))))
+
 for name, ok in checks:
     print("%-36s %s" % (name, "ok" if ok else "FAIL"))
 if not all(ok for _, ok in checks):

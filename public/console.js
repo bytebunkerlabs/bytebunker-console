@@ -92,8 +92,8 @@
     applyTheme(document.documentElement.getAttribute("data-theme") !== "dark");
 
   /* ---------------- nav ---------------- */
-  const screens = ["playground", "sessions", "projects", "video", "skills", "plugins", "mcp", "agents", "workflows", "jobs", "gateways", "models", "recipes", "cluster", "settings", "usage", "audit"];
-  const GROUPS = { models: ["models", "recipes", "gateways"], tools: ["mcp", "skills", "plugins"] };
+  const screens = ["playground", "sessions", "projects", "video", "skills", "plugins", "mcp", "agents", "workflows", "jobs", "gateways", "models", "recipes", "evals", "cluster", "settings", "usage", "traces", "health", "audit"];
+  const GROUPS = { models: ["models", "recipes", "gateways", "evals"], tools: ["mcp", "skills", "plugins"], observe: ["usage", "traces", "health", "audit"] };
   function go(s) {
     // a screen whose nav entry is hidden (not set up here) is not reachable by link
     const nav = document.querySelector(`[data-nav="${s}"]`);
@@ -131,10 +131,16 @@
     if (s === "cluster") pollCluster(true);
     if (s === "usage") renderUsage();
     if (s === "audit") renderAudit();
+    if (s === "traces") renderTraces();
+    if (s === "evals") renderEvals();
+    else evalsWatch(false);
+    if (s === "models") modelScores($("loaded-models"));
+    if (s === "health") renderHealth();
     if (s === "video") vidRefresh();
   }
   document.querySelectorAll("[data-nav]").forEach((b) => (b.onclick = () => go(b.dataset.nav)));
-  // the sidebar's Models and Tools open the screen of their group used last
+  setTimeout(() => healthBadge(), 1500);              // an alert that fired while the app was closed shows at once
+  // the sidebar's Models, Tools and Observe open the screen of their group used last
   document.querySelectorAll("[data-group]").forEach((b) => (b.onclick = () => {
     let last = null;
     try { last = localStorage.getItem("bb.group." + b.dataset.group); } catch (e) {}
@@ -560,6 +566,13 @@
           b.title = val > 0 ? "Mark this answer as good" : "Mark this answer as bad";
           b.onclick = () => rate(m, m.rating === val ? 0 : val);
           mt.appendChild(b);
+        }
+        if ((m.content || "").trim()) {
+          const t = document.createElement("button");
+          t.type = "button"; t.className = "rate-btn save-test"; t.textContent = "test";
+          t.title = "Save this question and answer as a test, to measure other models with";
+          t.onclick = () => saveAsTest(m);
+          mt.appendChild(t);
         }
       }
       bot.appendChild(mt);
@@ -1729,6 +1742,7 @@
           " · " + (t.today_events || 0) + " events today"
         : "trace log: empty";
     }).catch(() => {});
+    $("traces-sub").onclick = () => go("traces");
     if (!list.length) {
       box.innerHTML = '<div class="empty-state"><b>No sessions yet</b><span>Conversations save here automatically, on this host only. Start one from the Playground.</span></div>';
       return;
@@ -1825,7 +1839,7 @@
   function onLive(topic, fn) { (live.handlers[topic] = live.handlers[topic] || []).push(fn); }
   function startLive() {
     if (live.es || typeof EventSource === "undefined") return;
-    const topics = ["jobs", "sessions", "runs", "usage", "config", "models", "approvals", "audit", "agents", "inbox", "channels"];
+    const topics = ["jobs", "sessions", "runs", "usage", "config", "models", "approvals", "audit", "agents", "inbox", "channels", "traces", "evals", "health"];
     const es = new EventSource("/api/events?topics=" + topics.join(","));
     live.es = es;
     const fire = (topic, evt) => { for (const fn of live.handlers[topic] || []) { try { fn(evt); } catch (e) { console.error(e); } } };
@@ -1854,6 +1868,9 @@
   }
   onLive("usage", () => { if (state.screen === "usage") renderUsage(); });
   onLive("audit", () => { if (state.screen === "audit") renderAudit(true); });
+  onLive("traces", () => { if (state.screen === "traces") tracesSoon(); });
+  onLive("evals", () => { if (state.screen === "evals") renderEvals(true); });
+  onLive("health", () => { healthBadge(); if (state.screen === "health") renderHealth(true); });
   onLive("models", () => loadModels());          // an engine started or stopped somewhere
   onLive("approvals", () => renderApprovals());
   onLive("config", (e) => {
@@ -1950,6 +1967,28 @@
       lm.innerHTML = '<div class="empty-state"><b>No model server answers</b><span>Deploy a model, or add a gateway, then reload.</span></div>';
     }
     stopButtons(lm);
+    modelScores(lm);
+  }
+
+  // beside each model, its newest score on each test set it was run on: a click opens that run
+  async function modelScores(lm) {
+    let d = null;
+    try { d = await (await fetch("/api/evals/scores")).json(); } catch (e) { return; }
+    for (const c of lm.querySelectorAll(".row-card")) {
+      const by = ((d && d.scores) || {})[c.querySelector("b").textContent];
+      c.querySelectorAll(".model-scores").forEach((x) => x.remove());      // drawn again each time the screen opens: a run may have ended since
+      if (!by) continue;
+      const box = document.createElement("div"); box.className = "model-scores";
+      for (const sid of Object.keys(by)) {
+        const s = by[sid];
+        const b = document.createElement("button"); b.type = "button"; b.className = "pill";
+        b.textContent = s.set_name + " " + evalPct(s.score);
+        b.title = s.passed + " of " + (s.passed + s.failed) + " passed, " + relTime(s.finished * 1000) + ". Open the run.";
+        b.onclick = () => { evals.tab = "runs"; evals.open = s.id; evals.only = ""; evals.against = ""; go("evals"); };
+        box.appendChild(b);
+      }
+      c.appendChild(box);
+    }
   }
 
   // Stop serving, beside each model a machine of yours serves (dgx-serve's rack down there)
@@ -6504,6 +6543,10 @@
     "skills.create": "Created a skill", "skills.delete": "Deleted a skill", "plugins.add": "Added a plugin", "plugins.remove": "Removed a plugin",
     "jobs.save": "Saved a job", "jobs.delete": "Deleted a job", "jobs.run_now": "Ran a job", "jobs.toggle": "Paused or resumed a job",
     "projects.save": "Saved a project", "projects.delete": "Deleted a project",
+    "health.alert": "An alert fired", "health.resolved": "An alert cleared", "health.rules": "Changed the alert rules",
+    "evals.run": "Started an eval", "evals.resume": "Went on with an eval", "evals.delete_run": "Deleted an eval's results",
+    "evals.save_set": "Saved a test set", "evals.delete_set": "Deleted a test set", "evals.add_item": "Added a test",
+    "evals.delete_item": "Removed a test",
     "agents.agent.create": "Made an agent", "agents.agent.save": "Changed an agent", "agents.agent.delete": "Deleted an agent",
     "agents.agent.enable": "Switched an agent on", "agents.agent.disable": "Switched an agent off",
     "agents.agent.remember": "Told an agent a fact", "agents.agent.forget": "Removed a fact from an agent",
@@ -6616,6 +6659,977 @@
       more.onclick = () => renderAudit(false, d.entries[d.entries.length - 1].seq);
       list.appendChild(more);
     }
+  }
+
+  /* ---------------- health ---------------- */
+  // What the Cluster screen shows now, as it was: an hour to a month of every engine and machine, and the alerts.
+  const health = { window: 3600, seq: 0, rulesOpen: false };
+  const HEALTH_WINDOWS = [[3600, "1 hour"], [86400, "24 hours"], [604800, "7 days"], [2592000, "30 days"]];
+  // each rule: its name, the number you set, and the sentence around that number (from the rule as it stands)
+  const HEALTH_RULES = [
+    ["engine_down", "minutes", () => ["A machine that serves a model has no engine that answers, for", "minutes"]],
+    ["node_down", "minutes", () => ["A machine, or its monitor, stops answering, for", "minutes"]],
+    ["waiting", "minutes", () => ["Requests wait in an engine's queue, for", "minutes"]],
+    ["kv_full", "pct", (r) => ["An engine's context memory stays at", "% full or more, for " + plural(r.minutes, "minute")]],
+    ["disk_high", "pct", () => ["A disk is", "% full or more"]],
+    ["errors", "count", (r) => ["At least", "model calls from this app fail within " + plural(r.minutes, "minute") + ", and they are " + r.pct + "% of the calls or more"]],
+  ];
+  // the numbers beside a chart come from every sample (the server's stats), not from the chart's points
+  const healthStat = (item, k, which) => { const s = (item.stats || {})[k]; return s && typeof s[which] === "number" ? s[which] : null; };
+  // A chart over a window. Unlike the Cluster screen's, a time with no sample is a break in the line: the app was
+  // closed or the monitor away, and a stroke across it would say something was measured there.
+  function healthSpark(values, max, cls, floor) {
+    const NS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "0 0 100 32");
+    svg.setAttribute("preserveAspectRatio", "none");
+    svg.setAttribute("class", "rk-spark" + (cls ? " " + cls : ""));
+    const vals = (values || []).map((v) => (v == null || typeof v !== "number" || isNaN(v) ? null : v));
+    const real = vals.filter((v) => v != null);
+    if (!real.length) { svg.classList.add("empty"); return svg; }
+    const top = max != null && max > 0 ? max : Math.max(floor || 1e-9, Math.max(...real) * 1.25);
+    const n = vals.length;
+    const runs = [];
+    let run = null;
+    vals.forEach((v, i) => {
+      if (v == null) { run = null; return; }
+      if (!run) { run = []; runs.push(run); }
+      run.push([(i * 100) / Math.max(1, n - 1), 31 - Math.max(0, Math.min(1, v / top)) * 29]);
+    });
+    let line = "", area = "";
+    for (const r of runs) {
+      if (r.length === 1) r.push([Math.min(100, r[0][0] + 100 / n), r[0][1]]);      // one sample alone: a dash, not nothing
+      const d = r.map(([x, y], i) => (i ? "L" : "M") + x.toFixed(2) + " " + y.toFixed(2)).join(" ");
+      line += d + " ";
+      area += d + " L" + r[r.length - 1][0].toFixed(2) + " 32 L" + r[0][0].toFixed(2) + " 32 Z ";
+    }
+    const fill = document.createElementNS(NS, "path"); fill.setAttribute("d", area.trim()); fill.setAttribute("class", "fill");
+    const path = document.createElementNS(NS, "path"); path.setAttribute("d", line.trim()); path.setAttribute("class", "line");
+    path.setAttribute("vector-effect", "non-scaling-stroke");
+    svg.dataset.runs = String(runs.length);
+    svg.append(fill, path);
+    return svg;
+  }
+  // the dot on Observe and the count on the Health tab: an alert that fires is seen from any screen
+  async function healthBadge() {
+    let n = 0;
+    try { n = ((await (await fetch("/api/health/alerts")).json()).firing || []).length; } catch (e) { return; }
+    const b = document.querySelector('[data-group="observe"]'); if (b) b.classList.toggle("alerting", n > 0);
+    const c = $("health-n"); if (c) c.textContent = n ? String(n) : "";
+  }
+  function healthAlertRow(a, cls) {
+    const row = evalEl("div", "health-alert");
+    row.append(evalEl("span", "st " + cls), evalEl("span", "", a.text),
+      evalEl("span", "when", cls === "" ? "since " + new Date(a.since * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) + ", " + relTime(a.since * 1000)
+        : (a.state === "resolved" ? "cleared " : "fired ") + relTime(a.t * 1000) + (a.lasted != null ? ", lasted " + fmtTook(a.lasted * 1000) : "")));
+    return row;
+  }
+  async function renderHealth(quiet) {
+    const seq = ++health.seq;
+    let d = null;
+    try { const res = await fetch("/api/health?window=" + health.window); if (res.ok) d = await res.json(); } catch (e) {}
+    if (seq !== health.seq) return;
+    const box = $("health-box");
+    if (!d) { if (!quiet) { box.textContent = ""; box.appendChild(evalEl("div", "hint", "Health could not be read from the app's server.")); } return; }
+    if (quiet && box.querySelector("input:focus")) return;        // someone is setting a rule: do not redraw under them
+    healthBadge();
+    $("health-sub").textContent = d.last ? "last look " + new Date(d.last * 1000).toLocaleTimeString() : d.monitors ? "the first look is on its way" : "no monitor to look at";
+    const keep = box.scrollTop;
+    box.textContent = "";
+    // ---- alerts
+    const al = evalEl("div", "health-card"); al.id = "health-alerts";
+    const firing = d.alerts.firing || [];
+    al.appendChild(evalEl("b", "", firing.length ? plural(firing.length, "alert") + " now" : "All clear"));
+    for (const a of firing) al.appendChild(healthAlertRow(a, ""));
+    // (an alert that fires now is above: lately lists what cleared, and what fired before)
+    const now = new Set(firing.map((a) => a.rule + "|" + a.target + "|" + a.since));
+    const past = (d.alerts.recent || []).filter((a) => !(a.state === "firing" && now.has(a.rule + "|" + a.target + "|" + a.since))).slice(0, 12);
+    if (past.length) {
+      al.appendChild(evalEl("div", "rk-k", "Lately"));
+      for (const a of past) al.appendChild(healthAlertRow(a, a.state === "resolved" ? "resolved" : "past"));
+    } else if (!firing.length) al.appendChild(evalEl("div", "eval-note", "No alert has fired. The rules are below."));
+    box.appendChild(al);
+    // ---- the window
+    const tabs = evalEl("div", "chat-tabs sub-tabs"); tabs.id = "health-windows";
+    for (const [w, label] of HEALTH_WINDOWS) { const b = evalBtn(label, w === health.window ? "on" : "", () => { health.window = w; renderHealth(); }); b.dataset.window = w; tabs.appendChild(b); }
+    const span = evalEl("span", "eval-note", "Each chart runs from " + new Date(d.from * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) + ", on the left, to now.");
+    span.style.cssText = "align-self:center;margin-left:10px";
+    tabs.appendChild(span);
+    box.appendChild(tabs);
+    if (!d.monitors) {
+      const e = evalEl("div", "empty-state");
+      e.append(evalEl("b", "", "No rack monitor to read"), evalEl("span", "", "Health keeps what a rack monitor reports about each engine and machine. Add a monitor on Cluster, or deploy a model with dgx-serve, which runs one. Failing model calls are watched without one."));
+      box.appendChild(e);
+    } else if (!d.engines.length && !d.nodes.length) {
+      box.appendChild(evalEl("div", "hint", d.last ? "Nothing was sampled in this time." : "The first sample is taken within a minute."));
+    }
+    const cell = (grid, label, big, sub, spark) => {
+      const c = evalEl("div", "rk-cell");
+      c.append(evalEl("div", "rk-k", label), evalEl("div", "rk-mid", big));
+      if (spark) c.appendChild(spark);
+      if (sub) c.appendChild(evalEl("div", "rk-sub", sub));
+      grid.appendChild(c);
+    };
+    const num = (v, digits, unit) => v == null ? "—" : v.toFixed(digits) + (unit || "");
+    const answered = (col) => { const v = (col || []).filter((x) => x != null); return v.length ? Math.round(100 * v.filter(Boolean).length / v.length) : null; };
+    for (const e of d.engines) {
+      const card = evalEl("div", "health-card"); card.dataset.id = e.id;
+      const head = evalEl("div", "rk-ehead");
+      const up = answered(e.ok);
+      head.append(evalEl("span", "rk-model", (e.models || []).join(", ") || e.id), evalEl("span", "rk-emeta", e.id),
+        evalEl("span", "rk-state " + (up === 100 ? "busy" : up == null ? "" : "err"), up == null ? "not seen" : up === 100 ? "answered every time" : "answered " + up + "% of the time"));
+      card.appendChild(head);
+      const grid = evalEl("div", "rk-egrid");
+      const kvTop = healthStat(e, "kv", "max");
+      cell(grid, "Speed", num(healthStat(e, "gen_tps", "mean"), 1, " tok/s"), "highest " + num(healthStat(e, "gen_tps", "max"), 1), healthSpark(e.gen_tps, null, null, 10));
+      cell(grid, "Requests", num(healthStat(e, "running", "max"), 0, " at once"), "most waiting: " + num(healthStat(e, "waiting", "max"), 0), healthSpark(e.waiting, null, "warm", 1));
+      cell(grid, "First token", num(healthStat(e, "ttft", "mean"), 2, " s"), "worst " + num(healthStat(e, "ttft95", "max"), 2, " s"), healthSpark(e.ttft95, null, "mem", 1));
+      cell(grid, "Context memory", kvTop == null ? "—" : Math.round(kvTop) + "% at most", "usual " + num(healthStat(e, "kv", "mean"), 0, "%"), healthSpark(e.kv, 100, kvTop >= 95 ? "warm" : null));
+      cell(grid, "Prefix cache", num(healthStat(e, "hit", "mean"), 0, "% hits"), "", healthSpark(e.hit, 100, "mem"));
+      card.appendChild(grid);
+      box.appendChild(card);
+    }
+    for (const n of d.nodes) {
+      const card = evalEl("div", "health-card"); card.dataset.id = n.id;
+      const head = evalEl("div", "rk-ehead");
+      const up = answered(n.ok);
+      head.append(evalEl("span", "rk-model", n.id), evalEl("span", "rk-emeta", "machine"),
+        evalEl("span", "rk-state " + (up === 100 ? "busy" : up == null ? "" : "err"), up == null ? "not seen" : up === 100 ? "answered every time" : "answered " + up + "% of the time"));
+      card.appendChild(head);
+      const grid = evalEl("div", "rk-egrid");
+      cell(grid, "GPU", num(healthStat(n, "gpu", "mean"), 0, "%"), "highest " + num(healthStat(n, "gpu", "max"), 0, "%"), healthSpark(n.gpu, 100));
+      cell(grid, "Memory", num(healthStat(n, "mem", "mean"), 0, "%"), "highest " + num(healthStat(n, "mem", "max"), 0, "%"), healthSpark(n.mem, 100, "mem"));
+      cell(grid, "Fullest disk", num(healthStat(n, "disk", "max"), 0, "%"), "", healthSpark(n.disk, 100, healthStat(n, "disk", "max") >= 90 ? "warm" : "mem"));
+      card.appendChild(grid);
+      box.appendChild(card);
+    }
+    // ---- the rules
+    const rc = evalEl("div", "health-card"); rc.id = "health-rules";
+    const rh = evalEl("div", "rk-ehead");
+    rh.append(evalEl("b", "", "Alert rules"), evalEl("span", "rk-emeta", HEALTH_RULES.filter(([k]) => d.rules[k].on).length + " of " + HEALTH_RULES.length + " on"));
+    const tg = evalBtn(health.rulesOpen ? "Close" : "Change", "ghost-btn", () => { health.rulesOpen = !health.rulesOpen; renderHealth(); }); tg.style.marginLeft = "auto"; tg.id = "health-rules-toggle";
+    rh.appendChild(tg);
+    rc.appendChild(rh);
+    if (health.rulesOpen) {
+      const inputs = {};
+      for (const [k, field, words] of HEALTH_RULES) {
+        const r = d.rules[k];
+        const [before, after] = words(r);
+        const row = evalEl("label", "health-rule" + (r.on ? "" : " off")); row.dataset.rule = k;
+        const on = document.createElement("input"); on.type = "checkbox"; on.checked = !!r.on;
+        const n = document.createElement("input"); n.type = "number"; n.min = "0"; n.value = r[field];
+        row.append(on, evalEl("span", "", before), n, evalEl("span", "", after));
+        inputs[k] = { on, n, field };
+        rc.appendChild(row);
+      }
+      const foot = evalEl("div", "line"); foot.style.cssText = "display:flex;gap:10px;align-items:center";
+      const msg = evalEl("span", "eval-note");
+      foot.append(evalBtn("Save", "solid-btn", async () => {
+        const rules = {};
+        msg.className = "eval-note bad";
+        for (const k of Object.keys(inputs)) {
+          const raw = inputs[k].n.value.trim();
+          // an emptied box is not a number: say so, and change nothing (it would otherwise be saved as the smallest allowed)
+          if (!/^\d+$/.test(raw)) { msg.textContent = "Give every rule a whole number."; inputs[k].n.focus(); return; }
+          rules[k] = { on: inputs[k].on.checked, [inputs[k].field]: Number(raw) };
+        }
+        try {
+          const res = await fetch("/api/health", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "rules", rules }) });
+          const out = await res.json();
+          if (!res.ok) throw new Error(out.error || "HTTP " + res.status);
+          health.rulesOpen = false; renderHealth();
+        } catch (e) { msg.className = "eval-note bad"; msg.textContent = e.message; }
+      }), msg);
+      rc.appendChild(foot);
+    }
+    rc.appendChild(evalEl("div", "eval-note", "An alert shows here, puts a dot on Observe, and is written to the Audit log. To be told away from the app, give an agent a rack wake on Agents: it writes to you on Telegram or by mail when an engine or a machine goes down."));
+    box.appendChild(rc);
+    box.scrollTop = keep;
+  }
+
+  /* ---------------- evals ---------------- */
+  // Test sets, runs and their results. A run is one model answering every test of a set; the server
+  // keeps each scored answer as it lands, so this screen only reads.
+  const evals = { tab: "runs", data: null, open: null, openSet: null, picked: null, set: "", limit: "", judge: "", profile: "",
+                  only: "", against: "", watch: null, seq: 0, items: {} };
+  const EVAL_SCORERS = [["judge", "A judge model reads the answer"], ["contains", "The answer must contain…"], ["exact", "The answer must be exactly…"],
+                        ["number", "The answer must come to a number"], ["regex", "The answer must match a pattern"], ["json", "The answer must be JSON"]];
+  const EVAL_HOW = { number: "the number it comes to", exact: "an exact answer", contains: "what it must contain", regex: "a pattern", json: "valid JSON",
+                     python: "running the code in the sandbox", judge: "a judge model" };
+  const EVAL_WHY = { correct: "passed", wrong: "wrong", no_answer: "gave no answer", failed: "its checks failed", timeout: "ran out of time", error: "not scored" };
+  const evalPost = async (body) => {
+    const res = await fetch("/api/evals", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(d.error || "HTTP " + res.status);
+    return d;
+  };
+  // a share as a percentage: 199 of 200 is 99.5%, never 100%, and 1 of 300 is not 0%
+  const evalPct = (x) => x == null ? "–" : (x < 1 && x >= 0.995) || (x > 0 && x < 0.005) ? (Math.floor(x * 1000) / 10).toFixed(1) + "%" : Math.round(x * 100) + "%";
+  const evalEl = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+  const evalBtn = (label, cls, fn) => { const b = evalEl("button", cls, label); b.type = "button"; b.onclick = fn; return b; };
+  function evalSelect(options, value, onchange) {
+    const sel = evalEl("select", "text-input");
+    for (const [v, label] of options) { const o = document.createElement("option"); o.value = v; o.textContent = label; sel.appendChild(o); }
+    sel.value = options.some(([v]) => v === value) ? value : (options[0] || [""])[0];
+    if (onchange) sel.onchange = () => onchange(sel.value);
+    return sel;
+  }
+  const evalLive = (r) => r.state === "running" || r.state === "queued";
+  // while a run is going, look again every two seconds; the event stream covers its start and its end
+  function evalsWatch(on) {
+    if (!on) { clearInterval(evals.watch); evals.watch = null; return; }
+    if (!evals.watch) evals.watch = setInterval(() => { if (state.screen === "evals") renderEvals(true); else evalsWatch(false); }, 2000);
+  }
+  async function renderEvals(quiet) {
+    const seq = ++evals.seq;
+    let d = null;
+    try { d = await (await fetch("/api/evals")).json(); } catch (e) {}
+    if (seq !== evals.seq) return;
+    if (!d || !d.sets) { if (!quiet) { $("evals-box").textContent = ""; $("evals-box").appendChild(evalEl("div", "hint", "Evals could not be read from the app's server.")); } return; }
+    evals.data = d;
+    const n = d.runs.length;
+    $("evals-sub").textContent = plural(d.sets.length, "test set") + " · " + plural(n, "run");
+    evalsWatch(d.runs.some(evalLive));
+    const box = $("evals-box");
+    if (quiet && box.childElementCount && evalsRefresh(d)) return;
+    evals.sig = d.runs.map((r) => r.id + ":" + r.state).join(",") + "|" + d.sets.map((s) => s.id + ":" + s.n).join(",");
+    const keep = box.scrollTop;
+    box.textContent = "";
+    const tabs = evalEl("div", "chat-tabs sub-tabs"); tabs.id = "evals-tabs";
+    for (const [k, label] of [["runs", "Runs"], ["sets", "Test sets"]]) {
+      const b = evalBtn(label, k === evals.tab ? "on" : "", () => { evals.tab = k; renderEvals(); }); b.dataset.etab = k;
+      tabs.appendChild(b);
+    }
+    box.appendChild(tabs);
+    if (evals.tab === "sets") evalsSets(box, d); else evalsRuns(box, d);
+    box.scrollTop = keep;
+  }
+  function evalSetNote(set, d) {
+    const how = (set.scorers || []).map((k) => EVAL_HOW[k] || k).join(", ");
+    let note = plural(set.n, "test") + ", scored by " + how + ".";
+    if (set.about) note = set.about + " " + (set.builtin ? "" : note);
+    if (set.source && set.source.name) note += " From " + set.source.name + (set.source.license ? ", under the " + set.source.license + " licence" : "") + ".";
+    return note;
+  }
+  function evalsRuns(box, d) {
+    // ---- start a run
+    const card = evalEl("div", "card"); card.id = "eval-new"; card.style.gap = "12px";
+    card.appendChild(evalEl("b", "", "Run a test set"));
+    const form = evalEl("div", "eval-form");
+    const sets = d.sets.filter((s) => s.n > 0);
+    if (!sets.some((s) => s.id === evals.set)) evals.set = (sets[0] || {}).id || "";
+    const set = sets.find((s) => s.id === evals.set);
+    const setSel = evalSelect(sets.map((s) => [s.id, s.name + " · " + plural(s.n, "test") + (s.builtin ? "" : " · yours")]), evals.set, (v) => { evals.set = v; renderEvals(); });
+    setSel.id = "eval-set";
+    form.append(evalEl("label", "", "Test set"), setSel);
+    const note = evalEl("div", "eval-note", set ? evalSetNote(set, d) : "There is no test set with tests yet.");
+    form.append(evalEl("span"), note);
+    const needsCode = set && (set.scorers || []).includes("python");
+    if (needsCode && (!d.sandbox.kind || !d.sandbox.python)) {
+      form.append(evalEl("span"), evalEl("div", "eval-note bad", !d.sandbox.kind
+        ? "Code from a model only runs in a sandbox, and this computer has none: these tests will not be scored here."
+        : "These tests run Python, and no python3 was found on this computer: install Python 3, then run them."));
+    }
+    const models = evalEl("div", "eval-models"); models.id = "eval-models";
+    if (!evals.picked) evals.picked = state.model ? { [state.model]: true } : {};
+    for (const m of state.models || []) {
+      const id = m.id || m;
+      const b = evalBtn(id, evals.picked[id] ? "on" : "", () => { evals.picked[id] = !evals.picked[id]; b.classList.toggle("on", !!evals.picked[id]); });
+      models.appendChild(b);
+    }
+    if (!(state.models || []).length) models.appendChild(evalEl("span", "eval-note", "No model is being served. Add one on Gateways or Deploy."));
+    form.append(evalEl("label", "", "Models"), models);
+    const many = evalSelect([["", "Every test"], ["10", "The first 10"], ["25", "The first 25"], ["50", "The first 50"], ["100", "The first 100"]], evals.limit, (v) => (evals.limit = v));
+    many.id = "eval-limit";
+    form.append(evalEl("label", "", "How many"), many);
+    const prof = evalSelect([["", "Your default profile (" + d.default_profile + ")"]].concat((d.profiles || []).map((n) => [n, n])), evals.profile, (v) => (evals.profile = v));
+    prof.id = "eval-profile";
+    form.append(evalEl("label", "", "Asked with"), prof);
+    const needsJudge = set && (set.scorers || []).includes("judge");
+    if (needsJudge) {
+      const judge = evalSelect([["", "Choose a judge…"]].concat((state.models || []).map((m) => [m.id || m, m.id || m])), evals.judge, (v) => (evals.judge = v));
+      judge.id = "eval-judge";
+      form.append(evalEl("label", "", "Judge"), judge);
+      form.append(evalEl("span"), evalEl("div", "eval-note", "The judge reads each question, the answer and what a passing answer must do. Use your strongest model, and not the one being tested when you can."));
+    }
+    card.appendChild(form);
+    const foot = evalEl("div", "eval-detail"); foot.style.cssText = "border:0;padding:0;flex-direction:row;align-items:center;gap:12px";
+    const msg = evalEl("span", "eval-note"); msg.id = "eval-msg";
+    const start = evalBtn("Start", "solid-btn", async () => {
+      const picked = Object.keys(evals.picked).filter((k) => evals.picked[k]);
+      msg.className = "eval-note bad";
+      if (!set) { msg.textContent = "Choose a test set."; return; }
+      if (!picked.length) { msg.textContent = "Choose at least one model."; return; }
+      if (needsJudge && !evals.judge) { msg.textContent = "Choose a judge model."; return; }
+      start.disabled = true;
+      try {
+        const r = await evalPost({ action: "run", set: set.id, models: picked, limit: evals.limit ? Number(evals.limit) : 0, profile: evals.profile || undefined, judge: evals.judge || undefined });
+        evals.open = r.runs[0].id; evals.only = ""; evals.against = "";      // the new run, with every test: not the last one's filter
+        renderEvals();
+      } catch (e) { msg.textContent = e.message; start.disabled = false; }
+    });
+    start.id = "eval-start";
+    foot.append(start, msg);
+    card.appendChild(foot);
+    box.appendChild(card);
+    // ---- the runs
+    if (!d.runs.length) {
+      const empty = evalEl("div", "empty-state");
+      empty.append(evalEl("b", "", "No runs yet"), evalEl("span", "", "Pick a test set and a model above. Each run is kept here with its score, so you can compare a new model, a new quant or a new profile with the last one."));
+      box.appendChild(empty);
+      return;
+    }
+    const list = evalEl("div", "cards-col"); list.id = "eval-runs"; list.style.maxWidth = "none"; list.style.gap = "8px";
+    for (const r of d.runs) list.appendChild(evalRunRow(r, d));
+    box.appendChild(list);
+  }
+  function evalRunHead(r) {
+    const h = evalEl("div", "h");
+    const live = evalLive(r);
+    const st = evalEl("span", "st " + (r.state === "done" ? "done" : live ? "running" : r.state === "error" ? "error" : ""));
+    st.title = { done: "finished", running: "running", queued: "waiting for another run to end", stopped: "stopped before the end", interrupted: "cut short when the app stopped", error: "the engine failed" }[r.state] || r.state;
+    const name = evalEl("div", "name");
+    name.append(evalEl("b", "", r.model), evalEl("small", "", r.set_name + (r.limit ? " · first " + r.limit : "") + (r.profile ? " · " + r.profile : "")
+      + " · " + (r.finished ? relTime(r.finished * 1000) : "started " + relTime(r.started * 1000))));
+    const score = evalEl("div", "score");
+    score.appendChild(evalEl("b", "", evalPct(r.score)));
+    if (r.interval) { const s = evalEl("small", "", Math.round(r.interval[0] * 100) + " to " + Math.round(r.interval[1] * 100)); s.title = "The range the true pass rate is in, 19 times in 20, given how many tests were scored"; score.appendChild(s); }
+    const counts = evalEl("div", "counts");
+    const done = r.done || 0, total = r.total || done;
+    const scored = (r.passed || 0) + (r.failed || 0);
+    counts.appendChild(evalEl("span", "", live || r.state !== "done"
+      ? scored + " of " + total + " scored" + (r.state === "queued" ? " · waiting its turn" : r.state === "stopped" ? " · stopped" : r.state === "interrupted" ? " · cut short" : r.state === "error" ? " · the engine failed" : "")
+      : (r.passed || 0) + " passed · " + (r.failed || 0) + " failed"));
+    if (r.errors) { const ns = evalEl("span", "bad", r.errors + " not scored"); ns.title = "The engine failed, the judge gave no verdict, or the code could not be run here. They are not in the score."; counts.appendChild(ns); }
+    if (live || r.state !== "done") { const bar = evalEl("div", "bar5"); const fill = evalEl("div", "accent"); fill.style.width = (total ? scored / total * 100 : 0) + "%"; bar.appendChild(fill); counts.appendChild(bar); }
+    const acts = evalEl("div", "acts");
+    if (live && r.run) acts.appendChild(evalBtn("Stop", "ghost-btn", async (ev) => { ev.stopPropagation(); await fetch("/api/runs/" + r.run + "/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => {}); renderEvals(); }));
+    const left = total - scored;
+    if (!live && left > 0) acts.appendChild(evalBtn(r.state === "done" ? "Ask the " + left + " not scored again" : "Go on", "ghost-btn", async (ev) => {
+      ev.stopPropagation();
+      try { await evalPost({ action: "resume", id: r.id }); } catch (e) { alert(e.message); }
+      renderEvals();
+    }));
+    h.append(st, name, score, counts, acts);
+    h.onclick = () => { evals.open = evals.open === r.id ? null : r.id; evals.only = ""; evals.against = ""; renderEvals(); };
+    return h;
+  }
+  function evalRunRow(r, d) {
+    const row = evalEl("div", "eval-run"); row.dataset.id = r.id;
+    row.appendChild(evalRunHead(r));
+    if (evals.open === r.id) { const det = evalEl("div", "eval-detail"); row.appendChild(det); evalRunDetail(det, r, d); }
+    return row;
+  }
+  // A look that only brings newer numbers changes the numbers and nothing else: an answer someone opened stays
+  // open, a form someone is filling keeps what they typed. Returns false when the page has to be drawn again.
+  function evalsRefresh(d) {
+    const box = $("evals-box");
+    const sig = d.runs.map((r) => r.id + ":" + r.state).join(",") + "|" + d.sets.map((s) => s.id + ":" + s.n).join(",");
+    const same = sig === evals.sig;
+    const busy = !!(box.querySelector(".eval-open, #eval-set-form") || box.querySelector("textarea:focus, input:focus, select:focus")
+      || [...box.querySelectorAll("#eval-item-form textarea")].some((t) => t.value.trim()));
+    if (!same && !busy) return false;
+    for (const r of d.runs) {
+      const row = box.querySelector('.eval-run[data-id="' + r.id + '"]');
+      if (!row) continue;
+      row.querySelector(".h").replaceWith(evalRunHead(r));
+      const det = row.querySelector(".eval-detail");
+      if (det && evalLive(r) && !det.querySelector(".eval-open")) evalRunDetail(det, r, d);     // its new answers, unless one is being read
+    }
+    if (same) evals.sig = sig;
+    return true;
+  }
+  async function evalItems(setId) {
+    if (!evals.items[setId]) {
+      try { const v = await (await fetch("/api/evals/set?id=" + encodeURIComponent(setId))).json(); evals.items[setId] = { hash: v.set.hash, by: Object.fromEntries(v.items.map((i) => [i.id, i])) }; }
+      catch (e) { return { hash: "", by: {} }; }
+    }
+    return evals.items[setId];
+  }
+  async function evalRunDetail(det, r, d) {
+    let run = null, cmp = null;
+    try { run = await (await fetch("/api/evals/run?id=" + r.id)).json(); } catch (e) {}
+    if (!run || !run.run) { det.appendChild(evalEl("div", "hint", "This run's answers could not be read.")); return; }
+    const set = await evalItems(r.set);
+    if (evals.against) { try { cmp = await (await fetch("/api/evals/compare?a=" + r.id + "&b=" + evals.against)).json(); } catch (e) {} }
+    if (evals.open !== r.id || !det.isConnected) return;
+    det.textContent = "";
+    const rr = run.run;
+    const line = evalEl("div", "line");
+    const bits = [];
+    if (rr.judge) bits.push("judged by " + rr.judge);
+    if (rr.tps) bits.push(rr.tps + " tokens a second");
+    if (rr.tokens) bits.push(fmtK(rr.tokens) + " tokens out");
+    if (rr.ms) bits.push("answers took " + fmtTook(rr.ms));
+    bits.push(set.hash && set.hash !== rr.hash ? "the set has changed since this run" : "set version " + rr.hash);
+    line.appendChild(evalEl("span", "", bits.join(" · ")));
+    det.appendChild(line);
+    if (rr.problem) det.appendChild(evalEl("div", "eval-note bad", rr.problem));
+    // filters, and another run of the same set to hold it against
+    const tools = evalEl("div", "line");
+    const filt = evalEl("div", "chat-tabs sub-tabs");
+    for (const [k, label] of [["", "Every test"], ["failed", "Failed"], ["error", "Not scored"]].concat(cmp && !cmp.error ? [["changed", "Changed"]] : [])) {
+      const b = evalBtn(label, evals.only === k ? "on" : "", () => { evals.only = k; renderEvals(); }); b.dataset.only = k;
+      filt.appendChild(b);
+    }
+    tools.appendChild(filt);
+    const others = d.runs.filter((x) => x.id !== r.id && x.set === r.set && (x.done || 0) > 0);
+    if (others.length) {
+      const sel = evalSelect([["", "Compare with…"]].concat(others.map((x) => [x.id, x.model + " · " + evalPct(x.score) + " · " + relTime((x.finished || x.started) * 1000)])), evals.against,
+        (v) => { evals.against = v; evals.only = v ? "changed" : ""; renderEvals(); });
+      sel.className = ""; sel.id = "eval-against";
+      tools.appendChild(sel);
+    }
+    const grow = evalEl("span"); grow.style.flex = "1"; tools.appendChild(grow);
+    if (!run.active) tools.appendChild(evalBtn("Delete", "ghost-btn danger", async () => {
+      if (!confirm("Delete this run and its answers?")) return;
+      try { await evalPost({ action: "delete_run", id: r.id }); evals.open = null; } catch (e) { alert(e.message); }
+      renderEvals();
+    }));
+    det.appendChild(tools);
+    const other = {};
+    if (cmp && !cmp.error) {
+      for (const x of cmp.rows) other[x.id] = x;
+      det.appendChild(evalEl("div", "eval-note", (cmp.same_set ? "" : "These two ran different versions of the set. ")
+        + "Of " + plural(cmp.both, "test") + " both answered: " + cmp.both_pass + " both passed, " + cmp.only_a + " only this run passed, "
+        + cmp.only_b + " only the other passed, " + cmp.both_fail + " both failed."));
+    }
+    const rows = run.results.filter((x) => evals.only === "failed" ? x.ok === false : evals.only === "error" ? x.ok == null
+      : evals.only === "changed" ? (other[x.id] && typeof other[x.id].b === "boolean" && typeof x.ok === "boolean" && other[x.id].b !== x.ok) : true);
+    if (!rows.length) det.appendChild(evalEl("div", "hint", run.results.length ? "No test fits that." : run.active ? "The first answer is on its way." : "No answer was scored."));
+    const list = evalEl("div"); list.className = "eval-items";
+    for (const x of rows) {
+      const it = evalEl("div", "eval-item"); it.dataset.id = x.id;
+      const st = evalEl("span", "st " + (x.ok === true ? "ok" : x.ok === false ? "bad" : "none")); st.title = x.ok === true ? "passed" : x.ok === false ? "failed" : "not scored";
+      const o = other[x.id];
+      const st2 = evalEl("span", "st " + (!o || o.b == null ? "none" : o.b ? "ok" : "bad")); st2.title = "the other run"; if (!cmp || cmp.error) st2.style.visibility = "hidden";
+      const what = evalEl("span", "what");
+      what.appendChild(evalEl("span", "", (EVAL_WHY[x.why] || x.why) + (x.note ? ": " + x.note : "")));
+      const q = (set.by[x.id] || {}).prompt; if (q) what.appendChild(evalEl("span", "tg", q.replace(/\s+/g, " ").slice(0, 160)));
+      it.append(st, st2, evalEl("span", "id mono", x.id), what);
+      it.onclick = (ev) => {
+        if (ev.target.closest(".eval-open")) return;
+        const open = it.querySelector(".eval-open");
+        if (open) { open.remove(); return; }
+        const o2 = evalEl("div", "eval-open");
+        const t = set.by[x.id] || {};
+        if (t.prompt) o2.appendChild(traceMsg("question", t.prompt + (t.history ? "\n\n(asked after " + plural(t.history, "earlier message") + " of the chat it came from)" : "")));
+        if (t.expect != null) o2.appendChild(traceMsg("expected", typeof t.expect === "string" ? t.expect : JSON.stringify(t.expect), { mono: true }));
+        if (t.reference) o2.appendChild(traceMsg("a good answer", t.reference));
+        o2.appendChild(traceMsg("answer", x.answer || "", { open: true }));
+        const acts = evalEl("div", "line");
+        if (x.session) acts.appendChild(evalBtn("Open in Traces", "ghost-btn", () => openTracesFor(x.session, "one test of an eval")));
+        const facts = [x.tokens != null ? fmtK(x.tokens) + " tokens out" : "", x.tps ? x.tps + " t/s" : "", x.ms != null ? "took " + fmtTook(x.ms) : ""].filter(Boolean).join(" · ");
+        if (facts) acts.appendChild(evalEl("span", "", facts));
+        o2.appendChild(acts);
+        it.appendChild(o2);
+      };
+      list.appendChild(it);
+    }
+    det.appendChild(list);
+  }
+  // ---- test sets
+  function evalSetForm(existing, after) {
+    const s = existing || {};
+    const card = evalEl("div", "card"); card.style.gap = "10px"; card.id = "eval-set-form";
+    card.appendChild(evalEl("b", "", existing ? "Change " + s.name : "New test set"));
+    const form = evalEl("div", "eval-form");
+    const name = inputEl("what these tests are about"); name.value = s.name || ""; name.id = "eval-set-name";
+    const about = inputEl("a line for you, later (optional)"); about.value = s.about || "";
+    const how = evalSelect(EVAL_SCORERS, (s.scorer || {}).type || "judge"); how.id = "eval-set-how";
+    const rubric = textareaEl("What must a passing answer do? Leave empty for: correct, and answers what was asked.", 3); rubric.value = (s.scorer || {}).rubric || "";
+    const inst = textareaEl("Added after every test's prompt (optional). For example: Answer in one sentence.", 2); inst.value = s.instruction || "";
+    const rubricLabel = evalEl("label", "", "A pass is");
+    const sync = () => { const j = how.value === "judge"; rubric.hidden = !j; rubricLabel.hidden = !j; };
+    how.onchange = sync;
+    form.append(evalEl("label", "", "Name"), name, evalEl("label", "", "Notes"), about, evalEl("label", "", "Scored by"), how, rubricLabel, rubric, evalEl("label", "", "Instruction"), inst);
+    sync();
+    card.appendChild(form);
+    const foot = evalEl("div", "line"); foot.style.cssText = "display:flex;gap:10px;align-items:center";
+    const msg = evalEl("span", "eval-note bad");
+    foot.append(evalBtn("Save", "solid-btn", async () => {
+      try {
+        const scorer = { type: how.value }; if (how.value === "judge" && rubric.value.trim()) scorer.rubric = rubric.value.trim();
+        const r = await evalPost({ action: "save_set", id: s.id || undefined, name: name.value, about: about.value, instruction: inst.value, scorer });
+        delete evals.items[r.id];
+        after(r.id);
+      } catch (e) { msg.textContent = e.message; }
+    }), evalBtn("Cancel", "ghost-btn", () => after(null)), msg);
+    card.appendChild(foot);
+    return card;
+  }
+  function evalItemForm(set, after) {
+    const card = evalEl("div", "eval-open"); card.id = "eval-item-form";
+    const form = evalEl("div", "eval-form");
+    const prompt = textareaEl("The question or task, as you would type it in a chat.", 3); prompt.id = "eval-item-prompt";
+    const how = evalSelect([["", "As the set says (" + (EVAL_HOW[(set.scorer || {}).type] || "a judge model") + ")"]].concat(EVAL_SCORERS), ""); how.id = "eval-item-how";
+    const expect = textareaEl("", 3); expect.id = "eval-item-expect";
+    const label = evalEl("label", "", "");
+    const sync = () => {
+      const k = how.value || (set.scorer || {}).type || "judge";
+      label.textContent = k === "judge" ? "A good answer" : k === "json" ? "Must hold" : "Expected";
+      expect.placeholder = { judge: "One good answer, for the judge to compare with (optional).", contains: "What the answer must contain. One per line.", exact: "The exact answer.",
+        number: "The number.", regex: "A pattern, for example ^\\d{4}-\\d{2}-\\d{2}$", json: "Keys and values the JSON must hold, as JSON. Leave empty for any valid JSON." }[k] || "";
+    };
+    how.onchange = sync; sync();
+    form.append(evalEl("label", "", "Prompt"), prompt, evalEl("label", "", "Scored by"), how, label, expect);
+    card.appendChild(form);
+    const foot = evalEl("div", "line"); const msg = evalEl("span", "eval-note bad");
+    foot.append(evalBtn("Add the test", "solid-btn", async () => {
+      const k = how.value || (set.scorer || {}).type || "judge";
+      const item = { prompt: prompt.value };
+      if (how.value) item.scorer = how.value;
+      const v = expect.value.trim();
+      if (k === "judge") { if (v) item.reference = v; }
+      else if (k === "contains") item.expect = v.split("\n").map((x) => x.trim()).filter(Boolean);
+      else if (v) item.expect = v;
+      try { await evalPost({ action: "add_item", set: set.id, item }); delete evals.items[set.id]; after(); } catch (e) { msg.textContent = e.message; }
+    }), msg);
+    card.appendChild(foot);
+    return card;
+  }
+  function evalsSets(box, d) {
+    if (evals.editSet !== undefined) {
+      const existing = evals.editSet ? d.sets.find((s) => s.id === evals.editSet) : null;
+      box.appendChild(evalSetForm(existing, (id) => { evals.editSet = undefined; if (id) evals.openSet = id; renderEvals(); }));
+    } else {
+      const bar = evalEl("div", "line"); bar.style.display = "flex";
+      const nb = evalBtn("＋ New test set", "solid-btn", () => { evals.editSet = null; renderEvals(); }); nb.id = "eval-new-set";
+      bar.appendChild(nb);
+      box.appendChild(bar);
+    }
+    for (const s of d.sets) {
+      const card = evalEl("div", "eval-set"); card.dataset.id = s.id;
+      const h = evalEl("div", "h");
+      const name = evalEl("div", "name");
+      name.append(evalEl("b", "", s.name), evalEl("small", "", (s.builtin ? "comes with the app" : "yours") + " · " + plural(s.n, "test") + " · scored by "
+        + (s.scorers || []).map((k) => EVAL_HOW[k] || k).join(", ")));
+      h.appendChild(name);
+      h.appendChild(evalBtn(evals.openSet === s.id ? "Close" : "Open", "ghost-btn", () => { evals.openSet = evals.openSet === s.id ? null : s.id; renderEvals(); }));
+      if (!s.builtin) {
+        h.appendChild(evalBtn("Change", "ghost-btn", () => { evals.editSet = s.id; renderEvals(); }));
+        h.appendChild(evalBtn("Delete", "ghost-btn danger", async () => {
+          if (!confirm("Delete the test set " + s.name + " and its " + plural(s.n, "test") + "? Runs already made keep their scores.")) return;
+          try { await evalPost({ action: "delete_set", id: s.id }); delete evals.items[s.id]; } catch (e) { alert(e.message); }
+          renderEvals();
+        }));
+      }
+      card.appendChild(h);
+      if (s.about || s.source) card.appendChild(evalEl("div", "eval-note", evalSetNote(s, d)));
+      if (evals.openSet === s.id) evalSetItems(card, s);
+      box.appendChild(card);
+    }
+  }
+  async function evalSetItems(card, s) {
+    let v = null;
+    try { v = await (await fetch("/api/evals/set?id=" + encodeURIComponent(s.id))).json(); } catch (e) {}
+    if (!v || !v.items || evals.openSet !== s.id || !card.isConnected) return;
+    if (!s.builtin) card.appendChild(evalItemForm(v.set, () => renderEvals()));
+    if (!v.items.length) card.appendChild(evalEl("div", "hint", "No tests yet. Add one above, or press test under an answer in a chat."));
+    const list = evalEl("div", "eval-items");
+    const shown = v.items.slice(0, 200);
+    for (const t of shown) {
+      const it = evalEl("div", "eval-item"); it.dataset.id = t.id;
+      const what = evalEl("span", "what");
+      what.appendChild(evalEl("span", "", t.prompt.replace(/\s+/g, " ").slice(0, 200)));
+      const exp = t.expect != null ? (typeof t.expect === "string" ? t.expect : JSON.stringify(t.expect)) : t.reference ? t.reference.replace(/\s+/g, " ").slice(0, 80) : "";
+      if (exp) what.appendChild(evalEl("span", "tg", exp));
+      const st = evalEl("span", "st none"); st.style.visibility = "hidden";
+      it.append(st, st.cloneNode(), evalEl("span", "id mono", t.id), what);
+      it.onclick = (ev) => {
+        if (ev.target.closest(".eval-open")) return;
+        const open = it.querySelector(".eval-open");
+        if (open) { open.remove(); return; }
+        const o = evalEl("div", "eval-open");
+        o.appendChild(traceMsg("prompt", t.prompt + (t.history ? "\n\n(asked after " + plural(t.history, "earlier message") + " of the chat it came from)" : ""), { open: true }));
+        if (t.expect != null) o.appendChild(traceMsg("expected", typeof t.expect === "string" ? t.expect : JSON.stringify(t.expect), { mono: true, open: true }));
+        if (t.reference) o.appendChild(traceMsg("a good answer", t.reference, { open: true }));
+        if (t.rubric) o.appendChild(traceMsg("a pass is", t.rubric, { open: true }));
+        if (t.test_chars) o.appendChild(evalEl("div", "eval-note", "Checked by running " + t.entry_point + " against its inputs: " + t.test_chars.toLocaleString() + " characters of checks."));
+        const acts = evalEl("div", "line");
+        acts.appendChild(evalEl("span", "", "scored by " + (EVAL_HOW[t.scorer] || t.scorer)));
+        if (!s.builtin) acts.appendChild(evalBtn("Remove this test", "ghost-btn danger", async () => {
+          try { await evalPost({ action: "delete_item", set: s.id, id: t.id }); delete evals.items[s.id]; } catch (e) { alert(e.message); }
+          renderEvals();
+        }));
+        o.appendChild(acts);
+        it.appendChild(o);
+      };
+      list.appendChild(it);
+    }
+    card.appendChild(list);
+    if (v.items.length > shown.length) card.appendChild(evalEl("div", "hint", "The first " + shown.length + " of " + v.items.length + " tests."));
+  }
+  // ---- from a chat: this question and this answer become a test
+  async function saveAsTest(m) {
+    const at = state.messages.indexOf(m);
+    let ui = at - 1;
+    while (ui >= 0 && state.messages[ui].role !== "user") ui--;
+    if (at < 0 || ui < 0) return;
+    const asked = state.messages[ui];
+    const history = state.messages.slice(0, ui).filter((x) => !x.kind && (x.content || "").trim()).map((x) => ({ role: x.role === "user" ? "user" : "bot", content: x.content }));
+    let d = null;
+    try { d = await (await fetch("/api/evals")).json(); } catch (e) {}
+    const mine = ((d && d.sets) || []).filter((s) => !s.builtin);
+    const wrap = document.createElement("div"); wrap.id = "eval-dialog"; wrap.className = "palette-wrap";
+    const box = evalEl("div", "palette update-box eval-dialog"); wrap.appendChild(box);
+    const close = () => wrap.remove();
+    wrap.onclick = (e) => { if (e.target === wrap) close(); };
+    box.appendChild(evalEl("h3", "", "Save as a test"));
+    box.appendChild(evalEl("div", "eval-note", "The question becomes a test you can put to any model on the Evals screen"
+      + (history.length ? ", asked after the " + plural(history.length, "message") + " that came before it in this chat." : ".")));
+    const form = evalEl("div", "eval-form");
+    const setSel = evalSelect(mine.map((s) => [s.id, s.name + " · " + plural(s.n, "test")]).concat([["", "A new test set…"]]), mine.length ? mine[0].id : ""); setSel.id = "eval-save-set";
+    const newName = inputEl("name of the new set"); newName.id = "eval-save-name"; newName.value = mine.length ? "" : "From my chats";
+    const how = evalSelect(EVAL_SCORERS, "judge"); how.id = "eval-save-how";
+    const expect = textareaEl("", 5); expect.id = "eval-save-expect";
+    const label = evalEl("label", "", "");
+    const answer = (m.content || "").trim();
+    const sync = () => {
+      newName.hidden = setSel.value !== "";
+      const k = how.value;
+      label.textContent = k === "judge" ? "A good answer" : k === "json" ? "Must hold" : "Expected";
+      expect.value = k === "judge" || k === "exact" ? answer : "";
+      expect.placeholder = { contains: "What a right answer must contain. One per line.", number: "The number.", regex: "A pattern.", json: "Keys and values, as JSON. Empty for any valid JSON." }[k] || "";
+    };
+    setSel.onchange = sync; how.onchange = sync; sync();
+    form.append(evalEl("label", "", "Test set"), setSel, evalEl("span"), newName, evalEl("label", "", "Scored by"), how, label, expect);
+    box.appendChild(form);
+    const foot = evalEl("div", "line"); foot.style.cssText = "display:flex;gap:10px;align-items:center";
+    const msg = evalEl("span", "eval-note bad");
+    foot.append(evalBtn("Save the test", "solid-btn", async () => {
+      try {
+        let sid = setSel.value;
+        if (!sid) sid = (await evalPost({ action: "save_set", name: newName.value, scorer: { type: "judge" } })).id;
+        const item = { prompt: asked.content || "", history, from: { session: state.session || "", turn: m.turn || "", model: m.model || "" }, scorer: how.value };
+        const v = expect.value.trim();
+        if (how.value === "judge") { if (v) item.reference = v; }
+        else if (how.value === "contains") item.expect = v.split("\n").map((x) => x.trim()).filter(Boolean);
+        else if (v) item.expect = v;
+        await evalPost({ action: "add_item", set: sid, item });
+        delete evals.items[sid];
+        box.textContent = "";
+        box.appendChild(evalEl("h3", "", "Saved"));
+        box.appendChild(evalEl("div", "eval-note ok", "The test is in your set. Run the set against any model on the Evals screen."));
+        const f2 = evalEl("div", "line"); f2.style.cssText = "display:flex;gap:10px";
+        f2.append(evalBtn("Open Evals", "solid-btn", () => { close(); evals.tab = "sets"; evals.openSet = sid; go("evals"); }), evalBtn("Close", "ghost-btn", close));
+        box.appendChild(f2);
+      } catch (e) { msg.textContent = e.message; }
+    }), evalBtn("Cancel", "ghost-btn", close), msg);
+    box.appendChild(foot);
+    document.body.appendChild(wrap);
+  }
+
+  /* ---------------- traces ---------------- */
+  // Every model call and tool run in the trace log, newest first. A row is a summary: the prompt,
+  // the reply and a tool's output are read from the log when a row is opened.
+  const traces = { kind: "", open: null, tab: "", timer: null, soon: null, next: null, chats: {}, seq: 0, pages: 0 };
+  const TRACE_KINDS = [["", "All"], ["llm", "Model calls"], ["tool", "Tool runs"]];
+  const TRACE_SLOW_MS = 30000;
+  const fmtTook = (ms) => {
+    if (ms == null) return "";
+    if (ms < 1000) return Math.round(ms) + " ms";
+    if (ms < 59950) return (ms / 1000).toFixed(1) + " s";
+    const s = Math.round(ms / 1000);                  // whole seconds first: 119.6 s is 2 min 0 s, never 1 min 60 s
+    return Math.floor(s / 60) + " min " + (s % 60) + " s";
+  };
+  const fmtK = (n) => n == null ? "?" : n < 1000 ? String(n) : n < 100000 ? (n / 1000).toFixed(1) + "k" : Math.round(n / 1000) + "k";
+  const traceSpan = (cls, text, title) => { const s = document.createElement("span"); s.className = cls; s.textContent = text; if (title) s.title = title; return s; };
+  const traceName = (r) => r.kind === "llm" ? (r.model || "a model") : (r.name || "a tool");
+  function traceChat(r) {
+    const c = r.session ? traces.chats[r.session] : null;
+    if (!c) return "";
+    return c.title || (c.source === "job" ? "a job" : c.source === "agent" ? "an agent" : c.source === "eval" ? "an eval" : "");
+  }
+  // Traces, keeping only one chat's or one test's calls
+  function openTracesFor(session, label) { traces.session = session; traces.sessionLabel = label; closeTrace(); go("traces"); }
+  function tracePretty(v) {
+    if (typeof v !== "string") return JSON.stringify(v == null ? {} : v, null, 2);
+    try { return JSON.stringify(JSON.parse(v), null, 2); } catch (e) { return v; }
+  }
+  function traceCopyBtn(label, getText) {
+    const b = document.createElement("button"); b.type = "button"; b.className = "ghost-btn"; b.textContent = label;
+    b.onclick = async () => {
+      const done = (ok) => { b.textContent = ok ? "Copied" : "Could not copy"; setTimeout(() => (b.textContent = label), 1500); };
+      const byHand = (txt) => {
+        const t = document.createElement("textarea"); t.value = txt; document.body.appendChild(t); t.select();
+        let ok = false; try { ok = document.execCommand("copy"); } catch (e) {}
+        t.remove(); return ok;
+      };
+      // The text may have to be fetched first, and a browser (Safari, so the Mac app's window) only lets a click
+      // write the clipboard while the click is still being handled: hand it the text as a promise, in the click.
+      const text = Promise.resolve().then(getText);
+      if (window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {
+        try {
+          await navigator.clipboard.write([new ClipboardItem({ "text/plain": text.then((t) => new Blob([t], { type: "text/plain" })) })]);
+          done(true); return;
+        } catch (e) {}
+      }
+      let txt = "";
+      try { txt = await text; } catch (e) { done(false); return; }
+      if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(txt).then(() => done(true), () => done(byHand(txt))); return; }
+      done(byHand(txt));
+    };
+    return b;
+  }
+  function traceRow(r) {
+    const row = document.createElement("div"); row.className = "trace-row" + (traces.open === r.id ? " on" : ""); row.dataset.id = r.id;
+    const t = traceSpan("t mono", new Date(r.ts * 1000 - r.ms).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+    const st = traceSpan("st " + r.state, "", r.state === "ok" ? "worked" : r.state === "stopped" ? "stopped before it finished" : "failed");
+    const what = document.createElement("span"); what.className = "what";
+    what.appendChild(traceSpan("k", r.kind === "tool" ? "tool" : r.purpose && r.purpose !== "chat" ? r.purpose : "model"));
+    what.appendChild(traceSpan(r.kind === "tool" ? "mono" : "", traceName(r)));
+    const chat = traceChat(r); if (chat) what.appendChild(traceSpan("tg", chat));
+    if (r.state === "error" && r.error) what.appendChild(traceSpan("bad", r.error));
+    else if (r.kind === "llm" && r.finish === "length") what.appendChild(traceSpan("tg", "stopped at Max tokens"));
+    const io = r.kind === "llm" ? (r.pt == null && r.ct == null ? "" : fmtK(r.pt) + " / " + fmtK(r.ct)) : fmtK(r.chars) + " chars";
+    row.append(t, st, what,
+      traceSpan("r x mono", io, r.kind === "llm" ? "tokens in / tokens out" : "characters the tool returned"),
+      traceSpan("r x mono", r.kind === "llm" && r.ttft != null ? fmtTook(r.ttft) : "", "time to the first token"),
+      traceSpan("r x mono", r.tps != null ? r.tps + " t/s" : "", "tokens a second after the first"),
+      traceSpan("r mono" + (r.ms >= TRACE_SLOW_MS ? " slow" : ""), fmtTook(r.ms)));
+    row.onclick = () => openTrace(r);
+    return row;
+  }
+  // new spans arrive in bursts (a turn's hops): one look a second, and only while the newest page is all that shows
+  function tracesSoon() {
+    if (traces.soon || traces.pages > 1) return;
+    traces.soon = setTimeout(() => { traces.soon = null; if (state.screen === "traces" && traces.pages <= 1) renderTraces(false, true); }, 1000);
+  }
+  async function renderTraces(more, live) {
+    const kinds = $("traces-kinds");
+    if (!kinds.childElementCount) {
+      for (const [k, label] of TRACE_KINDS) {
+        const b = document.createElement("button"); b.type = "button"; b.textContent = label; b.dataset.kind = k;
+        b.onclick = () => { traces.kind = k; renderTraces(); };
+        kinds.appendChild(b);
+      }
+      $("traces-q").oninput = () => { clearTimeout(traces.timer); traces.timer = setTimeout(() => renderTraces(), 250); };
+      for (const id of ["traces-errors", "traces-slow", "traces-day"]) $(id).onchange = () => renderTraces();
+      $("traces-refresh").onclick = () => renderTraces();
+    }
+    kinds.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.kind === traces.kind));
+    const p = new URLSearchParams({ limit: "150" });
+    if (traces.kind) p.set("kind", traces.kind);
+    if ($("traces-errors").checked) p.set("state", "error");
+    if ($("traces-slow").checked) p.set("slow_ms", String(TRACE_SLOW_MS));
+    const q = $("traces-q").value.trim(); if (q) p.set("q", q);
+    const day = $("traces-day").value; if (day) p.set("day", day);
+    if (traces.session) p.set("session", traces.session);
+    const only = $("traces-only");
+    only.hidden = !traces.session;
+    only.textContent = traces.session ? "Only " + (traces.sessionLabel || "one chat") + "  ×" : "";
+    only.onclick = () => { traces.session = ""; renderTraces(); };
+    if (more && traces.next) p.set("before", traces.next);
+    const filtered = !!(traces.kind || q || day || traces.session || p.has("state") || p.has("slow_ms"));
+    const seq = ++traces.seq;
+    let d;
+    try {
+      const res = await fetch("/api/traces/spans?" + p);
+      d = await res.json();
+      if (!res.ok) throw new Error(d.error || "HTTP " + res.status);
+    } catch (e) { if (live) return; d = { spans: [], failed: e.message }; }
+    if (seq !== traces.seq) return;                   // a newer look started while this one was read
+    const list = $("traces-list");
+    const keep = live ? list.scrollTop : 0;
+    if (!more) { list.textContent = ""; traces.chats = {}; traces.pages = 0; }
+    else { list.querySelectorAll(".audit-more, .hint").forEach((x) => x.remove()); }
+    traces.pages += 1;
+    Object.assign(traces.chats, d.chats || {});
+    traces.next = d.next || null;
+    const sel = $("traces-day");
+    if (d.days && sel.options.length !== d.days.length + 1) {
+      const was = sel.value;
+      sel.textContent = "";
+      const all = document.createElement("option"); all.value = ""; all.textContent = "Every day"; sel.appendChild(all);
+      for (const dd of d.days) { const o = document.createElement("option"); o.value = dd; o.textContent = dd; sel.appendChild(o); }
+      sel.value = d.days.includes(was) ? was : "";
+    }
+    if (d.days) $("traces-count").textContent = d.days.length ? plural(d.days.length, "day") + " kept" : "nothing yet";
+    const older = () => {
+      const btn = document.createElement("button"); btn.type = "button"; btn.className = "ghost-btn audit-more"; btn.textContent = d.spans.length ? "Older" : "Look further back";
+      btn.onclick = () => renderTraces(true);
+      list.appendChild(btn);
+    };
+    if (!d.spans.length) {
+      // (a look that found nothing may only have read the newest days: next says there is further to go)
+      const h = document.createElement("div"); h.className = "hint";
+      h.textContent = d.failed ? "The trace log could not be read: " + d.failed
+        : d.next ? "Nothing matches in the days read so far."
+        : more ? "Nothing more matches."
+        : filtered ? "Nothing matches."
+        : "Nothing yet. Every model call and tool run is written here as it happens: send a message in the Playground and it shows up.";
+      list.appendChild(h);
+      if (d.next) older();
+      return;
+    }
+    if (!list.querySelector(".trace-head")) {
+      const head = document.createElement("div"); head.className = "trace-head";
+      head.append(traceSpan("", "Started"), traceSpan("", ""), traceSpan("", "What"), traceSpan("r x", "In / out"),
+                  traceSpan("r x", "First token"), traceSpan("r x", "Speed"), traceSpan("r", "Took"));
+      list.appendChild(head);
+    }
+    let dayLabel = more ? list.dataset.lastDay : "";
+    for (const r of d.spans) {
+      const dd = new Date(r.ts * 1000).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" });
+      if (dd !== dayLabel) { const h = document.createElement("div"); h.className = "audit-day"; h.textContent = dd; list.appendChild(h); dayLabel = dd; }
+      list.appendChild(traceRow(r));
+    }
+    list.dataset.lastDay = dayLabel;
+    if (d.next) older();
+    if (live) list.scrollTop = keep;
+  }
+  function closeTrace() {
+    traces.open = null;
+    const box = $("traces-detail"); box.hidden = true; box.textContent = "";
+    box.parentNode.classList.remove("open");
+    document.querySelectorAll("#traces-list .trace-row.on").forEach((x) => x.classList.remove("on"));
+  }
+  // one message of a prompt or a reply: a line that opens to the whole text, built when first opened
+  function traceMsg(role, text, opts) {
+    const o = opts || {};
+    const box = document.createElement("div"); box.className = "trace-msg";
+    const h = document.createElement("div"); h.className = "h";
+    h.append(traceSpan("role", role), traceSpan("peek", text.replace(/\s+/g, " ").slice(0, 200)), traceSpan("mono", text.length.toLocaleString() + " chars"));
+    box.appendChild(h);
+    const toggle = () => {
+      const b = box.querySelector(".b");
+      if (b) { b.remove(); return; }
+      const body = document.createElement("div"); body.className = "b" + (o.mono ? " mono" : "");
+      body.textContent = text || "(empty)";
+      box.appendChild(body);
+    };
+    h.onclick = toggle;
+    if (o.open) toggle();
+    return box;
+  }
+  function traceMsgText(m) {
+    const parts = [];
+    if (m.reasoning_content) parts.push("[thinking]\n" + m.reasoning_content);
+    if (Array.isArray(m.content)) {
+      parts.push(m.content.map((c) => c && c.type === "text" ? c.text : c && c.type === "image_url"
+        ? "[image " + String((c.image_url || {}).url || "").slice(0, 80) + "]" : "[" + ((c && c.type) || "part") + "]").join("\n"));
+    } else if (m.content != null && m.content !== "") parts.push(String(m.content));
+    for (const tc of m.tool_calls || []) parts.push("[calls " + (((tc || {}).function || {}).name || "?") + "]\n" + tracePretty(((tc || {}).function || {}).arguments));
+    return parts.join("\n\n");
+  }
+  function traceBody(rec, tab) {
+    const out = document.createElement("div"); out.className = "trace-msgs";
+    const hint = (text) => { const h = document.createElement("div"); h.className = "hint"; h.textContent = text; out.appendChild(h); };
+    if (tab === "raw") {
+      const full = JSON.stringify(rec, null, 2);
+      const pre = document.createElement("div"); pre.className = "trace-raw mono";
+      pre.textContent = full.length > 300000 ? full.slice(0, 300000) + "\n… " + (full.length - 300000).toLocaleString() + " more characters: Copy takes all of it." : full;
+      const bar = document.createElement("div"); bar.style.display = "flex"; bar.appendChild(traceCopyBtn("Copy", () => full));
+      out.append(bar, pre);
+    } else if (rec.kind === "tool") {
+      out.appendChild(traceMsg("arguments", tracePretty(rec.arguments), { open: true, mono: true }));
+      out.appendChild(traceMsg(rec.is_error ? "error" : "result", String(rec.result == null ? "" : rec.result), { open: true, mono: true }));
+    } else if (tab === "reply") {
+      const resp = rec.response || {};
+      if (!rec.response) hint(rec.error ? "The engine refused the request, so there is no reply." : "No reply was recorded.");
+      if (resp.reasoning) out.appendChild(traceMsg("thinking", resp.reasoning));
+      if (resp.content) out.appendChild(traceMsg("answer", resp.content, { open: true }));
+      for (const tc of resp.tool_calls || []) out.appendChild(traceMsg("calls " + ((tc.function || {}).name || "?"), tracePretty((tc.function || {}).arguments), { open: true, mono: true }));
+      if (rec.response && !resp.content && !resp.reasoning && !(resp.tool_calls || []).length) hint("The reply was empty.");
+    } else {
+      const req = rec.request || {};
+      const msgs = Array.isArray(req.messages) ? req.messages : [];
+      const knobs = Object.keys(req).filter((k) => !["messages", "tools", "model", "stream", "stream_options"].includes(k)).sort()
+        .map((k) => k + " " + (typeof req[k] === "object" ? JSON.stringify(req[k]) : req[k]));
+      if (knobs.length) hint("Sent with: " + knobs.join(" · "));
+      msgs.forEach((m, i) => out.appendChild(traceMsg((m && m.role) || "?", traceMsgText(m || {}), { open: i === msgs.length - 1, mono: m && m.role === "tool" })));
+      if (!msgs.length) hint("The request carried no messages.");
+      const tools = Array.isArray(req.tools) ? req.tools : [];
+      if (tools.length) out.appendChild(traceMsg(plural(tools.length, "tool") + " offered", tools.map((t) => ((t || {}).function || {}).name || "?").join("\n"), { mono: true }));
+    }
+    return out;
+  }
+  async function openTrace(r) {
+    const mine = (traces.opening = (traces.opening || 0) + 1);    // a second click on the same row must not draw the pane twice
+    traces.open = r.id;
+    document.querySelectorAll("#traces-list .trace-row").forEach((x) => x.classList.toggle("on", x.dataset.id === r.id));
+    const box = $("traces-detail"); box.hidden = false; box.textContent = "";
+    box.parentNode.classList.add("open");
+    const top = document.createElement("div"); top.className = "top";
+    const h = document.createElement("h2"); h.textContent = traceName(r); if (r.kind === "tool") h.className = "mono";
+    const grow = document.createElement("div"); grow.style.flex = "1";
+    const close = document.createElement("button"); close.type = "button"; close.className = "ghost-btn"; close.id = "trace-close"; close.textContent = "Close";
+    close.onclick = closeTrace;
+    top.append(h, grow, close); box.appendChild(top);
+    let d = null;
+    try {
+      const res = await fetch("/api/traces/span?day=" + encodeURIComponent(r.day) + "&id=" + encodeURIComponent(r.id));
+      if (res.ok) d = await res.json();
+    } catch (e) {}
+    if (traces.open !== r.id || mine !== traces.opening) return;     // another row, or this one again, was opened meanwhile
+    if (!d) { const x = document.createElement("div"); x.className = "hint"; x.textContent = "This line of the log could not be read."; box.appendChild(x); return; }
+    Object.assign(traces.chats, d.chats || {});
+    const s = d.span, rec = d.record;
+    const chips = document.createElement("div"); chips.className = "trace-chips";
+    const chip = (text, cls, title) => { const c = traceSpan("pill" + (cls ? " " + cls : ""), text, title); chips.appendChild(c); return c; };
+    chip(s.state === "ok" ? "worked" : s.state === "stopped" ? "stopped" : "failed", s.state === "ok" ? "ok" : s.state === "error" ? "bad" : "");
+    chip("took " + fmtTook(s.ms));
+    if (s.kind === "llm") {
+      if (s.pt != null || s.ct != null) chip(fmtK(s.pt) + " tokens in, " + fmtK(s.ct) + " out");
+      if (s.ttft != null) chip("first token after " + fmtTook(s.ttft));
+      if (s.tps != null) chip(s.tps + " tokens a second");
+      if (s.finish) chip(s.finish === "length" ? "stopped at Max tokens" : s.finish === "tool_calls" ? "ended on a tool call" : "ended: " + s.finish);
+      if (s.gateway) chip("via " + s.gateway);
+      if (s.purpose && s.purpose !== "chat") chip(s.purpose);
+    } else if (s.where) chip(s.where === "client" ? "ran in bb" : "ran in the app");
+    chip(new Date(s.ts * 1000 - s.ms).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" }));
+    box.appendChild(chips);
+    const acts = document.createElement("div"); acts.style.display = "flex"; acts.style.gap = "8px"; acts.style.flexWrap = "wrap";
+    const c = s.session ? traces.chats[s.session] : null;
+    if (c && c.saved) {
+      const b = document.createElement("button"); b.type = "button"; b.className = "ghost-btn"; b.textContent = "Open the chat" + (c.title ? ": " + c.title.slice(0, 40) : "");
+      b.onclick = () => openSession(s.session);
+      acts.appendChild(b);
+    }
+    acts.appendChild(traceCopyBtn("Copy as OpenTelemetry", async () => {
+      const res = await fetch("/api/traces/span?otel=1&day=" + encodeURIComponent(s.day) + "&id=" + encodeURIComponent(s.id));
+      return JSON.stringify((await res.json()).otel, null, 2);
+    }));
+    acts.lastChild.title = "This turn as an OpenTelemetry trace (OTLP JSON, OpenInference attribute names), for any tool that reads one";
+    box.appendChild(acts);
+    if (s.state === "error" && s.error && s.kind === "llm") { const e = document.createElement("div"); e.className = "bad-line"; e.textContent = rec.error || (rec.response || {}).error || s.error; box.appendChild(e); }
+    if (d.turn.length > 1) {
+      const fall = document.createElement("div"); fall.className = "trace-fall";
+      const t0 = Math.min(...d.turn.map((x) => x.ts * 1000 - x.ms)), t1 = Math.max(...d.turn.map((x) => x.ts * 1000));
+      const whole = Math.max(1, t1 - t0);
+      const lbl = document.createElement("div"); lbl.className = "lbl"; lbl.textContent = "This turn: " + plural(d.turn.length, "step") + " in " + fmtTook(Math.round(whole));
+      fall.appendChild(lbl);
+      for (const x of d.turn) {
+        const row = document.createElement("div"); row.className = "fall-row" + (x.id === s.id ? " on" : "");
+        const lane = document.createElement("div"); lane.className = "lane";
+        const bar = document.createElement("div"); bar.className = "bar" + (x.kind === "tool" ? " tool" : "") + (x.state !== "ok" ? " " + x.state : "");
+        bar.style.left = Math.min(99, (x.ts * 1000 - x.ms - t0) / whole * 100) + "%";
+        bar.style.width = Math.max(0.5, x.ms / whole * 100) + "%";
+        lane.appendChild(bar);
+        row.append(traceSpan("n" + (x.kind === "tool" ? " mono" : ""), traceName(x)), lane, traceSpan("d mono", fmtTook(x.ms)));
+        row.title = (x.kind === "llm" ? "Model call" : "Tool run") + (x.state === "ok" ? "" : ", " + (x.state === "error" ? "failed" : "stopped"));
+        row.onclick = () => openTrace(x);
+        fall.appendChild(row);
+      }
+      box.appendChild(fall);
+    }
+    const tabs = s.kind === "llm" ? [["prompt", "Prompt"], ["reply", "Reply"], ["raw", "As logged"]] : [["call", "Call"], ["raw", "As logged"]];
+    if (!tabs.some(([k]) => k === traces.tab)) traces.tab = s.kind === "llm" ? (rec.response ? "reply" : "prompt") : "call";
+    const strip = document.createElement("div"); strip.className = "chat-tabs sub-tabs";
+    const body = document.createElement("div");
+    const show = (k) => {
+      traces.tab = k;
+      strip.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.tab === k));
+      body.textContent = ""; body.appendChild(traceBody(rec, k));
+    };
+    for (const [k, label] of tabs) {
+      const b = document.createElement("button"); b.type = "button"; b.textContent = label; b.dataset.tab = k;
+      b.onclick = () => show(k);
+      strip.appendChild(b);
+    }
+    box.append(strip, body);
+    show(traces.tab);
   }
 
   async function renderUsage() {
@@ -6757,6 +7771,34 @@
     if (!keys.length && !ag) {
       box.innerHTML += '<div class="empty-state"><b>Nothing logged yet</b><span>Every completion through the Playground lands in this ledger.</span></div>';
     }
+    usageQuality(box);
+  }
+  // how the calls went, from the trace log: which model failed, which was slow, which tool lets you down
+  async function usageQuality(box) {
+    let q = null;
+    try { q = await (await fetch("/api/traces/quality?days=14")).json(); } catch (e) { return; }
+    if (!q || !(q.models || []).length || state.screen !== "usage" || box.querySelector("#usage-quality")) return;
+    const card = evalEl("div", "card"); card.id = "usage-quality"; card.style.gap = "10px";
+    const head = evalEl("div"); head.style.cssText = "display:flex;align-items:baseline;gap:10px;flex-wrap:wrap";
+    head.append(evalEl("span", "", "How the calls went"), evalEl("span", "eval-note", "last " + q.days + " days, from the trace log"));
+    head.firstChild.style.cssText = "font-size:13.5px;font-weight:600";
+    const grow = evalEl("span"); grow.style.flex = "1";
+    head.append(grow, evalBtn("See the failed ones", "ghost-btn", () => { $("traces-errors").checked = true; traces.session = ""; go("traces"); }));
+    card.appendChild(head);
+    const row = (cls, cells) => { const r = evalEl("div", "q-row" + (cls ? " " + cls : "")); cells.forEach(([text, c, title]) => { const s = evalEl("span", c || "", text); if (title) s.title = title; r.appendChild(s); }); return r; };
+    card.appendChild(row("head", [["Model"], ["Calls", "r"], ["Failed", "r"], ["Stopped", "r", "Calls you stopped"], ["Slow", "r", "Calls that took 30 seconds or more"],
+                                  ["First token", "r", "The usual wait before a reply began"], ["Speed", "r", "The usual tokens a second"]]));
+    for (const m of q.models.slice(0, 12)) {
+      card.appendChild(row("", [[m.model, "mono n"], [m.calls.toLocaleString(), "r mono"],
+        [m.failed ? m.failed + " (" + evalPct(m.failed / m.calls) + ")" : "0", "r mono" + (m.failed ? " bad" : "")], [String(m.stopped), "r mono"],
+        [String(m.slow), "r mono"], [m.ttft_ms == null ? "—" : fmtTook(m.ttft_ms), "r mono"], [m.tps == null ? "—" : m.tps + " t/s", "r mono"]]));
+    }
+    const bad = (q.tools || []).filter((t) => t.failed).slice(0, 8);
+    if (bad.length) {
+      card.appendChild(row("head", [["Tools that failed"], ["Runs", "r"], ["Failed", "r"], [""], [""], [""], [""]]));
+      for (const t of bad) card.appendChild(row("", [[t.name, "mono n"], [t.runs.toLocaleString(), "r mono"], [t.failed + " (" + evalPct(t.failed / t.runs) + ")", "r mono bad"], [""], [""], [""], [""]]));
+    }
+    box.appendChild(card);
   }
 
   $("export-all").onclick = () => openOut("/api/export");
@@ -6777,7 +7819,7 @@
     ["Models", "models", "list"], ["Deploy", "recipes", "recipes serve machines install dgx-serve"], ["Gateways", "gateways", "endpoints engines"],
     ["Cluster", "cluster", "gpu monitor nodes"], ["MCP servers", "mcp", "tools"], ["Skills", "skills", "tools"], ["Plugins", "plugins", "tools"],
     ["Agents", "agents", "master sultan run goal"], ["Workflows", "workflows", "prompts"], ["Jobs", "jobs", "schedule cron"],
-    ["Usage", "usage", "tokens cost"], ["Audit log", "audit", "changes history who security sandbox"], ["Settings", "settings", "profiles roles updates"], ["Video studio", "video", ""],
+    ["Usage", "usage", "tokens cost"], ["Traces", "traces", "model calls tool runs prompt reply slow errors spans opentelemetry"], ["Evals", "evals", "tests score benchmark judge compare measure quality"], ["Health", "health", "alerts history engine down queue uptime charts"], ["Audit log", "audit", "changes history who security sandbox"], ["Settings", "settings", "profiles roles updates"], ["Video studio", "video", ""],
   ];
   function paletteItems() {
     const items = JUMPS.filter(([, s]) => { const n = document.querySelector(`[data-nav="${s}"]`); return n && !n.hidden; })
