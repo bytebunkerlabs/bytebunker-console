@@ -354,8 +354,9 @@ class Scoring(unittest.TestCase):
                 evals._CANARY.clear()
                 got = evals.score({"scorer": "python"}, item, reply)
                 self.assertEqual((got["ok"], got["why"], words in got["note"]), (None, "error", True), got)   # not scored: never a fail
-            # a Python that cannot be used (a Mac's stand-in before the developer tools are there, say)
-            evals.cmdbox.kind = kind
+            # a sandbox, and a Python that cannot be used (a Mac's stand-in before the developer tools are there, say).
+            # (the sandbox is named, not asked for: this computer may have none, and the answer must be the same)
+            evals.cmdbox.kind = lambda: "bwrap"
             evals._CANARY.clear()
             evals._PY.clear()
             evals._PY.update(at=time.time(), error="no python3 on this computer: install Python 3 to run code tests")

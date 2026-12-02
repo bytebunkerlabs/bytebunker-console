@@ -156,6 +156,7 @@ class Health:
         self.absent = {}            # (rule, target) -> samples in a row it did not hold, while its alert fires
         self.unseen = {}            # (rule, target) -> since when the machine it is about has not been seen
         self.prev = None            # when the rules were last looked at
+        self._tidying = threading.Lock()
         self.firing = {}            # (rule, target) -> the alert as it was written
         self.misses = {}            # node -> looks in a row with a recipe and no engine (the rack watcher's own count)
         self.down_monitors = {}
@@ -189,8 +190,13 @@ class Health:
             threading.Thread(target=self.tidy, args=(now,), daemon=True).start()
 
     def tidy(self, now=None):
-        """Zip every day but today, and remove days older than KEEP_DAYS."""
-        now = now if now is not None else time.time()
+        """Zip every day but today, and remove days older than KEEP_DAYS. One tidy at a time: two that
+        zipped the same day at once would each find the other's file in the way (and on Windows could not
+        remove the day they had both opened)."""
+        with self._tidying:
+            self._tidy(now if now is not None else time.time())
+
+    def _tidy(self, now):
         today = time.strftime("%Y-%m-%d", time.localtime(now))
         oldest = time.strftime("%Y-%m-%d", time.localtime(now - KEEP_DAYS * 86400))
         try:
@@ -207,8 +213,10 @@ class Health:
                 if day < oldest:
                     os.remove(path)
                 elif name.endswith(".jsonl") and day < today:
-                    with open(path, "rb") as f, gzip.open(path + ".gz", "wb") as g:
+                    tmp = path + ".gz.tmp"
+                    with open(path, "rb") as f, gzip.open(tmp, "wb") as g:
                         shutil.copyfileobj(f, g)
+                    os.replace(tmp, path + ".gz")           # whole, or not there: a reader never meets half a day
                     os.remove(path)
             except OSError:
                 pass
