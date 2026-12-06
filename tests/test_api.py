@@ -33,8 +33,10 @@ class Server:
         if not keep_config:
             with open(self.cfg, "w") as f:
                 json.dump(dict({"gateways": [], "monitors": []}, **(config or {})), f)
-        env = dict(dict(os.environ, BYTEBUNKER_DATA=data, BYTEBUNKER_CONFIG=self.cfg, PYTHONDONTWRITEBYTECODE="1"),
-                   **(env or {}))
+        # BYTEBUNKER_DGX_SERVE_COPY=off: an install in a test downloads from its own stand-in, unless the
+        # test names a copy; the app's real copy of dgx-serve is never unpacked by a test that did not ask
+        env = dict(dict(os.environ, BYTEBUNKER_DATA=data, BYTEBUNKER_CONFIG=self.cfg, PYTHONDONTWRITEBYTECODE="1",
+                        BYTEBUNKER_DGX_SERVE_COPY="off"), **(env or {}))
         code = ("import sys; sys.path.insert(0, %r); import server; "
                 "srv = server.serve('127.0.0.1', 0); srv.serve_forever()" % ROOT)
         self.proc = subprocess.Popen([sys.executable, "-c", code], env=env, cwd=data,
@@ -274,6 +276,130 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(c.getresponse().status, 403)
         c.close()
 
+    def test_uploads_stay_inside_root_and_serve_non_images_as_attachments(self):
+        import base64
+        html_b64 = base64.b64encode(b"<script>alert(1)</script>").decode()
+        png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode()
+        st, up_html = self.srv.request("POST", "/api/upload", {"session": "..", "name": "../evil.html", "data": html_b64})
+        self.assertEqual(st, 200, up_html)
+        self.assertTrue(up_html["url"].startswith("/api/uploads/nosession/evil.html"), up_html)
+        st, up_png = self.srv.request("POST", "/api/upload", {"session": "s-up", "name": "pic.png", "data": png_b64})
+        self.assertEqual(st, 200, up_png)
+
+        for bad in ("/api/uploads/../config.json", "/api/uploads/%2e%2e/config.json", "/api/uploads/s-up/%2e%2e"):
+            st, _ = self.srv.request("GET", bad)
+            self.assertIn(st, (400, 404), bad)
+
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=10)
+        c.request("GET", up_html["url"], headers={"Host": "127.0.0.1:%d" % self.srv.port, "X-BB-Token": self.srv.token})
+        r = c.getresponse()
+        r.read()
+        c.close()
+        self.assertEqual(r.status, 200)
+        self.assertIn("attachment", r.getheader("Content-Disposition") or "")
+        self.assertEqual(r.getheader("Content-Type"), "application/octet-stream")
+        self.assertEqual(r.getheader("X-Content-Type-Options"), "nosniff")
+        self.assertIn("sandbox", r.getheader("Content-Security-Policy") or "")
+
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=10)
+        c.request("GET", up_png["url"], headers={"Host": "127.0.0.1:%d" % self.srv.port, "X-BB-Token": self.srv.token})
+        r = c.getresponse()
+        r.read()
+        c.close()
+        self.assertEqual(r.status, 200)
+        self.assertIn("inline", r.getheader("Content-Disposition") or "")
+        self.assertEqual(r.getheader("X-Content-Type-Options"), "nosniff")
+
+    def test_body_size_caps_and_drain_eof(self):
+        # OPEN_API route caps body at 64 KB before reading
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=5)
+        c.putrequest("POST", "/api/usage-event")
+        c.putheader("Host", "127.0.0.1:%d" % self.srv.port)
+        c.putheader("Content-Type", "application/json")
+        c.putheader("Content-Length", "100000")
+        c.endheaders(b"{}")
+        r = c.getresponse()
+        r.read()
+        c.close()
+        self.assertEqual(r.status, 413)
+
+        # Negative Content-Length is rejected with 400
+        c = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=5)
+        c.putrequest("POST", "/api/usage-event")
+        c.putheader("Host", "127.0.0.1:%d" % self.srv.port)
+        c.putheader("Content-Type", "application/json")
+        c.putheader("Content-Length", "-5")
+        c.endheaders()
+        r = c.getresponse()
+        r.read()
+        c.close()
+        self.assertEqual(r.status, 400)
+
+        # Unknown POST route with truncated body + EOF returns 404 promptly without spinning
+        t0 = time.time()
+        s = socket.create_connection(("127.0.0.1", self.srv.port), timeout=5)
+        req = ("POST /api/no-such-route HTTP/1.1\r\n"
+               "Host: 127.0.0.1:%d\r\n"
+               "X-BB-Token: %s\r\n"
+               "Content-Type: application/json\r\n"
+               "Content-Length: 500000\r\n\r\n{}" % (self.srv.port, self.srv.token)).encode()
+        s.sendall(req)
+        s.shutdown(socket.SHUT_WR)
+        resp = s.recv(4096).decode(errors="replace")
+        s.close()
+        self.assertIn("404", resp.splitlines()[0])
+        self.assertLess(time.time() - t0, 3.0)
+
+    def test_mcp_secrets_masked_and_preserved_on_blank_set_env(self):
+        st, add = self.srv.request("POST", "/api/mcp", {
+            "action": "add", "name": "sec-test", "command": "python3",
+            "args": ["-c", "pass", "postgresql://dbu:dbpass99@127.0.0.1:5432/app"],
+            "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_verysecret", "PLAIN_VAR": "hello"},
+        })
+        self.assertEqual(st, 200, add)
+        self.srv.request("POST", "/api/mcp", {"action": "toggle", "name": "sec-test"})
+        for route in ("/api/mcp/catalog", "/api/tools"):
+            st, d = self.srv.request("GET", route)
+            self.assertEqual(st, 200)
+            dump = json.dumps(d)
+            self.assertNotIn("ghp_verysecret", dump)
+            self.assertNotIn("dbpass99", dump)
+            cfg = d["config"]["sec-test"]
+            self.assertEqual(cfg["env"]["GITHUB_PERSONAL_ACCESS_TOKEN"], "")
+            self.assertEqual(cfg["env"]["PLAIN_VAR"], "hello")
+            self.assertIn("GITHUB_PERSONAL_ACCESS_TOKEN", cfg.get("has_env") or [])
+
+        # Blank secret on set_env preserves stored secret while updating plain var
+        st, _ = self.srv.request("POST", "/api/mcp", {
+            "action": "set_env", "name": "sec-test",
+            "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "", "PLAIN_VAR": "world"},
+        })
+        self.assertEqual(st, 200)
+        with open(self.srv.cfg, encoding="utf-8") as f:
+            disk = json.load(f)["mcp_servers"]["sec-test"]["env"]
+        self.assertEqual(disk["GITHUB_PERSONAL_ACCESS_TOKEN"], "ghp_verysecret")
+        self.assertEqual(disk["PLAIN_VAR"], "world")
+
+        # Explicit clear removes stored secret
+        st, _ = self.srv.request("POST", "/api/mcp", {
+            "action": "set_env", "name": "sec-test",
+            "env": {"GITHUB_PERSONAL_ACCESS_TOKEN": "", "PLAIN_VAR": "world"},
+            "clear": ["GITHUB_PERSONAL_ACCESS_TOKEN"],
+        })
+        self.assertEqual(st, 200)
+        with open(self.srv.cfg, encoding="utf-8") as f:
+            disk = json.load(f)["mcp_servers"]["sec-test"]["env"]
+        self.assertNotIn("GITHUB_PERSONAL_ACCESS_TOKEN", disk)
+        self.srv.request("POST", "/api/mcp", {"action": "remove", "name": "sec-test"})
+
+    def test_tool_call_enforces_tool_policy(self):
+        st, out = self.srv.request("POST", "/api/tool-call", {
+            "name": "blocked__write", "arguments": {}, "tool_policy": {"blocked__*": "deny"},
+        })
+        self.assertEqual(st, 200)
+        self.assertTrue(out["isError"])
+        self.assertIn("policy is deny", out["content"])
+
 
 class LocalTokenTest(unittest.TestCase):
     """Other accounts on this computer reach 127.0.0.1 too: the API answers its token only."""
@@ -348,6 +474,34 @@ class SecondServerTest(unittest.TestCase):
         finally:
             a.stop()
             shutil.rmtree(data, ignore_errors=True)
+
+    def test_desktop_export_and_upload_download_save_to_downloads(self):
+        import base64
+        data, fake_home = tempfile.mkdtemp(), tempfile.mkdtemp()
+        os.makedirs(os.path.join(fake_home, "Downloads"), exist_ok=True)
+        srv = Server(data, env={"HOME": fake_home, "USERPROFILE": fake_home})
+        try:
+            srv.request("POST", "/api/sessions", {"id": "s-exp", "title": "t", "model": "m1", "updated": 1000,
+                                                  "messages": [{"role": "user", "content": "hi"},
+                                                               {"role": "bot", "content": "hello"}]})
+            st, exp = srv.request("POST", "/api/export", {"source": "sessions"})
+            self.assertEqual(st, 200, exp)
+            self.assertTrue(exp["ok"] and os.path.isfile(exp["path"]), exp)
+            self.assertGreaterEqual(exp["examples"], 1)
+
+            raw_b64 = base64.b64encode(b"attachment bytes").decode()
+            st, up = srv.request("POST", "/api/upload", {"session": "s-exp", "name": "report.txt", "data": raw_b64})
+            self.assertEqual(st, 200, up)
+            st, dl = srv.request("POST", "/api/upload", {"action": "download", "url": up["url"]})
+            self.assertEqual(st, 200, dl)
+            with open(dl["path"], "rb") as f:
+                self.assertEqual(f.read(), b"attachment bytes")
+            st, bad = srv.request("POST", "/api/upload", {"action": "download", "url": "/api/uploads/../config.json"})
+            self.assertEqual(st, 400, bad)
+        finally:
+            srv.stop()
+            shutil.rmtree(data, ignore_errors=True)
+            shutil.rmtree(fake_home, ignore_errors=True)
 
 
 @unittest.skipIf(sys.platform == "win32", "SIGTERM is a POSIX service manager's stop")

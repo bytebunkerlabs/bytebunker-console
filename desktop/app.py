@@ -110,9 +110,14 @@ def prepare_home():
     cfg = os.path.join(home, "config.json")
     if not os.path.exists(cfg):
         tmp = cfg + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(first_run_config(home), f, indent=2)
             f.write("\n")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
         os.replace(tmp, cfg)
         try:
             os.chmod(cfg, 0o600)          # gateway keys live here

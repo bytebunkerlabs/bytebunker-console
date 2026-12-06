@@ -560,6 +560,8 @@ server.py     HTTP server: static files, streaming chat proxy, sessions,
 traces.py     the trace log, and its reading as spans for the Traces screen
 evals.py      test sets, scoring and the record of eval runs
 evalsets/     the two test sets that ship with the app
+rackcopy.py   the copy of dgx-serve the app carries: checked, packed, sent on install
+vendor/       that copy (vendor/dgx-serve), written by scripts/vendor_dgx_serve.py
 mcp.py        MCP host — stdio JSON-RPC clients, tool discovery and calls
 public/       index.html · console.css · console.js   (no build step)
 config.json   yours, gitignored; config.json.example is the template

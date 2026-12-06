@@ -151,12 +151,14 @@ class FakeTelegram:
             self._lock.notify_all()
             return self._next_message
 
-    def press(self, chat, message_id, data, sender="sam"):
+    def press(self, chat, message_id, data, sender="sam", user_id=None, kind=None):
         with self._lock:
             self._next_update += 1
+            uid = user_id if user_id is not None else (abs(hash(sender)) % 100000 if str(chat).startswith("-") or sender != "sam" else 1)
+            ctype = kind or ("group" if str(chat).startswith("-") else "private")
             self.updates.append({"update_id": self._next_update, "callback_query": {
-                "id": "cb-%d" % self._next_update, "data": data, "from": {"id": 1, "username": sender},
-                "message": {"message_id": message_id, "chat": {"id": chat}}}})
+                "id": "cb-%d" % self._next_update, "data": data, "from": {"id": uid, "username": sender},
+                "message": {"message_id": message_id, "chat": {"id": chat, "type": ctype}}}})
             self._lock.notify_all()
 
     def flood(self, n=1, retry_after=1):

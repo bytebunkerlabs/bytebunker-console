@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "dgx_serve": "bc102a2",
+ "dgx_serve": "39037c7",
  "fit": {
   "reserve_gb": {
    "dgx": 9.0,
@@ -10,11 +10,13 @@
   },
   "overhead_gb": {
    "vllm": 1.5,
-   "llamacpp": 0.5
+   "llamacpp": 0.5,
+   "tensorfold": 1.0
   },
   "weight_factor": {
    "vllm": 1.03,
-   "llamacpp": 1.0
+   "llamacpp": 1.0,
+   "tensorfold": 1.0
   },
   "kv_guess": 0.1
  },
@@ -106,6 +108,48 @@
     "mac": {
      "engine": "llamacpp",
      "weights_gb": 27.7,
+     "nodes": 1,
+     "tensor_parallel": 1,
+     "context": 65536
+    }
+   }
+  },
+  {
+   "name": "gemma-4-26b-a4b-q4",
+   "model": "google/gemma-4-26B-A4B-it",
+   "roles": [
+    "chat",
+    "tools",
+    "reasoning"
+   ],
+   "platforms": [
+    "mac"
+   ],
+   "variants": {
+    "mac": {
+     "engine": "llamacpp",
+     "weights_gb": 14.6,
+     "nodes": 1,
+     "tensor_parallel": 1,
+     "context": 65536
+    }
+   }
+  },
+  {
+   "name": "gemma-4-26b-a4b-tf",
+   "model": "google/gemma-4-26B-A4B-it",
+   "roles": [
+    "chat",
+    "tools",
+    "reasoning"
+   ],
+   "platforms": [
+    "mac"
+   ],
+   "variants": {
+    "mac": {
+     "engine": "tensorfold",
+     "weights_gb": 15.3,
      "nodes": 1,
      "tensor_parallel": 1,
      "context": 65536
@@ -248,6 +292,28 @@
    }
   },
   {
+   "name": "nemotron-3.5-bolt",
+   "model": "nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB",
+   "roles": [
+    "chat",
+    "tools",
+    "reasoning",
+    "code"
+   ],
+   "platforms": [
+    "mac"
+   ],
+   "variants": {
+    "mac": {
+     "engine": "llamacpp",
+     "weights_gb": 23.75,
+     "nodes": 1,
+     "tensor_parallel": 1,
+     "context": 98304
+    }
+   }
+  },
+  {
    "name": "nemotron-3.5-lightning",
    "model": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
    "roles": [
@@ -266,6 +332,72 @@
      "nodes": 1,
      "tensor_parallel": 1,
      "context": 131072
+    }
+   }
+  },
+  {
+   "name": "nemotron-3.5-lightning-q4",
+   "model": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+   "roles": [
+    "chat",
+    "tools",
+    "reasoning",
+    "code"
+   ],
+   "platforms": [
+    "mac"
+   ],
+   "variants": {
+    "mac": {
+     "engine": "llamacpp",
+     "weights_gb": 18.9,
+     "nodes": 1,
+     "tensor_parallel": 1,
+     "context": 65536
+    }
+   }
+  },
+  {
+   "name": "nemotron-3.5-lightning-tf",
+   "model": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+   "roles": [
+    "chat",
+    "tools",
+    "reasoning",
+    "code"
+   ],
+   "platforms": [
+    "mac"
+   ],
+   "variants": {
+    "mac": {
+     "engine": "tensorfold",
+     "weights_gb": 18.5,
+     "nodes": 1,
+     "tensor_parallel": 1,
+     "context": 65536
+    }
+   }
+  },
+  {
+   "name": "nemotron-3.5-lightning-tf-nodraft",
+   "model": "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
+   "roles": [
+    "chat",
+    "tools",
+    "reasoning",
+    "code"
+   ],
+   "platforms": [
+    "mac"
+   ],
+   "variants": {
+    "mac": {
+     "engine": "tensorfold",
+     "weights_gb": 18.5,
+     "nodes": 1,
+     "tensor_parallel": 1,
+     "context": 65536
     }
    }
   },
@@ -450,6 +582,138 @@
      "nodes": 1,
      "tensor_parallel": 1,
      "context": 32768
+    }
+   }
+  },
+  {
+   "name": "qwen3.8-27b-q4",
+   "model": "Qwen/Qwen3.8-27B",
+   "roles": [
+    "chat",
+    "tools",
+    "reasoning",
+    "code"
+   ],
+   "platforms": [
+    "mac"
+   ],
+   "variants": {
+    "mac": {
+     "engine": "llamacpp",
+     "weights_gb": 19.0,
+     "nodes": 1,
+     "tensor_parallel": 1,
+     "context": 65536
+    }
+   }
+  },
+  {
+   "name": "qwen3.8-27b-tf",
+   "model": "Qwen/Qwen3.8-27B",
+   "roles": [
+    "chat",
+    "tools",
+    "reasoning",
+    "code"
+   ],
+   "platforms": [
+    "mac"
+   ],
+   "variants": {
+    "mac": {
+     "engine": "tensorfold",
+     "weights_gb": 19.9,
+     "nodes": 1,
+     "tensor_parallel": 1,
+     "context": 65536
+    }
+   }
+  },
+  {
+   "name": "qwen3.8-27b-tf-nodraft",
+   "model": "Qwen/Qwen3.8-27B",
+   "roles": [
+    "chat",
+    "tools",
+    "reasoning",
+    "code"
+   ],
+   "platforms": [
+    "mac"
+   ],
+   "variants": {
+    "mac": {
+     "engine": "tensorfold",
+     "weights_gb": 19.9,
+     "nodes": 1,
+     "tensor_parallel": 1,
+     "context": 65536
+    }
+   }
+  },
+  {
+   "name": "qwen36-a3b",
+   "model": "Qwen/Qwen3.6-35B-A3B",
+   "roles": [
+    "chat",
+    "tools",
+    "reasoning",
+    "code"
+   ],
+   "platforms": [
+    "mac"
+   ],
+   "variants": {
+    "mac": {
+     "engine": "llamacpp",
+     "weights_gb": 22.1,
+     "nodes": 1,
+     "tensor_parallel": 1,
+     "context": 65536
+    }
+   }
+  },
+  {
+   "name": "qwen36-a3b-tf",
+   "model": "Qwen/Qwen3.6-35B-A3B",
+   "roles": [
+    "chat",
+    "tools",
+    "reasoning",
+    "code"
+   ],
+   "platforms": [
+    "mac"
+   ],
+   "variants": {
+    "mac": {
+     "engine": "tensorfold",
+     "weights_gb": 20.9,
+     "nodes": 1,
+     "tensor_parallel": 1,
+     "context": 65536
+    }
+   }
+  },
+  {
+   "name": "qwen36-a3b-tf-nodraft",
+   "model": "Qwen/Qwen3.6-35B-A3B",
+   "roles": [
+    "chat",
+    "tools",
+    "reasoning",
+    "code"
+   ],
+   "platforms": [
+    "mac"
+   ],
+   "variants": {
+    "mac": {
+     "engine": "tensorfold",
+     "weights_gb": 20.9,
+     "nodes": 1,
+     "tensor_parallel": 1,
+     "context": 65536
     }
    }
   }

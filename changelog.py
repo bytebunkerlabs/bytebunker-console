@@ -10,7 +10,7 @@ import os
 import re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-HEAD = re.compile(r"^## (\d+\.\d+\.\d+)(?:\s+\S+\s+(\d{4}-\d{2}-\d{2}))?\s*$")
+HEAD = re.compile(r"^## (\d+\.\d+\.\d+[a-z]?)(?:\s+\S+\s+(\d{4}-\d{2}-\d{2}))?\s*$")     # 0.9.2, or 0.9.2a
 
 
 def path():

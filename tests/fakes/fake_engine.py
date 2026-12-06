@@ -219,6 +219,11 @@ class FakeEngine:
         handler.send_header("Cache-Control", "no-cache")
         handler.send_header("Connection", "close")
         handler.end_headers()
+        if reply.get("raw_sse"):
+            for frame in reply["raw_sse"]:
+                handler.wfile.write(frame.encode() if isinstance(frame, str) else frame)
+                handler.wfile.flush()
+            return
         cid = "chatcmpl-" + uuid.uuid4().hex[:16]
         model = body.get("model")
         size = int(reply.get("chunk") or 4)

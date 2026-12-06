@@ -173,6 +173,18 @@ class Scoring(unittest.TestCase):
         self.assertEqual(f(body), body)                                                                            # the function alone, no fence
         self.assertIsNone(f("```python\ndef other(a, b):\n    return a + b\n```"))
         self.assertIsNone(f("I would add them."))
+        # a preceding non-Python fence never desynchronizes extraction of a Python or JSON fence
+        with_bash = "Run tests:\n```bash\npytest -q\n```\nSolution:\n```python\n" + body + "```"
+        self.assertEqual(f(with_bash), body)
+        self.assertEqual(evals.find_json("Shell:\n```sh\necho hi\n```\nPayload:\n```json\n{\"k\": 7}\n```", anywhere=False),
+                         (True, {"k": 7}))
+        # two JSON objects in prose: the first complete object wins, not start..rfind('}')
+        self.assertEqual(evals.find_json('Answer: {"a": 1} (earlier draft had {"a": 0}).', anywhere=True), (True, {"a": 1}))
+        # markdown Final answer emphasis, negative LaTeX fractions, narrow no-break space, and prefilled </think>
+        self.assertEqual(self.v("number", {"expect": "42"}, "**Final Answer**: 42"), (True, "correct"))
+        self.assertEqual(self.v("number", {"expect": "-1/2"}, "*Final answer:* $-\\frac{1}{2}$"), (True, "correct"))
+        self.assertEqual(self.v("number", {"expect": "1234567"}, "Final answer: 1\u202f234\u202f567"), (True, "correct"))
+        self.assertEqual(evals.strip_think("let me calculate 6*7=42\n</think>\nFinal answer: 42"), "Final answer: 42")
 
     @unittest.skipUnless(SANDBOX, "no sandbox or no python3 here")
     def test_python_runs_the_answer_against_its_checks_in_the_sandbox(self):
@@ -310,6 +322,14 @@ class Scoring(unittest.TestCase):
         self.assertFalse(close("'a'", "'b'"))
         self.assertTrue(close("2.0000001", "2.0", "1e-3"))
         self.assertTrue(close("(1, 2)", "(1, 2)"))
+        self.assertFalse(close("()", "[]"))                                             # empty tuple != empty list
+        self.assertFalse(close("(0.1 + 0.2, 1.0)", "[0.3, 1.0]"))                       # tuple != list for floats too
+        self.assertFalse(close("True", "1"))                                            # bool != int
+        self.assertFalse(close("True", "1.0"))                                          # bool != float
+        # single-pass template expansion and top-level imports without an open def
+        dunder_item = {"prompt": "import math\nTAG = '__TEST__'\n", "entry_point": "hyp",
+                       "test": "def check(candidate):\n    assert TAG == '__TEST__'\n    assertion(candidate(3, 4), math.hypot(3, 4), 0)\n"}
+        self.assertTrue(evals.run_python_test(dunder_item, "def hyp(a, b):\n    return math.hypot(a, b)\n")["ok"])
 
     @unittest.skipUnless(SANDBOX and sys.platform == "darwin", "the Mac's sandbox")
     def test_a_python_that_went_away_is_a_test_not_run(self):

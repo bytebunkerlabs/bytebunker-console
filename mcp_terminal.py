@@ -27,27 +27,33 @@ import json
 import os
 import platform
 import shutil
+import signal
 import subprocess
 import sys
 
 import cmdbox
+import paths
 
 DEFAULT_TIMEOUT = 60
 MAX_TIMEOUT = 600
 OUTPUT_CAP = 30000          # chars handed back per call; the middle is elided
 CWD_MARK = "\n<<__BB_CWD__>>"   # trailer the wrapper prints so `cd` persists
 
+def _default_workspace():
+    return os.path.join(paths.home_dir(), "workspace")
+
+
 # Where commands run, and the folder a sandboxed one may write. A program that imports this module (bb
 # does, for its own folder) sets both itself; the server sets them from its first argument when it starts
-STATE = {"cwd": os.path.expanduser("~")}
+STATE = {"cwd": _default_workspace()}
 STATE["root"] = os.path.realpath(STATE["cwd"])
 
 
-def start_in(folder):
+def start_in(folder=None):
     """The folder this server works in. One that is not there yet is made, not refused. Only the server
     does this, when it starts: importing the module makes nothing (it once made a folder named after the
     importing program's first argument, so `bb ask ...` left a folder called ask where it was run)."""
-    cwd = os.path.expanduser(folder or "~")
+    cwd = os.path.expanduser(folder or _default_workspace())
     try:
         os.makedirs(cwd, exist_ok=True)
     except OSError:
@@ -114,6 +120,10 @@ def run(args):
     if args.get("__bb_outside_ok"):
         mode = "full"                       # you said yes to this one command, outside the sandbox
     root = os.path.realpath(args.get("__bb_root") or STATE["root"])
+    if mode != "full" and cmdbox.is_home_root(root):
+        return ("refusing to sandbox the entire home folder (%s): pick a project or workspace subfolder on the MCP "
+                "screen, or call again with outside_sandbox=true so the user can approve running outside the sandbox."
+                % root), True
     box = None if mode == "full" else cmdbox.kind()
     if mode != "full" and box is None:
         return ("this computer has no sandbox for commands%s. Run it outside the sandbox (outside_sandbox=true: "
@@ -140,40 +150,60 @@ def run(args):
         extra = {"start_new_session": True}
     env = None
     cwd = STATE["cwd"]
+    tmp = None
     if box:
         if box == "wsl":
             script = "cd %s 2>/dev/null; %s" % (cmdbox._q(cmdbox.wsl_path(cwd)), script)
-            argv, extra = ["bash", "-c", script], {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                                                   "encoding": "utf-8"}
+            argv, extra = ["bash", "-c", script], {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
         elif box == "bwrap":
             argv = [argv[0], "-c", "cd %s 2>/dev/null; %s" % (cmdbox._q(cwd), script)]
-        wrapped = cmdbox.wrap(argv, root, mode)
+        wrapped = cmdbox.wrap(argv, root, mode, with_tmp=True)
         if wrapped is None:
             return "no sandbox here for this command", True
-        argv, env = wrapped
+        argv, env, tmp = wrapped
         if box == "wsl":
             cwd = None
+    extra.pop("encoding", None)
     try:
-        p = subprocess.run(
-            argv, cwd=cwd, capture_output=True, text=True, errors="replace",
-            timeout=timeout, stdin=subprocess.DEVNULL, env=env, **extra
-        )
-    except subprocess.TimeoutExpired as e:
-        out = (e.stdout or b"")
-        err = (e.stderr or b"")
-        if isinstance(out, bytes):
-            out = out.decode("utf-8", "replace")
-        if isinstance(err, bytes):
-            err = err.decode("utf-8", "replace")
-        text = "killed after %ds (timeout_s)\n" % timeout
-        if out.strip():
-            text += "--- stdout ---\n" + elide(out)
-        if err.strip():
-            text += "\n--- stderr ---\n" + elide(err)
-        return text, True
-    except OSError as e:
-        return "run: could not start the shell: %s" % e, True
-    stdout = p.stdout or ""
+        try:
+            proc = subprocess.Popen(
+                argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, env=env, **extra
+            )
+        except OSError as e:
+            return "run: could not start the shell: %s" % e, True
+        try:
+            out_raw, err_raw = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            if WINDOWS:
+                try:
+                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                                   capture_output=True, timeout=5,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                except Exception:   # noqa: BLE001
+                    pass
+                proc.kill()
+            else:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                except OSError:
+                    proc.kill()
+            try:
+                out_raw, err_raw = proc.communicate(timeout=5)
+            except Exception:   # noqa: BLE001
+                out_raw, err_raw = "", ""
+            text = "killed after %ds (timeout_s)\n" % timeout
+            if (out_raw or "").strip():
+                text += "--- stdout ---\n" + elide(out_raw)
+            if (err_raw or "").strip():
+                text += "\n--- stderr ---\n" + elide(err_raw)
+            return text, True
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+    stdout = out_raw or ""
     i = stdout.rfind(CWD_MARK)
     if i >= 0:
         new_cwd = stdout[i + len(CWD_MARK):].strip()
@@ -182,13 +212,13 @@ def run(args):
             new_cwd = _from_wsl(new_cwd)
         if new_cwd and os.path.isdir(new_cwd):
             STATE["cwd"] = new_cwd
-    text = "exit %d  (cwd: %s%s)\n" % (p.returncode, STATE["cwd"], "" if mode == "full" else
-                                        ", sandboxed%s" % (", web" if mode == "web" else ", no network"))
+    text = "exit %d  (cwd: %s%s)\n" % (proc.returncode, STATE["cwd"], "" if mode == "full" else
+                                         ", sandboxed%s" % (", web" if mode == "web" else ", no network"))
     if stdout.strip():
         text += "--- stdout ---\n" + elide(stdout)
-    if (p.stderr or "").strip():
-        text += ("\n" if stdout.strip() else "") + "--- stderr ---\n" + elide(p.stderr)
-    return text, p.returncode != 0
+    if (err_raw or "").strip():
+        text += ("\n" if stdout.strip() else "") + "--- stderr ---\n" + elide(err_raw)
+    return text, proc.returncode != 0
 
 
 def reply(rid, result=None, error=None):
@@ -202,7 +232,7 @@ def reply(rid, result=None, error=None):
 
 
 def main():
-    start_in(sys.argv[1] if len(sys.argv) > 1 else "~")
+    start_in(sys.argv[1] if len(sys.argv) > 1 else None)
     for line in sys.stdin:
         line = line.strip()
         if not line:

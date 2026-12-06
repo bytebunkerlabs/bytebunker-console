@@ -78,6 +78,8 @@
       <header>
         <h1>Playground</h1><span class="sub">Nothing leaves the rack.</span><div class="grow"></div>
         <select class="text-input" id="project-select" title="The project this chat belongs to: its instructions, its folder" hidden style="max-width:190px;height:30px;padding:2px 8px;font-size:12.5px"></select>
+        <select class="text-input" id="compare-model-select" title="Second model to compare side by side" hidden style="max-width:190px;height:30px;padding:2px 8px;font-size:12.5px"></select>
+        <button class="ghost-btn" id="compare-btn" type="button" title="Compare two models side by side">Compare</button>
         <select class="text-input access-select" id="access-select" title="What this chat's terminal commands may reach: you can change it any time">
           <option value="local">&#x1F7E2; Local</option><option value="web">&#x1F7E1; Web</option><option value="full">&#x1F534; Full access</option>
         </select>
@@ -96,8 +98,13 @@
           <h2>Your metal, your weights.</h2>
           <div class="first-run" id="first-run" hidden>
             <b>No engines connected yet</b>
-            <span>ByteBunker talks to any OpenAI-compatible engine: litellm, vLLM, Ollama, LM Studio, llama.cpp. Let it look on this machine, your tailnet and, if you allow it, your local network. Or add one by address.</span>
-            <div class="first-run-acts"><button class="solid-btn" id="first-run-find" type="button">Find engines</button><button class="ghost-btn" id="first-run-add" type="button">Add by address</button></div>
+            <span>Serve a model on this computer in one click with bundled dgx-serve, or connect an existing OpenAI-compatible engine (vLLM, Ollama, LM Studio, llama.cpp, LiteLLM).</span>
+            <div class="first-run-acts">
+              <button class="solid-btn" id="first-run-setup" type="button">Serve a model on this computer</button>
+              <button class="ghost-btn" id="first-run-find" type="button">Find engines</button>
+              <button class="ghost-btn" id="first-run-add" type="button">Add by address</button>
+            </div>
+            <div class="setup-wizard" id="first-run-wizard" hidden></div>
           </div>
           <div class="chips" id="starter-chips">
             <button class="chip-btn" data-chip="Explain what you can help me with, and what you cannot, in five short lines.">What can you do?</button>
@@ -154,7 +161,7 @@
 
     <section class="screen" id="screen-agents">
       <header><h1>Agents</h1><span class="sub">Agents that persist, and a court of sandboxed workers · <span id="agents-sub">—</span></span><div class="grow"></div><button type="button" class="ghost-btn" id="agents-how" style="font-size:12px" title="On bytebunkerlabs.ai: how agents run, their sandbox and their access to your data">How agents run ↗</button></header>
-      <div class="chat-tabs sub-tabs" id="agents-tabs"><button class="on" data-atab="agents">Agents</button><button data-atab="settings">Settings</button></div>
+      <div class="chat-tabs sub-tabs" id="agents-tabs"><button class="on" data-atab="agents">Agents</button><button data-atab="court">Court</button><button data-atab="settings">Settings</button></div>
       <div class="scroll agents-grid">
         <div class="agents-left">
         <div class="card" id="pa-box" data-apane="agents">
@@ -163,7 +170,12 @@
           <div id="pa-form"></div>
           <div id="pa-list" class="cards-col"></div>
         </div>
-        <div id="agents-live" data-apane="agents">
+        <div class="card" id="court-overview-box" data-apane="court" hidden>
+          <div class="skill-head"><div class="skill-id"><b>The Court</b><span class="src">a master agent and sandboxed workers for multi-step goals</span></div>
+            <span style="display:flex;gap:8px"><button class="ghost-btn" id="court-open-settings" type="button">Roles &amp; worker setup</button><button class="solid-btn" id="court-new-goal" type="button">New goal</button></span></div>
+          <div class="hint">Give the Court a complex goal in the right pane: the master plans, delegates parallel tasks to isolated workers, and synthesizes the final answer.</div>
+        </div>
+        <div id="agents-live" data-apane="agents court">
           <div class="glabel" style="margin-bottom:8px">What the court is doing</div>
           <div id="agents-slaves" class="cards-col"></div>
           <div class="glabel" style="margin:12px 0 8px">Recent goals · click one to read its log</div>
@@ -510,6 +522,7 @@
   </aside>
 </div>
 
+<script type="module" src="/js/main.js"></script>
 <script src="/console.js"></script>
 </body>
 </html>

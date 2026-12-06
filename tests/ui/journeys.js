@@ -359,6 +359,37 @@ const check = (name, ok, detail) => { results.push([name, !!ok, detail || ""]); 
   check("racks: saved, the card drives it", rackHead.startsWith("box") && rackHead.includes("Recipes for box") && rackHead.includes("qwen3-8b"),
         rackHead.slice(0, 200).replace(/\n/g, " | "));
 
+  // dgx-serve on that machine is older than the copy this app carries: the card says so, and Update brings it level
+  const behind = await page.locator("#dgx-serve-state").innerText().catch(() => "");
+  check("deploy: a machine behind this app's copy of dgx-serve says so, with Update",
+        behind.includes("dgx-serve on box: older than the copy this app carries (1.0.0-test 2222222).") &&
+        await page.locator("#dgx-serve-update").isVisible().catch(() => false), behind);
+  let updAsked = "";
+  page.removeAllListeners("dialog");      // an earlier step left one waiting for a question that was never asked
+  page.once("dialog", (d) => { updAsked = d.message(); d.accept(); });
+  await page.click("#dgx-serve-update").catch(() => {});
+  await page.waitForFunction(() => document.body.innerText.includes("what is serving keeps serving"), null, { timeout: 20000 }).catch(() => {});
+  const updLog = await page.locator("body").innerText().catch(() => "");
+  check("deploy: Update asks first, and says what it will do", updAsked.startsWith("Update dgx-serve on box to 1.0.0-test 2222222?") && updAsked.includes("your own ssh"), updAsked);
+  check("deploy: Update puts this app's copy there", updLog.includes("updating it to dgx-serve 1.0.0-test 2222222, from the copy this app carries") &&
+        updLog.includes("what is serving keeps serving") && !updLog.includes("BB_"), updLog.slice(-400).replace(/\n/g, " | "));
+  await page.waitForFunction(() => !document.querySelector("#dgx-serve-state"), null, { timeout: 20000 }).catch(() => {});
+  const level = await page.locator("#deploy-facts").innerText().catch(() => "");
+  check("deploy: afterwards the card no longer says it is behind",
+        (await page.locator("#dgx-serve-state").count()) === 0 && level.includes("dgx-serve 1.0.0-test 2222222"), level);
+
+  // ---- Auth boundary: a tab without the one-time /handoff cookie shows #locked, and this tab has none
+  check("auth: handoff cookie let the app run unlocked", (await page.locator("#locked").count()) === 0);
+  if (process.env.BB_UI_TOKEN && page._rawGoto) {
+    const unauthedCtx = await browser.newContext();
+    const unauthedPage = await unauthedCtx.newPage();
+    await unauthedPage._rawGoto(BASE + "/");
+    await unauthedPage.waitForSelector("#locked", { timeout: 8000 }).catch(() => {});
+    const lockText = await unauthedPage.locator("#locked").innerText().catch(() => "");
+    check("auth: unauthenticated tab shows #locked instructions", lockText.includes("access link") && lockText.includes("bb open"), lockText.slice(0, 120));
+    await unauthedCtx.close();
+  }
+
   check("no page or console errors", errors.length === 0, errors.join(" || ").slice(0, 400));
   await browser.close();
   for (const [n, ok, d] of results) console.log((ok ? "ok    " : "FAIL  ") + n + (ok ? "" : "   -> " + d));

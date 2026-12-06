@@ -37,9 +37,18 @@ def api_url():
     return os.environ.get("BYTEBUNKER_UPDATE_URL") or API
 
 
+# A version is three numbers, and may end in one small letter: 0.9.2a is a later build of 0.9.2 (never
+# an alpha before it), so 0.9.2 < 0.9.2a < 0.9.2b < 0.9.3.
+VERSION = r"(?<![0-9.])\d+\.\d+\.\d+(?:[a-z](?![a-z0-9]))?(?![0-9.])"
+_LETTERED = re.compile(r"(?<![0-9.])\d+\.\d+\.\d+([a-z])(?![a-z0-9.])")
+
+
 def vtuple(v):
-    nums = [int(x) for x in re.findall(r"\d+", str(v or ""))[:3]]
-    return tuple(nums + [0] * (3 - len(nums)))
+    """A version as numbers that compare: three, then its letter's place (0 with none)."""
+    s = str(v or "")
+    nums = [int(x) for x in re.findall(r"\d+", s)[:3]]
+    m = _LETTERED.search(s)
+    return tuple(nums + [0] * (3 - len(nums))) + ((ord(m.group(1)) - 96) if m else 0,)
 
 
 def asset_name(version, plat=None, machine=None):
@@ -164,7 +173,14 @@ def unpacked_version(app):
         p = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    m = re.search(r"(\d+\.\d+\.\d+)", (p.stdout or "") + (p.stderr or ""))
+    if p.returncode != 0:
+        return None
+    return said_version(p.stdout) or said_version(p.stderr)
+
+
+def said_version(text):
+    """The version in what an app printed for --version, or None."""
+    m = re.search(r"ByteBunker\s+(%s)" % VERSION, text or "") or re.search("(%s)" % VERSION, text or "")
     return m.group(1) if m else None
 
 

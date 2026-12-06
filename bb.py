@@ -157,16 +157,24 @@ def can_prompt():
 
 
 def ask_user(out, question):
-    """A line from the person at the terminal, or None."""
+    """A line from the person at the terminal, or None. Prompts go to stderr or
+    /dev/tty so redirecting stdout to a file never captures prompt text."""
     out.clear_status()
     try:
         if sys.stdin.isatty():
-            return input(question)
+            if sys.stderr.isatty():
+                sys.stderr.write(question)
+                sys.stderr.flush()
+                line = sys.stdin.readline()
+                return None if line == "" else line.rstrip("\r\n")
+            if os.name == "nt":
+                return input(question)
         if os.name != "nt":
             with open("/dev/tty", "r+") as tty:
                 tty.write(question)
                 tty.flush()
-                return tty.readline().strip()
+                line = tty.readline()
+                return None if line == "" else line.strip()
     except (OSError, EOFError):
         return None
     return None
@@ -297,7 +305,7 @@ def connect(start=True, out=None):
         return Server(info)
     if not start:
         raise BBError("no ByteBunker server is running for %s. Start the app, or run: bb serve" % data, EXIT_NO_SERVER)
-    if os.environ.get("BYTEBUNKER_DATA") and not os.environ.get("BYTEBUNKER_HOME"):
+    if not getattr(sys, "frozen", False) and os.environ.get("BYTEBUNKER_DATA") and not os.environ.get("BYTEBUNKER_HOME"):
         cmd = [sys.executable, os.path.join(ROOT, "server.py"), "--port", "0", "--idle-exit", IDLE_EXIT]
     else:
         cmd = server_command() + ["--idle-exit", IDLE_EXIT]
@@ -310,7 +318,10 @@ def connect(start=True, out=None):
         kw["start_new_session"] = True
     if out:
         out.status("starting the ByteBunker server…")
-    subprocess.Popen(cmd, **kw)
+    try:
+        proc = subprocess.Popen(cmd, **kw)
+    finally:
+        log.close()
     deadline = time.time() + 30
     while time.time() < deadline:
         info = instancemod.find(data)
@@ -318,6 +329,8 @@ def connect(start=True, out=None):
             if out:
                 out.clear_status()
             return Server(info)
+        if proc.poll() is not None:
+            break
         time.sleep(0.2)
     raise BBError("started a server but it did not answer within 30 s; see %s" % os.path.join(data, "server.log"),
                   EXIT_NO_SERVER)
@@ -697,61 +710,91 @@ def cmd_chat(a, out):
         sess = srv.get("/api/sessions?id=" + urllib.parse.quote(st["sid"]))
         st["model"] = st["model"] or sess.get("model")
         st["project"] = st["project"] or sess.get("project")
+    rl = None
+    hist_path = None
     try:
-        import readline  # noqa: F401  (history and line editing where Python has it)
+        import readline as _rl
+        rl = _rl
+        if sys.stdin.isatty():
+            hist_path = os.path.join(paths.home_dir(), "history")
+            rl.set_history_length(1000)
+            if os.path.isfile(hist_path):
+                try:
+                    rl.read_history_file(hist_path)
+                except OSError:
+                    pass
     except ImportError:
         pass
+
+    def _save_history():
+        if rl is None or not hist_path:
+            return
+        try:
+            os.makedirs(os.path.dirname(hist_path), exist_ok=True)
+            if not os.path.exists(hist_path):
+                fd = os.open(hist_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                os.close(fd)
+            rl.set_history_length(1000)
+            rl.write_history_file(hist_path)
+            os.chmod(hist_path, 0o600)
+        except OSError:
+            pass
+
     proj = project_here(srv, st["project"])
     out.err(out.dim("ByteBunker %s · %s%s · /help for commands, Ctrl-D to leave" % (
         VERSION, st["model"] or "default model", (" · project " + proj["name"]) if proj else "")))
     if sess:
         out.err(out.dim("continuing %s · %s · %d messages" % (st["sid"], sess.get("title") or "", len(sess.get("messages") or []))))
         recap(sess, out)
-    while True:
-        try:
-            line = input(out.bold("› ") if out.color else "> ")
-        except EOFError:
-            out.err()
-            return EXIT_OK
-        except KeyboardInterrupt:
-            out.err()
-            continue
-        line = line.strip()
-        if line == '"""':
-            buf = []
-            while True:
-                try:
-                    l2 = input("")
-                except EOFError:
-                    break
-                if l2.strip() == '"""':
-                    break
-                buf.append(l2)
-            line = "\n".join(buf)
-        if not line:
-            continue
-        if line.startswith("/") and not line.startswith("//"):
-            word, _, rest = line.partition(" ")
-            res = slash(word, rest.strip(), st, srv, out)
-            if res == "quit":
+    try:
+        while True:
+            try:
+                prompt = ("\001\033[1m\002› \001\033[0m\002" if os.name != "nt" else out.bold("› ")) if out.color else "> "
+                line = input(prompt)
+            except EOFError:
+                out.err()
                 return EXIT_OK
-            continue
-        if line.startswith("//"):
-            line = line[1:]
-        if not st["sid"]:
-            st["sid"] = new_session_id()
-        req = {"text": line, "attachments": st["atts"], "cwd": os.getcwd(), "skills": st["skills"],
-               "access": a.access or "local"}
-        for k in ("model", "effort", "profile", "project"):
-            if st[k]:
-                req[k] = st[k]
-        if not st["tools"]:
-            req["tools"] = False
-        st["atts"] = []
-        try:
-            run_turn(srv, out, st["sid"], req, ws=ws if st["tools"] else None, yes=a.yes)
-        except BBError as e:
-            out.err(out.bad(str(e)))
+            except KeyboardInterrupt:
+                out.err()
+                continue
+            line = line.strip()
+            if line == '"""':
+                buf = []
+                while True:
+                    try:
+                        l2 = input("")
+                    except EOFError:
+                        break
+                    if l2.strip() == '"""':
+                        break
+                    buf.append(l2)
+                line = "\n".join(buf)
+            if not line:
+                continue
+            if line.startswith("/") and not line.startswith("//"):
+                word, _, rest = line.partition(" ")
+                res = slash(word, rest.strip(), st, srv, out)
+                if res == "quit":
+                    return EXIT_OK
+                continue
+            if line.startswith("//"):
+                line = line[1:]
+            if not st["sid"]:
+                st["sid"] = new_session_id()
+            req = {"text": line, "attachments": st["atts"], "cwd": os.getcwd(), "skills": st["skills"],
+                   "access": a.access or "local"}
+            for k in ("model", "effort", "profile", "project"):
+                if st[k]:
+                    req[k] = st[k]
+            if not st["tools"]:
+                req["tools"] = False
+            st["atts"] = []
+            try:
+                run_turn(srv, out, st["sid"], req, ws=ws if st["tools"] else None, yes=a.yes)
+            except BBError as e:
+                out.err(out.bad(str(e)))
+    finally:
+        _save_history()
 
 
 def slash(word, rest, st, srv, out):
@@ -826,6 +869,9 @@ def slash(word, rest, st, srv, out):
             st["sid"] = None
             out.err(out.dim("new session"))
         elif word == "/open":
+            if not rest:
+                print_sessions(srv, out, 15)
+                return None
             sess = srv.get("/api/sessions?id=" + urllib.parse.quote(rest))
             st["sid"] = rest
             st["model"] = st["model"] or sess.get("model")
@@ -862,11 +908,17 @@ def print_usage(srv, out):
 def cmd_sessions(a, out):
     srv = connect(out=out)
     if a.action == "ls":
+        if getattr(a, "json", False):
+            out.say(json.dumps(srv.get("/api/sessions")[:a.n], ensure_ascii=False, indent=2))
+            return EXIT_OK
         print_sessions(srv, out, a.n)
         return EXIT_OK
     if not a.id:
         raise BBError("bb sessions show SESSION", EXIT_USAGE)
     sess = srv.get("/api/sessions?id=" + urllib.parse.quote(a.id))
+    if getattr(a, "json", False):
+        out.say(json.dumps(sess, ensure_ascii=False, indent=2))
+        return EXIT_OK
     out.say(out.bold(sess.get("title") or a.id))
     for m in sess.get("messages") or []:
         who = "you" if m.get("role") == "user" else (m.get("model") or "model")
@@ -881,6 +933,9 @@ def cmd_audit(a, out):
     srv = connect(out=out)
     if a.action == "verify":
         v = srv.get("/api/audit/verify")
+        if getattr(a, "json", False):
+            out.say(json.dumps(v, ensure_ascii=False, indent=2))
+            return EXIT_OK if v.get("ok") else EXIT_FAILED
         if v.get("ok"):
             out.say(out.good("intact: %d entries, as written, in order" % v.get("entries", 0)))
             return EXIT_OK
@@ -892,6 +947,9 @@ def cmd_audit(a, out):
     if a.q:
         q["q"] = a.q
     d = srv.get("/api/audit?" + urllib.parse.urlencode(q))
+    if getattr(a, "json", False):
+        out.say(json.dumps(d, ensure_ascii=False, indent=2))
+        return EXIT_OK
     rows = []
     for e in d.get("entries") or []:
         det = e.get("detail") or {}
@@ -905,8 +963,12 @@ def cmd_audit(a, out):
 def cmd_list(a, out):
     srv = connect(out=out)
     what = a.cmd
+    as_json = getattr(a, "json", False)
     if what == "models":
         d = srv.get("/api/models")
+        if as_json:
+            out.say(json.dumps(d, ensure_ascii=False, indent=2))
+            return EXIT_OK
         rows = [[m["id"], m.get("gateway") or "", (m.get("caps") or {}).get("ctx") or ""] for m in d.get("data") or []]
         loading = d.get("starting") or []
         if rows or not loading:
@@ -918,26 +980,45 @@ def cmd_list(a, out):
                                         " (%s)" % s["error"] if s.get("error") else ""))
     elif what == "gateways":
         d = srv.get("/api/gateways")
+        if as_json:
+            out.say(json.dumps(d, ensure_ascii=False, indent=2))
+            return EXIT_OK
         out.say(table([[g["name"], g["url"], "ok" if g.get("ok") else (g.get("error") or "down")[:60],
                         len(g.get("models") or [])] for g in d.get("gateways") or []], ["gateway", "url", "state", "models"]))
     elif what == "monitors":
         d = srv.get("/api/monitors")
+        if as_json:
+            out.say(json.dumps(d, ensure_ascii=False, indent=2))
+            return EXIT_OK
         out.say(table([[m.get("name"), m.get("url"), "on" if m.get("enabled", True) else "off"]
                        for m in d.get("monitors") or []], ["monitor", "url", ""]))
     elif what == "cluster":
         d = srv.get("/api/cluster")
+        if as_json:
+            out.say(json.dumps(d, ensure_ascii=False, indent=2))
+            return EXIT_OK
         rows = []
         for n in d.get("nodes") or []:
             engines = ", ".join("%s:%s" % (e.get("kind"), e.get("port")) for e in n.get("engines") or [])
             rows.append([n.get("name"), n.get("role") or "", "ok" if n.get("ok", True) else "down", engines])
         out.say(table(rows, ["node", "role", "state", "engines"]) if rows else "no nodes: add a rack monitor")
     elif what == "usage":
+        if as_json:
+            out.say(json.dumps(srv.get("/api/usage"), ensure_ascii=False, indent=2))
+            return EXIT_OK
         print_usage(srv, out)
     elif what == "skills":
+        d = srv.get("/api/skills")
+        if as_json:
+            out.say(json.dumps(d, ensure_ascii=False, indent=2))
+            return EXIT_OK
         out.say(table([[s["name"], s.get("source") or "", (s.get("description") or "")[:70]]
-                       for s in srv.get("/api/skills").get("skills") or []], ["skill", "from", ""]))
+                       for s in d.get("skills") or []], ["skill", "from", ""]))
     elif what == "mcp":
         d = srv.get("/api/tools")
+        if as_json:
+            out.say(json.dumps(d, ensure_ascii=False, indent=2))
+            return EXIT_OK
         out.say(table([[n, s.get("state"), s.get("tools") or 0, (s.get("error") or "")[:60]]
                        for n, s in (d.get("servers") or {}).items()], ["server", "state", "tools", ""]))
     return EXIT_OK
@@ -1040,8 +1121,12 @@ def cmd_runs(a, out):
     srv = connect(out=out)
     if a.action == "ls":
         q = "?limit=30" + ("&kind=" + urllib.parse.quote(a.kind) if a.kind else "")
+        d = srv.get("/api/runs" + q)
+        if getattr(a, "json", False):
+            out.say(json.dumps(d, ensure_ascii=False, indent=2))
+            return EXIT_OK
         rows = [[r["id"], r["kind"], r["state"], r.get("source") or "", (r.get("title") or "")[:50], ago(r.get("started"))]
-                for r in srv.get("/api/runs" + q)["runs"]]
+                for r in d["runs"]]
         out.say(table(rows, ["run", "kind", "state", "from", "title", "started"]) if rows else "no runs yet")
         return EXIT_OK
     if not a.id:
@@ -1350,7 +1435,12 @@ def cmd_agents(a, out):
             raise BBError("bb agents %s AGENT" % verb, EXIT_USAGE)
         aid = words[1].lower()
         if verb == "rm":
-            if not a.yes and can_prompt():
+            if aid == "court":
+                raise BBError("the Court is built in and cannot be removed", EXIT_USAGE)
+            if not a.yes:
+                if not can_prompt():
+                    raise BBError("removing %s asks first, and this terminal cannot answer; pass --yes to confirm" % aid,
+                                  EXIT_APPROVAL)
                 if (ask_user(out, out.warn("remove %s? its folder moves to .trash, memory and all [y/N]: " % aid)) or "").lower()[:1] != "y":
                     return EXIT_CANCELLED
             kept = _agent_post(srv, {"action": "delete", "id": aid})["kept"]
@@ -1435,6 +1525,9 @@ def cmd_jobs(a, out):
     srv = connect(out=out)
     if a.action == "ls":
         d = srv.get("/api/jobs")
+        if getattr(a, "json", False):
+            out.say(json.dumps(d, ensure_ascii=False, indent=2))
+            return EXIT_OK
         running = d.get("running") or {}
         rows = [[j["id"], j["name"][:36], j["kind"], j.get("schedule_text") or "",
                  "running" if j["id"] in running else ("on" if j.get("enabled", True) else "paused"),
@@ -1563,7 +1656,7 @@ def rack_frames(srv, path, body, out, progress=False):
                 code = EXIT_OK if o.get("exit") == 0 else EXIT_FAILED
                 break
     except KeyboardInterrupt:
-        if rid and body.get("action") in ("up", "down"):
+        if rid and body.get("action") in ("up", "down", "install", "update"):
             out.err(out.warn("\nit goes on on the server: bb runs watch %s (bb runs stop %s to stop it)" % (rid, rid)))
         return EXIT_CANCELLED, seen
     return code, seen
@@ -1638,9 +1731,41 @@ def save_found(srv, a, out, code, seen, target):
 
 
 def cmd_deploy(a, out):
-    """bb deploy ls|status|up|down|logs|install: what a machine serves, from
-    here (this computer when no rack is added, or with --rack local)."""
+    """bb deploy ls|status|up|down|logs|install|update: what a machine serves,
+    from here (this computer when no rack is added, or with --rack local).
+    update: the dgx-serve this app carries, over the one the machine has."""
     srv = connect(out=out)
+    if a.action == "update":
+        name = a.rack or ""
+        if not a.yes:
+            d = srv.get("/api/rack" + ("?rack=" + urllib.parse.quote(a.rack) if a.rack else ""))
+            if d.get("local") and d.get("installed") is False:
+                raise BBError("dgx-serve is not on this computer yet: bb deploy install")
+            if not d.get("ok"):
+                raise BBError(d.get("error") or "could not ask %s" % (a.rack or "this computer"))
+            name, ds = d.get("name") or (a.rack or "local"), d.get("dgx_serve") or {}
+            where = "this computer" if d.get("local") else name
+            if ds.get("state") == "none":
+                raise BBError("this ByteBunker carries no copy of dgx-serve")
+            if ds.get("state") in ("newer", "checkout"):
+                raise BBError("dgx-serve on %s is %s" % (where, ds.get("note") or ds["state"]))
+            if ds.get("state") == "same" and not a.again:
+                raise BBError("dgx-serve on %s is already the one this app carries (%s); "
+                              "to put it there again, say so: bb deploy update --again" % (where, ds.get("here") or "current"))
+            what = "dgx-serve on %s%s becomes %s; what it serves keeps running" % (
+                where, " (%s)" % ds["there"] if ds.get("there") else "", ds.get("here") or "the copy this app carries")
+            if ds.get("state") == "unknown":
+                what += ". It does not say which commit it is, so this app cannot tell whether it is older or newer"
+            if not can_prompt():
+                out.err(out.warn(what + ". Rerun with --yes to go ahead."))
+                return EXIT_APPROVAL
+            if not (ask_user(out, out.warn(what + ". Go ahead? [y/N] ")) or "").lower().startswith("y"):
+                return EXIT_CANCELLED
+        code, seen = rack_frames(srv, "/api/racks", {"action": "update", "name": name, "again": bool(a.again)}, out, progress=True)
+        done = next((o["updated"] for o in seen if o.get("updated")), None)
+        if done:
+            out.say("dgx-serve on %s is now %s" % ("this computer" if done["rack"] == "local" else done["rack"], done["to"]))
+        return code
     if a.action == "install":
         target = a.rack or "local"
         code, seen = rack_frames(srv, "/api/racks", {"action": "install", "target": target}, out, progress=True)
@@ -1680,10 +1805,267 @@ def cmd_deploy(a, out):
 def cmd_profiles(a, out):
     srv = connect(out=out)
     d = srv.get("/api/profiles")
+    if getattr(a, "json", False):
+        out.say(json.dumps(d, ensure_ascii=False, indent=2))
+        return EXIT_OK
     rows = [[("* " if n == d.get("default") else "  ") + n, p.get("effort") or "", (p.get("params") or {}).get("max_tokens") or "",
              p.get("description") or ""] for n, p in d["profiles"].items()]
     out.say(table(rows, ["profile", "effort", "max tokens", ""]))
     return EXIT_OK
+
+
+class EvalView(GenericView):
+    def event(self, e):
+        if e.get("topic") == "output":
+            t, d = e.get("type"), e.get("data") or {}
+            if t == "asking":
+                self.out.status("asking %d/%d (%s)…" % ((d.get("index") or 0) + 1, d.get("total") or 0, d.get("id") or ""))
+                return
+            if t == "scored":
+                mark = "✓" if d.get("ok") else ("✗" if d.get("ok") is False else "!")
+                self.out.err("%s %s (%s)  score: %s" % (
+                    mark, d.get("id") or "", d.get("why") or "",
+                    ("%.1f%%" % (d["score"] * 100)) if isinstance(d.get("score"), (int, float)) else "—"))
+                return
+        super().event(e)
+
+
+def cmd_evals(a, out):
+    srv = connect(out=out)
+    act = a.action or "ls"
+    if act in ("ls", "sets"):
+        d = srv.get("/api/evals")
+        if getattr(a, "json", False):
+            out.say(json.dumps(d.get("sets") if act == "sets" else d, ensure_ascii=False, indent=2))
+            return EXIT_OK
+        set_rows = [[s["id"], s.get("name") or s["id"], s.get("n") or 0, ", ".join(s.get("scorers") or []),
+                     "built-in" if s.get("builtin") else "yours"] for s in d.get("sets") or []]
+        if set_rows:
+            out.say(table(set_rows, ["set", "name", "tests", "scorers", "source"]))
+        if act == "sets":
+            return EXIT_OK
+        runs = d.get("runs") or []
+        if runs:
+            out.say()
+            rrows = [[r["id"], r.get("set") or "", r.get("model") or "", r.get("state") or "",
+                      ("%.1f%%" % (r["score"] * 100)) if isinstance(r.get("score"), (int, float)) else "—",
+                      "%s/%s" % ((r.get("passed") or 0) + (r.get("failed") or 0), r.get("total") or 0)]
+                     for r in runs[:max(1, a.n or 20)]]
+            out.say(table(rrows, ["run", "set", "model", "state", "score", "scored"]))
+        elif not set_rows:
+            out.say("no eval sets or runs yet")
+        return EXIT_OK
+    if act == "show":
+        if not a.target:
+            raise BBError("bb evals show RUN_ID", EXIT_USAGE)
+        d = srv.get("/api/evals/run?id=" + urllib.parse.quote(a.target))
+        if getattr(a, "json", False):
+            out.say(json.dumps(d, ensure_ascii=False, indent=2))
+            return EXIT_OK
+        run = d.get("run") or {}
+        score_str = ("%.1f%%" % (run["score"] * 100)) if isinstance(run.get("score"), (int, float)) else "—"
+        out.say("%s · %s on %s · %s · score %s (%d passed, %d failed, %d errors)" % (
+            run.get("id"), run.get("set_name") or run.get("set"), run.get("model"), run.get("state"),
+            score_str, run.get("passed") or 0, run.get("failed") or 0, run.get("errors") or 0))
+        bad = [r for r in (d.get("results") or []) if not r.get("ok")]
+        if bad:
+            out.say()
+            out.say(table([[r["id"], r.get("why") or "", (r.get("note") or r.get("answer") or "")[:70]] for r in bad[:25]],
+                          ["test", "verdict", "detail"]))
+        return EXIT_OK
+    if act == "compare":
+        if not a.target or not a.other:
+            raise BBError("bb evals compare RUN_A RUN_B", EXIT_USAGE)
+        d = srv.get("/api/evals/compare?a=%s&b=%s" % (urllib.parse.quote(a.target), urllib.parse.quote(a.other)))
+        if getattr(a, "json", False):
+            out.say(json.dumps(d, ensure_ascii=False, indent=2))
+            return EXIT_OK
+        ra, rb = d.get("a") or {}, d.get("b") or {}
+        out.say("A: %s (%s)  score %s" % (ra.get("id"), ra.get("model"),
+                                           "%.1f%%" % (ra["score"] * 100) if isinstance(ra.get("score"), (int, float)) else "—"))
+        out.say("B: %s (%s)  score %s" % (rb.get("id"), rb.get("model"),
+                                           "%.1f%%" % (rb["score"] * 100) if isinstance(rb.get("score"), (int, float)) else "—"))
+        out.say("both passed: %d · only A: %d · only B: %d · both failed: %d" % (
+            d.get("both_pass") or 0, d.get("only_a") or 0, d.get("only_b") or 0, d.get("both_fail") or 0))
+        return EXIT_OK
+    if act == "run":
+        if not a.target:
+            raise BBError("bb evals run SET [-m MODEL] [-n LIMIT] [-c CONCURRENCY] [--temp T]", EXIT_USAGE)
+        model = a.model
+        if not model:
+            ms = srv.get("/api/models")
+            model = ms.get("last_used") or ((ms.get("data") or [{}])[0].get("id") or "")
+        if not model:
+            raise BBError("choose a model with -m MODEL (no live model found)", EXIT_USAGE)
+        body = {"action": "run", "set": a.target, "models": [model], "concurrency": max(1, a.concurrency or 1)}
+        if a.n:
+            body["limit"] = a.n
+        if a.temp is not None:
+            body["temperature"] = a.temp
+        if a.profile:
+            body["profile"] = a.profile
+        if a.judge:
+            body["judge"] = a.judge
+        started = srv.post("/api/evals", body)
+        first = (started.get("runs") or [{}])[0]
+        eval_id, run_id = first.get("id"), first.get("run")
+        if a.detach:
+            if getattr(a, "json", False):
+                out.say(json.dumps(first, ensure_ascii=False))
+            else:
+                out.say(eval_id or run_id or "")
+            return EXIT_OK
+        code = follow(srv, run_id, EvalView(out), out)
+        final = srv.get("/api/evals/run?id=" + urllib.parse.quote(eval_id))
+        if getattr(a, "json", False):
+            out.say(json.dumps(final.get("run") or final, ensure_ascii=False, indent=2))
+        else:
+            run_rec = final.get("run") or {}
+            sc = ("%.1f%%" % (run_rec["score"] * 100)) if isinstance(run_rec.get("score"), (int, float)) else "—"
+            out.say("%s: %s (%d passed, %d failed, %d errors)" % (
+                eval_id, sc, run_rec.get("passed") or 0, run_rec.get("failed") or 0, run_rec.get("errors") or 0))
+        return code
+    raise BBError("bb evals [ls|sets|run|show|compare]", EXIT_USAGE)
+
+
+def cmd_traces(a, out):
+    srv = connect(out=out)
+    q = {"limit": str(max(1, a.n or 30))}
+    if a.kind:
+        q["kind"] = a.kind
+    if a.errors:
+        q["state"] = "error"
+    if a.slow:
+        q["slow_ms"] = "30000"
+    if a.model:
+        q["model"] = a.model
+    if a.session:
+        q["session"] = a.session
+    if a.q:
+        q["q"] = a.q
+    if a.day:
+        q["day"] = a.day
+    d = srv.get("/api/traces/spans?" + urllib.parse.urlencode(q))
+    if getattr(a, "json", False):
+        out.say(json.dumps(d, ensure_ascii=False, indent=2))
+        return EXIT_OK
+    spans = d.get("spans") or []
+    rows = [[_when(s.get("ts")), s.get("kind") or "", s.get("state") or "",
+             (s.get("model") or s.get("name") or "")[:34],
+             "%d ms" % (s.get("ms") or 0),
+             (s.get("error") or s.get("preview") or "")[:52].replace("\n", " ")] for s in spans]
+    out.say(table(rows, ["when", "kind", "state", "model / tool", "time", "summary"]) if rows else "no matching trace spans")
+    return EXIT_OK
+
+
+def cmd_health(a, out):
+    srv = connect(out=out)
+    d = srv.get("/api/health?window=%d" % max(60, a.window or 3600))
+    if getattr(a, "json", False):
+        out.say(json.dumps(d, ensure_ascii=False, indent=2))
+        return EXIT_OK
+    firing = (d.get("alerts") or {}).get("firing") or []
+    if firing:
+        out.say(out.bad("firing alerts (%d):" % len(firing)))
+        for al in firing:
+            out.say("  ! %s on %s: %s" % (al.get("rule"), al.get("target") or "rack", al.get("words") or al.get("note") or ""))
+    else:
+        out.say(out.good("✓ no alerts firing"))
+    if a.alerts:
+        return EXIT_FAILED if firing else EXIT_OK
+    last = d.get("last") or {}
+    nodes = last.get("nodes") or []
+    if nodes:
+        out.say()
+        rows = [[n.get("name") or "", "ok" if n.get("ok", True) else "down",
+                 "%s%%" % n["gpu_util"] if n.get("gpu_util") is not None else "—",
+                 "%s°C" % n["temp_c"] if n.get("temp_c") is not None else "—",
+                 n.get("serving") or ""] for n in nodes]
+        out.say(table(rows, ["node", "state", "gpu", "temp", "serving"]))
+    return EXIT_FAILED if firing else EXIT_OK
+
+
+def cmd_update(a, out):
+    srv = connect(out=out)
+    info = srv.get("/api/update/check")
+    if getattr(a, "json", False) and not a.apply:
+        out.say(json.dumps(info, ensure_ascii=False, indent=2))
+        return EXIT_OK
+    if not info.get("newer"):
+        out.say("ByteBunker %s is up to date." % (info.get("current") or VERSION))
+        return EXIT_OK
+    out.say("New version available: %s -> %s" % (info.get("current"), info.get("latest")))
+    if not a.apply:
+        if info.get("can_update"):
+            out.err(out.dim("run `bb update --apply` to download, verify, and install it"))
+        elif info.get("page"):
+            out.say("release page: " + info["page"])
+        return EXIT_OK
+    if not info.get("can_update"):
+        raise BBError(info.get("why_not") or "self-update is only supported for packaged installs; git pull for a checkout")
+    code, _ = rack_frames(srv, "/api/update/apply", {}, out, progress=True)
+    return code
+
+
+def cmd_completion(a, out):
+    shell = (a.shell or "bash").lower()
+    top = sorted({c["cli"].split()[0] for c in cmdtable.cli_commands()} | {"help"})
+    words = " ".join(top)
+    if shell == "bash":
+        out.say(
+            "_bb_complete() {\n"
+            "  local cur prev\n"
+            "  cur=\"${COMP_WORDS[COMP_CWORD]}\"\n"
+            "  prev=\"${COMP_WORDS[COMP_CWORD-1]}\"\n"
+            "  if [[ ${COMP_CWORD} -eq 1 ]]; then\n"
+            "    COMPREPLY=( $(compgen -W \"%s\" -- \"${cur}\") )\n"
+            "    return 0\n"
+            "  fi\n"
+            "  case \"${prev}\" in\n"
+            "    evals) COMPREPLY=( $(compgen -W \"ls sets run show compare\" -- \"${cur}\") ) ;;\n"
+            "    sessions) COMPREPLY=( $(compgen -W \"ls show\" -- \"${cur}\") ) ;;\n"
+            "    runs) COMPREPLY=( $(compgen -W \"ls watch stop\" -- \"${cur}\") ) ;;\n"
+            "    deploy) COMPREPLY=( $(compgen -W \"ls status up down logs install update\" -- \"${cur}\") ) ;;\n"
+            "    agents) COMPREPLY=( $(compgen -W \"ls new show ask memory rules inbox rm on off runs stop router channels\" -- \"${cur}\") ) ;;\n"
+            "    completion) COMPREPLY=( $(compgen -W \"bash zsh fish\" -- \"${cur}\") ) ;;\n"
+            "  esac\n"
+            "}\n"
+            "complete -F _bb_complete bb" % words
+        )
+        return EXIT_OK
+    if shell == "zsh":
+        out.say(
+            "#compdef bb\n"
+            "_bb() {\n"
+            "  local -a subcmds\n"
+            "  subcmds=(%s)\n"
+            "  if (( CURRENT == 2 )); then\n"
+            "    _describe 'bb command' subcmds\n"
+            "    return\n"
+            "  fi\n"
+            "  case \"${words[2]}\" in\n"
+            "    evals) _values 'action' ls sets run show compare ;;\n"
+            "    sessions) _values 'action' ls show ;;\n"
+            "    runs) _values 'action' ls watch stop ;;\n"
+            "    deploy) _values 'action' ls status up down logs install update ;;\n"
+            "    agents) _values 'action' ls new show ask memory rules inbox rm on off runs stop router channels ;;\n"
+            "    completion) _values 'shell' bash zsh fish ;;\n"
+            "  esac\n"
+            "}\n"
+            "compdef _bb bb" % words
+        )
+        return EXIT_OK
+    if shell == "fish":
+        lines = ["complete -c bb -f"]
+        for c in cmdtable.cli_commands():
+            head = c["cli"].split()[0]
+            if " " not in c["cli"]:
+                lines.append("complete -c bb -n '__fish_use_subcommand' -a '%s' -d %r" % (head, c["help"]))
+        for head in sorted(set(top) - {c["cli"] for c in cmdtable.cli_commands() if " " not in c["cli"]}):
+            lines.append("complete -c bb -n '__fish_use_subcommand' -a '%s'" % head)
+        out.say("\n".join(lines))
+        return EXIT_OK
+    raise BBError("supported shells: bash, zsh, fish", EXIT_USAGE)
 
 
 def cmd_doctor(a, out):
@@ -1774,17 +2156,47 @@ def parser():
     s.add_argument("action", choices=("ls", "show"), nargs="?", default="ls")
     s.add_argument("id", nargs="?")
     s.add_argument("-n", type=int, default=20)
+    s.add_argument("--json", action="store_true")
     for name in ("models", "gateways", "monitors", "cluster", "usage", "skills", "mcp"):
-        sub.add_parser(name)
+        lp = sub.add_parser(name)
+        lp.add_argument("--json", action="store_true")
+    ev = sub.add_parser("evals", help="test sets and benchmark runs")
+    ev.add_argument("action", choices=("ls", "sets", "run", "show", "compare"), nargs="?", default="ls")
+    ev.add_argument("target", nargs="?")
+    ev.add_argument("other", nargs="?")
+    ev.add_argument("-m", "--model")
+    ev.add_argument("-n", type=int, default=0, help="limit number of tests or runs")
+    ev.add_argument("-c", "--concurrency", type=int, default=1, help="parallel test workers (1..16)")
+    ev.add_argument("--temp", type=float, default=None, help="override sampling temperature (e.g. 0)")
+    ev.add_argument("-p", "--profile")
+    ev.add_argument("--judge", help="judge model for rubric sets")
+    ev.add_argument("--detach", action="store_true")
+    ev.add_argument("--json", action="store_true")
+    tr = sub.add_parser("traces", help="recent LLM and tool spans")
+    tr.add_argument("-n", type=int, default=30)
+    tr.add_argument("-k", "--kind", choices=("llm", "tool"))
+    tr.add_argument("--errors", action="store_true")
+    tr.add_argument("--slow", action="store_true")
+    tr.add_argument("-m", "--model")
+    tr.add_argument("-s", "--session")
+    tr.add_argument("-q", help="text search")
+    tr.add_argument("--day", help="YYYY-MM-DD")
+    tr.add_argument("--json", action="store_true")
+    hl = sub.add_parser("health", help="engine and machine health and alerts")
+    hl.add_argument("-w", "--window", type=int, default=3600)
+    hl.add_argument("--alerts", action="store_true", help="only check firing alerts (exits 1 if any fire)")
+    hl.add_argument("--json", action="store_true")
     au = sub.add_parser("audit", help="who changed what, and when")
     au.add_argument("action", choices=("ls", "verify"), nargs="?", default="ls")
     au.add_argument("-c", "--category", choices=("access", "settings", "tools", "serving", "agents", "runs", "data"))
     au.add_argument("-q", help="only entries containing this text")
     au.add_argument("-n", type=int, default=40)
+    au.add_argument("--json", action="store_true")
     r = sub.add_parser("runs")
     r.add_argument("action", choices=("ls", "watch", "stop"), nargs="?", default="ls")
     r.add_argument("id", nargs="?")
     r.add_argument("-k", "--kind")
+    r.add_argument("--json", action="store_true")
     ag = sub.add_parser("agents", help="your agents (ls, new, show, ask, memory, rules, inbox), or a goal for the court")
     ag.add_argument("goal", nargs="*", help='a verb and its words, or "a goal" for the court')
     ag.add_argument("--detach", action="store_true", help="start it and return; it runs on the server")
@@ -1806,6 +2218,7 @@ def parser():
     j = sub.add_parser("jobs")
     j.add_argument("action", choices=("ls", "run"), nargs="?", default="ls")
     j.add_argument("id", nargs="?")
+    j.add_argument("--json", action="store_true")
     w = sub.add_parser("run", help="run a workflow")
     w.add_argument("workflow")
     w.add_argument("-p", "--param", action="append", metavar="KEY=VALUE")
@@ -1829,17 +2242,25 @@ def parser():
     pr.add_argument("target", help="user@host, or a host from ~/.ssh/config")
     pr.add_argument("--no-gateway", action="store_true", help="do not add its engine as a gateway")
     pr.add_argument("--no-monitor", action="store_true", help="do not add its monitor")
-    dp = sub.add_parser("deploy", help="what a machine serves: ls, status, up, down, logs; install dgx-serve")
-    dp.add_argument("action", choices=("ls", "status", "up", "down", "logs", "install"), nargs="?", default="ls")
+    dp = sub.add_parser("deploy", help="what a machine serves: ls, status, up, down, logs; install or update dgx-serve")
+    dp.add_argument("action", choices=("ls", "status", "up", "down", "logs", "install", "update"), nargs="?", default="ls")
     dp.add_argument("recipe", nargs="?")
     dp.add_argument("-r", "--rack", help="which machine: a rack's name, local for this computer (default: the first "
                                          "rack, else this computer); for install, user@host")
-    dp.add_argument("--yes", action="store_true", help="up and down without asking")
-    sub.add_parser("profiles")
+    dp.add_argument("--yes", action="store_true", help="up, down and update without asking")
+    dp.add_argument("--again", action="store_true", help="update: put this app's copy there even when it is the same one (a repair)")
+    prf = sub.add_parser("profiles")
+    prf.add_argument("--json", action="store_true")
     sub.add_parser("doctor")
     sub.add_parser("serve")
     op = sub.add_parser("open", help="open the app in your browser with a one-time link")
     op.add_argument("--print", action="store_true", help="print the link instead of opening it")
+    up = sub.add_parser("update", help="check for a newer ByteBunker release, or apply an update")
+    up.add_argument("--check", action="store_true", help="check only (default)")
+    up.add_argument("--apply", action="store_true", help="download, verify, and apply the update")
+    up.add_argument("--json", action="store_true")
+    cp = sub.add_parser("completion", help="shell tab-completion script")
+    cp.add_argument("shell", choices=("bash", "zsh", "fish"), nargs="?", default="bash")
     sub.add_parser("help")
     return p
 
@@ -1848,6 +2269,7 @@ HANDLERS = {"ask": cmd_ask, "chat": cmd_chat, "sessions": cmd_sessions, "runs": 
             "jobs": cmd_jobs, "doctor": cmd_doctor, "serve": cmd_serve, "help": cmd_help, "run": cmd_run,
             "workflows": cmd_workflows, "profiles": cmd_profiles, "projects": cmd_projects, "plugins": cmd_plugins, "git": cmd_git,
             "racks": cmd_racks, "pair": cmd_pair, "deploy": cmd_deploy, "audit": cmd_audit, "open": cmd_open,
+            "evals": cmd_evals, "traces": cmd_traces, "health": cmd_health, "update": cmd_update, "completion": cmd_completion,
             "models": cmd_list, "gateways": cmd_list, "monitors": cmd_list, "cluster": cmd_list,
             "usage": cmd_list, "skills": cmd_list, "mcp": cmd_list}
 

@@ -23,13 +23,15 @@ datas = [
     (os.path.join(ROOT, "CHANGELOG.md"), "."),
     (os.path.join(ROOT, "recipes_catalog.json"), "."),
     (os.path.join(ROOT, "evalsets"), "evalsets"),
+    (os.path.join(ROOT, "vendor", "dgx-serve"), os.path.join("vendor", "dgx-serve")),
     (os.path.join(ROOT, "docs", "help"), os.path.join("docs", "help")),
 ]
 # the console is imported at run time by the launcher, and the built-in MCP
 # servers by --mcp: name them so the analysis bundles them and their imports
 hidden = ["server", "version", "instance", "paths", "commands", "bb", "approvals", "workspace", "events", "runs", "sessions", "upstream", "runner", "model_facts",
-          "gateways", "monitors", "racks", "machines", "jobs", "agents", "skills", "traces", "evals", "health",
+          "gateways", "monitors", "racks", "rackcopy", "machines", "jobs", "agents", "skills", "traces", "evals", "health",
           "mcp", "mcp_catalog", "mcp_jobs", "mcp_terminal", "cmdbox", "updater", "changelog", "audit", "vault",
+          "setup_flow", "configstore", "gateway_api", "otlp",
           # persistent agents: the store, the rules, the dispatcher, the router and the channels
           "agentstore", "rules", "dispatch", "router", "channels", "channels.telegram", "channels.mail",
           "channels.pollers", "channels.folder", "channels.rack"]
@@ -65,7 +67,8 @@ if sys.platform == "darwin":
             "CFBundleName": "ByteBunker",
             "CFBundleDisplayName": "ByteBunker",
             "CFBundleShortVersionString": VERSION,
-            "CFBundleVersion": VERSION,
+            # numbers only, as the system compares it: 0.9.2a (a later build of 0.9.2) is 0.9.2.1 here
+            "CFBundleVersion": re.sub(r"[a-z]$", lambda m: ".%d" % (ord(m.group(0)) - 96), VERSION),
             "LSMinimumSystemVersion": "11.0",
             "NSHighResolutionCapable": True,
             "NSRequiresAquaSystemAppearance": False,

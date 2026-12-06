@@ -91,6 +91,21 @@ class ChatProxyTest(unittest.TestCase):
         for k in ("reasoning_effort", "top_k", "stream_options"):
             self.assertNotIn(k, second)
 
+    def test_sampling_only_refusal_keeps_reasoning_effort_and_stream_options(self):
+        self.eng.script([{"status": 422, "error": "Extra inputs are not permitted: top_k, chat_template_kwargs"},
+                         {"content": "kept effort"}])
+        n = len(self.eng.requests)
+        r, raw, events = self.chat({"model": "fake-model", "reasoning_effort": "high", "top_k": 40,
+                                    "repetition_penalty": 1.05, "chat_template_kwargs": {"enable_thinking": True},
+                                    "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(self.text(events), "kept effort")
+        second = self.eng.requests[n + 1]["body"]
+        for k in ("top_k", "repetition_penalty", "chat_template_kwargs"):
+            self.assertNotIn(k, second)
+        self.assertEqual(second.get("reasoning_effort"), "high")
+        self.assertEqual(second.get("stream_options"), {"include_usage": True})
+
     def test_errors_come_in_the_servers_own_words(self):
         self.eng.script([{"overflow": {"ctx": 32768, "requested": 40000}}])
         r, raw, _ = self.chat({"model": "fake-model", "messages": [{"role": "user", "content": "hi"}]})
@@ -126,6 +141,10 @@ class ServedWindowTest(unittest.TestCase):
                     until=lambda fr: json.loads(fr[-1]["data"])["type"] == "finished")
             m = srv.request("GET", "/api/models?refresh=1")[1]["data"][0]
             self.assertEqual(m["caps"]["ctx"], 16384)                  # what it said when it refused
+            # when the engine is restarted with a wider max_model_len, the stale learned ctx gives way
+            eng.models[0]["max_model_len"] = 65536
+            m = srv.request("GET", "/api/models?refresh=1")[1]["data"][0]
+            self.assertEqual(m["caps"]["ctx"], 65536)
         finally:
             srv.stop()
             eng.stop()

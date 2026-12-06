@@ -16,6 +16,10 @@ on:
       - "channels/**"
       - "skills/**"
       - "plugins/**"
+      - "vendor/**"
+      - "evalsets/**"
+      - "docs/help/**"
+      - "recipes_catalog.json"
       - "tests/**"
       - "config.json.example"
       - "CHANGELOG.md"
@@ -40,6 +44,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Tag matches version.py
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          ver=$(python -c 'import version; print(version.VERSION)')
+          tag="${GITHUB_REF_NAME#v}"
+          [ "$ver" = "$tag" ] || { echo "version.py says $ver, tag says $tag" >&2; exit 1; }
 
       - name: Unit tests
         run: python -m unittest discover -s tests -v
@@ -106,18 +118,31 @@ jobs:
             desktop/dist/*.sha256
           if-no-files-found: error
 
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
       - name: Release notes from CHANGELOG.md
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
         run: python desktop/release_notes.py "${GITHUB_REF_NAME#v}" > "$RUNNER_TEMP/notes.md"
 
       - name: Draft release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           draft: true
           body_path: ${{ runner.temp }}/notes.md
           files: |
-            desktop/dist/*.dmg
-            desktop/dist/*.zip
-            desktop/dist/*.sha256
+            dist/*.dmg
+            dist/*.zip
+            dist/*.sha256

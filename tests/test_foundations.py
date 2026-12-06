@@ -1,6 +1,7 @@
 """events.py, runs.py, sessions.py: the phase-1 foundations."""
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -36,6 +37,10 @@ class Bus(unittest.TestCase):
         self.assertEqual(len(self.bus.run_events("r1", after=4)), 5)   # seqs 5..9
         frame = events.sse_frame(out[-1]).decode()
         self.assertTrue(frame.startswith("id: %d\nevent: runs\n" % out[-1]["seq"]))
+        # a browser reconnecting after a server restart sends a Last-Event-ID ahead of self.seq
+        _, restart_gap, head = self.bus.scan(9999)
+        self.assertTrue(restart_gap)
+        self.assertEqual(head, self.bus.seq)
 
     def test_wait_wakes_on_publish(self):
         seq = self.bus.seq
@@ -183,6 +188,92 @@ class Sessions(unittest.TestCase):
         self.assertEqual(len(st.list()), 8)
         for k in range(8):
             self.assertEqual(len(st.get("s%d" % k)["messages"]), 20)
+
+    def test_delete_holds_session_lock_across_index_update(self):
+        st = self.store()
+        for k in range(30):
+            sid = "race-%d" % k
+            st.append(sid, "msg", message={"role": "user", "content": "hi"})
+            t1 = threading.Thread(target=lambda s=sid: st.append(s, "msg", message={"role": "bot", "content": "yo"}))
+            t2 = threading.Thread(target=lambda s=sid: st.delete(s))
+            t1.start()
+            t2.start()
+            t1.join()
+            t2.join()
+            # if the file was removed by delete, the session must never linger in index.json
+            exists = os.path.exists(os.path.join(self.dir, "sessions", sid + ".jsonl"))
+            in_idx = any(r["id"] == sid for r in st.list())
+            self.assertEqual(exists, in_idx)
+
+
+class ConcurrencyAndRolloverTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_approvals_first_writer_wins_against_timeout(self):
+        import approvals
+        ap = approvals.Approvals()
+        run = type("R", (), {"id": "run-1", "cancelled": False})()
+        out = {}
+        t = threading.Thread(target=lambda: out.setdefault("d", ap.ask(run, "fs__write", {}, wait_s=0.35)))
+        t.start()
+        deadline = time.time() + 2
+        while not ap.list() and time.time() < deadline:
+            time.sleep(0.01)
+        aid = ap.list()[0]["id"]
+        view = ap.answer(aid, "allow")
+        t.join(2)
+        self.assertEqual(view["decision"], "allow")
+        self.assertEqual(out["d"], "allow")
+
+    def test_run_registry_recovers_past_torn_index_line(self):
+        import events
+        import runs
+        idx = os.path.join(self.dir, "runs", "index.jsonl")
+        os.makedirs(os.path.dirname(idx), exist_ok=True)
+        with open(idx, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"id": "chat-1", "kind": "chat", "state": "running", "started": 1.0}) + "\n")
+            f.write('{"id": "torn-line", "state": ')     # simulated crash mid-line
+            f.write("\n")
+            f.write(json.dumps({"id": "chat-2", "kind": "chat", "state": "done", "started": 2.0, "ended": 3.0}) + "\n")
+        reg = runs.RunRegistry(events.EventBus(), index_path=idx)
+        hist = {r["id"]: r["state"] for r in reg.history()}
+        self.assertEqual(hist.get("chat-1"), "interrupted")
+        self.assertEqual(hist.get("chat-2"), "done")
+
+    def test_tracelog_and_health_deduplicate_coexisting_day_files(self):
+        import gzip
+        import health
+        import traces
+        tl = traces.TraceLog(self.dir)
+        tl.close()
+        day = "2025-01-02"
+        raw_p = os.path.join(tl.dir, day + ".jsonl")
+        gz_p = raw_p + ".gz"
+        line = json.dumps({"ts": 1735776000.0, "kind": "tool", "id": "t1", "name": "x"}) + "\n"
+        with open(raw_p, "w", encoding="utf-8") as f:
+            f.write(line)
+        with gzip.open(gz_p, "wt", encoding="utf-8") as g:
+            g.write(line)
+        self.assertEqual(tl.files(day, day), [raw_p])
+        self.assertEqual(len(list(tl.events(day, day))), 1)
+
+        hdir = os.path.join(self.dir, "health_root")
+        os.makedirs(os.path.join(hdir, "health"), exist_ok=True)
+        ts = time.mktime(time.strptime(day + " 12:00:00", "%Y-%m-%d %H:%M:%S"))
+        sample = json.dumps({"t": ts, "k": "engine", "id": "vllm@n1", "node": "n1", "ok": True, "running": 2}) + "\n"
+        with open(os.path.join(hdir, "health", day + ".jsonl"), "w", encoding="utf-8") as f:
+            f.write(sample)
+        with gzip.open(os.path.join(hdir, "health", day + ".jsonl.gz"), "wt", encoding="utf-8") as g:
+            g.write(sample)
+        deps = type("D", (), {"data": hdir, "cluster": staticmethod(lambda: None), "rules": staticmethod(lambda: {}),
+                              "rows": staticmethod(lambda d: []), "audit": staticmethod(lambda *a, **k: None),
+                              "publish": staticmethod(lambda *a, **k: None), "log": staticmethod(lambda *a: None)})()
+        hl = health.Health(deps)
+        self.assertEqual(len(hl._files(ts - 60, ts + 60)), 1)
 
 
 if __name__ == "__main__":

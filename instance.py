@@ -28,6 +28,9 @@ class QuickHTTPServer(ThreadingHTTPServer):
     resolver is slow that question takes half a minute (35 s on GitHub's macOS 15 machines, measured 2026-11-25),
     and the app would start that much later."""
 
+    daemon_threads = True
+    request_queue_size = 64
+
     def server_bind(self):
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]

@@ -95,10 +95,18 @@ class SessionStore:
                 else sum(_content_chars(m) for m in msgs)}
 
     def _write_atomic(self, path, text):
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmp, path)
+        tmp = "%s.tmp.%d.%d" % (path, os.getpid(), threading.get_ident())
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp, path)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
 
     def _save_index(self):
         self._write_atomic(self.index_path, json.dumps(self.index, ensure_ascii=False))
@@ -236,9 +244,9 @@ class SessionStore:
             with open(self._path(sid), "a", encoding="utf-8") as f:
                 f.write(json.dumps(evt, ensure_ascii=False) + "\n")
             summary = self.summarize(self._read(sid) or {"id": sid})
-        with self._lock:
-            self.index[sid] = summary
-            self._save_index()
+            with self._lock:
+                self.index[sid] = summary
+                self._save_index()
         return summary
 
     def delete(self, sid):
@@ -249,7 +257,7 @@ class SessionStore:
                 os.remove(self._path(sid))
             except OSError:
                 pass
-        with self._lock:
-            self.index.pop(sid, None)
-            self._save_index()
+            with self._lock:
+                self.index.pop(sid, None)
+                self._save_index()
         return sess

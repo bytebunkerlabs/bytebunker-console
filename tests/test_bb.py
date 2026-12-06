@@ -108,7 +108,7 @@ class BBTest(unittest.TestCase):
     def test_the_chat_keeps_one_session_and_reads_slash_commands(self):
         self.eng.script([{"content": "hello there"}, {"content": "still here"}])
         n = len(self.eng.requests)
-        r = self.bb("chat", "-m", MODEL, stdin="/models\nhi\n/effort high\nand again\n/quit\n")
+        r = self.bb("chat", "-m", MODEL, stdin="/models\n/open\nhi\n/effort high\nand again\n/quit\n")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("hello there", r.stdout)
         self.assertIn("still here", r.stdout)
@@ -247,6 +247,10 @@ class InstallCliTest(unittest.TestCase):
             self.assertFalse(res["on_path"])
             self.assertTrue(res["hint"])
             cmd = [p for p in res["written"] if os.path.basename(p).startswith("bytebunker")][0]
+            with open(cmd, encoding="utf-8") as f:
+                script_body = f.read()
+            self.assertIn("BYTEBUNKER_DATA", script_body)
+            self.assertIn(os.path.basename(data), script_body)
             r = subprocess.run([cmd, "--version"] if os.name != "nt" else ["cmd", "/c", cmd, "--version"],
                                capture_output=True, text=True, timeout=30)
             self.assertIn("ByteBunker", r.stdout + r.stderr)
@@ -339,7 +343,10 @@ class AgentsCliTest(unittest.TestCase):
         self.assertEqual(self.bb("agents", "new", "alpha", "--purpose", "Comes before the Court by its id.").returncode, 0)
         lines = self.bb("agents", "ls").stdout.splitlines()
         self.assertEqual([l.split()[0] for l in lines[1:4]], ["court", "alpha", "ops"], lines)
-        self.assertEqual(self.bb("agents", "rm", "alpha").returncode, 0)
+        r_no_yes = self.bb("agents", "rm", "alpha")
+        self.assertEqual(r_no_yes.returncode, 4, r_no_yes.stderr)       # non-interactive rm requires --yes
+        self.assertIn("--yes", r_no_yes.stderr)
+        self.assertEqual(self.bb("agents", "rm", "alpha", "--yes").returncode, 0)
         r = self.bb("agents", "rm", "court")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("built in", r.stderr)

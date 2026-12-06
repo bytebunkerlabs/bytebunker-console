@@ -416,10 +416,11 @@ class Health:
             t = min(t + 86400, t1)
         out = []
         for day in dict.fromkeys(days + [time.strftime("%Y-%m-%d", time.localtime(t1))]):
-            for ext in (".jsonl.gz", ".jsonl"):
+            for ext in (".jsonl", ".jsonl.gz"):
                 p = os.path.join(self.dir, day + ext)
                 if os.path.exists(p):
                     out.append(p)
+                    break
         return out
 
     def series(self, window=3600, now=None):

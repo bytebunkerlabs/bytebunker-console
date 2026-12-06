@@ -40,6 +40,17 @@ for name, var in (("ssh", "SSH"), ("rack", "RACK")):
     path = os.path.join(fake, "bin", name)
     open(path, "w").write(body.replace("__F__", fake).replace("__EPORT__", "9").replace("__MPORT__", "9"))
     os.chmod(path, 0o755)
+# dgx-serve on that machine is a copy, older than the copy this app carries (the Update button's journey)
+sys.path.insert(0, r)
+import hashlib, rackcopy
+rack = open(os.path.join(fake, "bin", "rack")).read()
+os.makedirs(os.path.join(h, "copy"))
+open(os.path.join(h, "copy", "rack"), "w").write(rack)
+listed = {"rack": {"mode": "755", "sha256": hashlib.sha256(rack.encode()).hexdigest(), "size": len(rack.encode())}}
+for where, commit, when in ((os.path.join(fake, "bin"), "1" * 40, 1000), (os.path.join(h, "copy"), "2" * 40, 2000)):
+    json.dump({"source": rackcopy.SOURCE, "commit": commit, "version": "1.0.0-test", "files": listed,
+               "tree": rackcopy.tree_hash(listed), "commit_time": when},
+              open(os.path.join(where, rackcopy.NAME), "w"), indent=1, sort_keys=True)
 json.dump({"gateways": [{"name": "fake", "url": "http://127.0.0.1:%s/v1" % eport, "key": "", "enabled": True}],
            "monitors": [], "port": int(sport),
            "agents": {"enabled": True, "ssh": "", "dir": h, "python": sys.executable, "script": "fake_harness.py"},
@@ -47,15 +58,17 @@ json.dump({"gateways": [{"name": "fake", "url": "http://127.0.0.1:%s/v1" % eport
            "model_capabilities": {"fake-model": {"effort": ["low", "medium", "high"]}}},
           open(os.path.join(h, "config.json"), "w"))
 PYEOF
-BYTEBUNKER_LOCAL_TOKEN=off BYTEBUNKER_LOCAL_RACK=off PATH="$H/rackfake/bin:$PATH" BYTEBUNKER_DATA="$H/data" BYTEBUNKER_CONFIG="$H/config.json" \
+BYTEBUNKER_LOCAL_RACK=off BYTEBUNKER_DGX_SERVE_COPY="$H/copy" PATH="$H/rackfake/bin:$PATH" BYTEBUNKER_DATA="$H/data" BYTEBUNKER_CONFIG="$H/config.json" \
   BYTEBUNKER_TELEGRAM_API="$BB_UI_TELEGRAM" BYTEBUNKER_POLL_CAP_S=1 BYTEBUNKER_HOMES="$BB_UI_HOMES" "$PY" -c "import sys; sys.path.insert(0, '$R'); import server; srv = server.serve('127.0.0.1', $SERVER_PORT); srv.serve_forever()" > "$H/server.log" 2>&1 &
 SPID=$!
-for i in $(seq 1 100); do curl -s -o /dev/null "$BB_UI_BASE/api/hello" && break; sleep 0.1; done
-for i in $(seq 1 100); do curl -s "$BB_UI_BASE/api/tools" | grep -q fake__echo && break; sleep 0.1; done
+for i in $(seq 1 100); do [ -f "$H/data/instance.json" ] && curl -s -o /dev/null "$BB_UI_BASE/api/hello" && break; sleep 0.1; done
+BB_UI_TOKEN="$("$PY" -c "import json, sys; print(json.load(open(sys.argv[1])).get('token') or '')" "$H/data/instance.json")"
+export BB_UI_TOKEN
+for i in $(seq 1 100); do curl -s -H "X-BB-Token: $BB_UI_TOKEN" "$BB_UI_BASE/api/tools" | grep -q fake__echo && break; sleep 0.1; done
 
 rc=0
 for t in journeys app agents parity traces evals health hidden fonts; do
   echo "== $t"
-  node "tests/ui/$t.js" || { rc=1; echo "   (server log: $H/server.log)"; tail -20 "$H/server.log"; }
+  NODE_OPTIONS="${NODE_OPTIONS:-} --require $R/tests/ui/_auth.js" node "tests/ui/$t.js" || { rc=1; echo "   (server log: $H/server.log)"; tail -20 "$H/server.log"; }
 done
 exit $rc

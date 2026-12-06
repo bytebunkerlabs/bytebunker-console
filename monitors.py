@@ -203,7 +203,7 @@ class Monitors:
                 continue
             for name in (s.get("served_name") or s.get("model"), s.get("gateway_name")):
                 if name:
-                    out.setdefault(name, dict(s, node=n.get("name")))
+                    out.setdefault(name, dict(s, node=n.get("name"), monitor=n.get("monitor")))
         return out
 
     def starting(self, max_age=300):

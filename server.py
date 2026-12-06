@@ -94,6 +94,10 @@ import agentstore as storemod
 import dispatch as dispatchmod
 import router as routermod
 import rules as rulesmod
+import setup_flow as setupmod
+import configstore as cfgstoremod
+import gateway_api as gw_apimod
+import otlp as otlpmod
 import channels as channelsmod
 from channels import telegram as tgmod, mail as mailmod, pollers as pollmod, folder as foldermod, rack as rackmod
 from version import VERSION
@@ -106,6 +110,7 @@ PUBLIC = os.path.join(ROOT, "public")
 DATA = os.path.abspath(os.path.expanduser(os.environ.get("BYTEBUNKER_DATA") or os.path.join(ROOT, "data")))
 CONFIG_PATH = os.path.abspath(os.path.expanduser(os.environ.get("BYTEBUNKER_CONFIG") or os.path.join(ROOT, "config.json")))
 os.makedirs(DATA, exist_ok=True)
+evalsmod.HIDE = list(dict.fromkeys([DATA, os.path.dirname(CONFIG_PATH), ROOT]))
 # Every model request, tool run, rating and archive, append-only, forever:
 # data/traces/<day>.jsonl (gzipped after the day ends). See traces.py.
 TRACE = TraceLog(DATA)
@@ -213,9 +218,11 @@ def caps_for(model_id):
     base = (model_id or "").rsplit("@", 1)[0]
     # what dgx-serve says it serves this model with (the monitor's serving block)
     sv = (MON.serving().get(model_id) or MON.serving().get(base)) if "MON" in globals() else None
+    mon_ctx = sv.get("context") if (sv and not isinstance(sv.get("context"), bool)
+                                    and isinstance(sv.get("context"), int) and sv["context"] > 0) else None
+    if mon_ctx:
+        merged["ctx"] = mon_ctx
     if sv:
-        if isinstance(sv.get("context"), int) and sv["context"] > 0:
-            merged["ctx"] = sv["context"]
         for k in ("tools", "vision"):
             if sv.get(k) is not None:
                 merged[k] = bool(sv[k])
@@ -236,7 +243,7 @@ def caps_for(model_id):
     served = (GW.served.get(model_id) or GW.served.get(base)) if "GW" in globals() else None
     if served:
         merged["ctx"] = served
-    learned = FACTS.ctx(model_id) if "FACTS" in globals() else None
+    learned = FACTS.ctx(model_id, served_ctx=served or mon_ctx) if "FACTS" in globals() else None
     if learned:
         merged["ctx"] = learned
     return merged
@@ -399,7 +406,8 @@ def load_config():
 
 
 CFG = load_config()
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()
+CONFIG = cfgstoremod.ConfigStore(CFG, lock=_LOCK, refresh=lambda: config_fresh(), save=lambda: save_config())
 # A console used to have one upstream. Now it has gateways: litellm in front
 # of the Sparks, a vLLM on a workstation GPU, Ollama on a laptop — merged
 # into one model list and routed per request by the model's name.
@@ -500,9 +508,9 @@ def git_ls_remote(url, token_rec=None):
     """Reach a git remote without cloning, to tell public from private and to
     test a token. Returns (returncode or None, stderr/stdout)."""
     import subprocess
-    env = vaultmod.git_env(VAULT_DIR, token_rec)
+    env = vaultmod.git_env(VAULT_DIR, token_rec, host=vaultmod.host_of(url))
     try:
-        r = subprocess.run(["git", "ls-remote", "--heads", url], capture_output=True, text=True,
+        r = subprocess.run(["git", "ls-remote", "--heads", "--", url], capture_output=True, text=True,
                            timeout=25, env=env)
     except (OSError, subprocess.TimeoutExpired) as e:
         return None, str(e)
@@ -639,14 +647,14 @@ def deploy_chain(run, emit, target, recipe):
     say = lambda t: emit({"line": t})
     local = target == racksmod.LOCAL
 
-    def stream(argv, timeout):
+    def stream(argv, timeout, answers=None):
         def on_line(text):
             text = _ANSI.sub("", text)
             if text.startswith("BB_ERR "):
                 emit({"error": text[7:]})
             elif text != "BB_INSTALLED":
                 say(text)
-        return agentmod.run_streaming(argv, ROOT, on_line, run.cancel_event, timeout_s=timeout)
+        return agentmod.run_streaming(argv, ROOT, on_line, run.cancel_event, timeout_s=timeout, answers=answers)
 
     def fail(msg, code=1):
         emit({"error": msg})
@@ -659,7 +667,11 @@ def deploy_chain(run, emit, target, recipe):
     if local and not rack["installed"] or not local and rack is None:
         if local or not machinesmod.probe(KEYS, target).get("rack"):
             say("== dgx-serve on %s" % ("this computer" if local else target))
-            code, killed = stream(racksmod.install_argv(KEYS, target), 1800)
+            try:
+                plan = racksmod.install_plan(KEYS, target)
+            except racksmod.PairError as e:               # the app's own copy is damaged: nothing is downloaded in its place
+                return fail(str(e))
+            code, killed = stream(plan["argv"], 1800, plan["answers"])
             if code != 0:
                 return fail("the install did not finish (exit %s)" % code, code or 1)
         if not local:
@@ -1098,30 +1110,55 @@ def rack_overview(name=None, max_age=15):
         val.update(ok=False, error=str(e)[:200])
         _rack_cache[r["name"]] = (now, val)
         return val
-    try:
-        out = subprocess.run(rack_cmd(["status"], r), capture_output=True, text=True, timeout=45)
-        val["status_raw"] = _ANSI.sub("", out.stdout + out.stderr).strip()[-4000:]
-        val["serving"] = rack_serving(val["status_raw"])
-    except Exception as e:   # noqa: BLE001
-        val["status_raw"] = "rack status failed: %s" % str(e)[:120]
-    if drives:
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _status():
+        try:
+            out = subprocess.run(rack_cmd(["status"], r), capture_output=True, text=True, timeout=45)
+            raw = _ANSI.sub("", out.stdout + out.stderr).strip()[-4000:]
+            return {"status_raw": raw, "serving": rack_serving(raw)}
+        except Exception as e:   # noqa: BLE001
+            return {"status_raw": "rack status failed: %s" % str(e)[:120]}
+
+    def _plat():
         try:
             out = subprocess.run(rack_cmd(["platform", "--json"], r), capture_output=True, text=True, timeout=25)
             p = json.loads(out.stdout)
-            val["platform"] = {k: p.get(k) for k in ("platform", "description", "supported", "support_note", "model_budget_mb")}
+            return {"platform": {k: p.get(k) for k in ("platform", "description", "supported", "support_note", "model_budget_mb")}}
         except Exception:   # noqa: BLE001  (an older rack, or no answer: the screen goes without)
-            pass
+            return {}
+
+    def _ver():
         try:
-            out = subprocess.run(rack_cmd(["version", "--json"], r), capture_output=True, text=True, timeout=25)
-            try:
-                v = json.loads(out.stdout) or {}
-                val["rack_version"] = (str(v.get("version") or "") + (" " + v["commit"] if v.get("commit") else "")).strip()
-            except ValueError:                                  # "rack 1.0.0 ..." from a rack without --json
-                val["rack_version"] = (out.stdout.split() + ["", ""])[1] if out.stdout.startswith("rack ") else ""
+            v, rv = rack_version(r)
+            # how it stands against the copy of dgx-serve this app carries (the Deploy screen offers Update)
+            return {"rack_version": rv, "dgx_serve": racksmod.compare(v, racksmod.rackcopy.info())}
         except Exception:   # noqa: BLE001
-            pass
+            return {}
+
+    tasks = [_status] + ([_plat, _ver] if drives else [])
+    with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+        for extra in pool.map(lambda fn: fn(), tasks):
+            val.update(extra)
     _rack_cache[r["name"]] = (now, val)
     return val
+
+
+def rack_version(r):
+    """What a machine's dgx-serve says it is: (its `rack version --json` as a dict, a line for people).
+    A rack from before --json answers "rack 1.0.0 ...": ({}, "1.0.0"). A machine that could not be
+    asked, or a rack that failed with nothing to say, is RuntimeError: not knowing is not an answer."""
+    import subprocess
+    out = subprocess.run(rack_cmd(["version", "--json"], r), capture_output=True, text=True, timeout=25)
+    try:
+        v = json.loads(out.stdout)
+    except ValueError:
+        v = None
+    if isinstance(v, dict):
+        return v, (str(v.get("version") or "") + (" " + str(v["commit"]) if v.get("commit") else "")).strip()
+    if out.returncode == 0 and out.stdout.startswith("rack "):
+        return {}, (out.stdout.split() + ["", ""])[1]
+    raise RuntimeError(racksmod._last(out.stderr) or racksmod._last(out.stdout) or "rack version exited %d" % out.returncode)
 
 
 def local_platform():
@@ -1156,6 +1193,7 @@ def local_platform():
 # by the model's tools.
 UPLOAD_MAX = 25 * 1024 * 1024
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._ -]+")
+_INLINE_IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 
 
 def uploads_root():
@@ -1164,20 +1202,36 @@ def uploads_root():
     return root
 
 
+def _safe_upload_part(raw, fallback, limit):
+    s = _SAFE_NAME.sub("_", str(raw or "")).strip()[:limit]
+    if not s or s in (".", ".."):
+        return fallback
+    return s
+
+
 def save_upload(session, name, data):
-    sess = _SAFE_NAME.sub("_", str(session or "nosession"))[:48] or "nosession"
-    base = _SAFE_NAME.sub("_", os.path.basename(str(name or "file")))[:120] or "file"
+    sess = _safe_upload_part(session, "nosession", 48)
+    base = _safe_upload_part(os.path.basename(str(name or "file")), "file", 120)
     if base.split(".", 1)[0].lower() in storemod.DEVICES:
         base = "file-" + base                   # CON, NUL.txt: names Windows keeps for devices
-    d = os.path.join(uploads_root(), sess)
+    root_real = os.path.realpath(uploads_root())
+    d = os.path.join(root_real, sess)
     os.makedirs(d, exist_ok=True)
-    path = os.path.join(d, base)
+    if os.path.commonpath([root_real, os.path.realpath(d)]) != root_real:
+        raise OSError("upload directory escaped uploads root")
     stem, ext = os.path.splitext(base)
+    path = os.path.join(d, base)
     n = 1
-    while os.path.exists(path):          # never overwrite an earlier attachment
-        n += 1
-        path = os.path.join(d, "%s-%d%s" % (stem, n, ext))
-    with open(path, "wb") as f:
+    while True:                                 # atomic create: never overwrite an earlier attachment
+        if os.path.commonpath([root_real, os.path.realpath(os.path.dirname(path))]) != root_real:
+            raise OSError("upload path escaped uploads root")
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            break
+        except FileExistsError:
+            n += 1
+            path = os.path.join(d, "%s-%d%s" % (stem, n, ext))
+    with os.fdopen(fd, "wb") as f:
         f.write(data)
     return {"name": os.path.basename(path), "path": path, "size": len(data),
             "url": "/api/uploads/%s/%s" % (sess, os.path.basename(path))}
@@ -1242,16 +1296,18 @@ AUDIT_SKIP = ("/api/chat", "/api/handoff", "/api/tool-call", "/api/usage-event",
 AUDIT_CATEGORY = {"settings": "settings", "profiles": "settings", "update": "settings", "config": "settings",
                   "mcp": "tools", "plugins": "tools", "skills": "tools", "tools": "tools", "git": "access",
                   "gateways": "serving", "monitors": "serving", "racks": "serving", "rack": "serving",
-                  "machines": "serving", "engine": "serving",
+                  "machines": "serving", "engine": "serving", "setup": "serving",
                   "agents": "agents", "jobs": "runs", "workflows": "runs", "runs": "runs", "evals": "runs",
                   "health": "settings",
-                  "approvals": "access", "terminal": "access", "channels": "access",
+                  "approvals": "access", "terminal": "access", "channels": "access", "client-keys": "access",
                   "sessions": "data", "projects": "data", "archive": "data", "export": "data"}
 
 
 def audit_action(method, path, body, query):
     """What an API request changed, as (category, action, target, detail); None when it changed
     nothing worth an audit line (chat traffic, tool calls, a session's own autosave)."""
+    if path.startswith("/v1/"):
+        return None
     body = body if isinstance(body, dict) else {}
     act = str(body.get("action") or "")[:40]
     q1 = lambda k: (query.get(k) or [None])[0]
@@ -1263,7 +1319,7 @@ def audit_action(method, path, body, query):
         return None                                  # the chat saving itself
     if path == "/api/settings" and act == "update_seen":
         return None
-    if path == "/api/rack" and act in ("show", "status", "logs", "recipes", "list", "ls"):
+    if path == "/api/rack" and act in ("show", "status", "logs", "recipes", "list", "ls", "fit"):
         return None                                  # reading what a machine serves changes nothing
     if path in ("/api/gateways", "/api/monitors") and act == "refresh":
         return None
@@ -1302,6 +1358,7 @@ def audit_action(method, path, body, query):
 
 AUDIT_OUTCOMES = {"rack": "serving", "machine": "serving", "agents": "agents",
                   "mcp": "tools", "update": "settings"}
+OTLP = otlpmod.OtlpExporter(lambda: CFG, lambda: app_version())
 
 
 def audit_from_trace(evt):
@@ -1310,6 +1367,7 @@ def audit_from_trace(evt):
     kind = evt.get("kind")
     if kind in ("chat", "tool"):
         BUS.publish("traces", "span", {"kind": kind})      # the Traces screen lists it as it lands
+        OTLP.enqueue(evt)
     elif kind == "export":
         AUDIT.record("data", "export.training_data", None, True, examples=evt.get("examples"), query=evt.get("query"))
     elif kind == "agent_run":
@@ -1408,6 +1466,18 @@ def court_models(chosen=None, roles=True):
     return {r: str((chosen or {}).get(r) or named.get(app) or "").strip() for r, app, _ in COURT_ROLES}
 
 
+def _model_on_gw(model):
+    ids = {m["id"] for m in GW.models}
+    if model in ids or model in GW.model_map:
+        return True
+    if "@" in model:
+        base, gw_name = model.rsplit("@", 1)
+        g = GW.gateway(gw_name)
+        if g and g.get("enabled", True):
+            return any(m["id"] == base and m.get("gateway") == gw_name for m in GW.models)
+    return False
+
+
 def not_served(models):
     """Those of these models that no gateway serves right now, each once. The gateways are asked afresh
     once, and only when one is missing: a gateway that is away costs one wait, however many are asked about."""
@@ -1416,8 +1486,7 @@ def not_served(models):
         return []
 
     def missing():
-        ids = {m["id"] for m in GW.models}
-        return [m for m in want if m not in ids and m not in GW.model_map]
+        return [m for m in want if not _model_on_gw(m)]
     GW.refresh()
     if missing():
         GW.refresh(force=True)
@@ -1430,11 +1499,10 @@ def model_served(model):
     if not model:
         return True
     GW.refresh()
-    ids = {m["id"] for m in GW.models}
-    if model in ids or model in GW.model_map:
+    if _model_on_gw(model):
         return True
     GW.refresh(force=True)
-    return model in {m["id"] for m in GW.models} or model in GW.model_map
+    return _model_on_gw(model)
 
 
 def harness_state(a, caps):
@@ -1567,7 +1635,8 @@ def minion_pool(a, first, remote, gone=None):
     "id" or "id@gateway" for the same model on another machine). An engine on this
     machine's loopback is left out for a remote worker, which cannot reach it.
     gone: the models already found to be served nowhere, when the caller has looked."""
-    entries = ([{"model": first, "slots": a.get("minion_slots") or 4}] if first else []) + \
+    def_slots = a.get("minion_slots") or 4
+    entries = ([{"model": first, "slots": def_slots}] if first else []) + \
         [e for e in (a.get("minion_pool") or []) if isinstance(e, dict) and e.get("model")]
     names = [str(e["model"]).strip() for e in entries]
     gone = set(not_served(names)) if gone is None else gone      # one look, however many are missing
@@ -1588,9 +1657,9 @@ def minion_pool(a, first, remote, gone=None):
             continue
         seen.add((url, mid))
         try:
-            slots = max(1, min(64, int(e.get("slots") or 4)))
+            slots = max(1, min(64, int(e.get("slots") or def_slots)))
         except (TypeError, ValueError):
-            slots = 4
+            slots = max(1, min(64, int(def_slots) if str(def_slots).isdigit() else 4))
         gname = gw.get("name") or urllib.parse.urlparse(url).hostname or "engine"
         name = gname if gname not in [x["name"] for x in out] else "%s-%s" % (gname, mid)
         eng = {"name": name[:40], "model": mid, "base_url": url, "slots": slots}
@@ -1973,6 +2042,47 @@ def render_skill_md(meta, body):
     return "\n".join(lines)
 
 
+_MCP_SECRET_ENV = re.compile(r"(token|secret|password|passwd|api[_-]?key|access[_-]?key|private|auth|bearer|credential)", re.I)
+_MCP_ARG_CRED = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:)([^@\s/]+)(@)")
+
+
+def _is_secret_mcp_env(spec, key):
+    if _MCP_SECRET_ENV.search(str(key or "")):
+        return True
+    entry = catmod.get((spec or {}).get("catalog") or "") if isinstance(spec, dict) else None
+    if entry:
+        for e in entry.get("env") or []:
+            if e.get("name") == key and e.get("secret"):
+                return True
+    return False
+
+
+def masked_mcp_servers(servers):
+    """MCP server configs safe to hand out over the API: secret env values become
+    '' with has_env listing which secret keys are set, and credentials inside
+    URL arguments are scrubbed."""
+    out = {}
+    for name, spec in (servers or {}).items():
+        if not isinstance(spec, dict):
+            continue
+        cp = dict(spec)
+        raw_env = spec.get("env") if isinstance(spec.get("env"), dict) else {}
+        env_out, has_env = {}, []
+        for k, v in raw_env.items():
+            if _is_secret_mcp_env(spec, k) and str(v or ""):
+                env_out[k] = ""
+                has_env.append(str(k))
+            else:
+                env_out[k] = v
+        cp["env"] = env_out
+        if has_env:
+            cp["has_env"] = sorted(has_env)
+        if isinstance(spec.get("args"), list):
+            cp["args"] = [_MCP_ARG_CRED.sub(r"\1***\3", str(a)) if isinstance(a, str) else a for a in spec["args"]]
+        out[name] = cp
+    return out
+
+
 def effective_mcp_servers():
     """config.json servers plus every enabled plugin's servers. A plugin
     server whose name collides with a configured one does not override it."""
@@ -2028,7 +2138,9 @@ def save_config():
             kept = _set_aside(path, "replaced")
             CONFIG_WARNINGS.append("config.json was changed outside the app in a way it could not read; "
                                    "that version is kept as %s." % os.path.basename(kept))
-        with open(tmp, "w") as f:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(CFG, f, indent=2)
             f.write("\n")
         try:
@@ -2036,6 +2148,10 @@ def save_config():
         except OSError:
             pass
         os.replace(tmp, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
         _CFG_STAMP[0] = _stamp(path)
 
 
@@ -2253,8 +2369,17 @@ def launch_eval(set_id, model, opts=None, source="app", resume=None, check_only=
             raise ValueError("no such run")
         if rec.get("hash") != meta["hash"]:
             raise ValueError("the test set changed since this run began: start a new run")
-        model, opts = rec["model"], dict(opts, profile=rec.get("profile"), judge=rec.get("judge"), limit=rec.get("limit"))
+        model, opts = rec["model"], dict(opts, profile=rec.get("profile"), judge=rec.get("judge"),
+                                         limit=rec.get("limit"), concurrency=rec.get("concurrency"),
+                                         temperature=rec.get("temperature"))
     limit = max(0, _int(opts.get("limit"), 0))
+    concurrency = max(1, min(16, _int(opts.get("concurrency"), 1)))
+    temp_override = None
+    if opts.get("temperature") not in (None, ""):
+        try:
+            temp_override = max(0.0, min(2.0, float(opts["temperature"])))
+        except (TypeError, ValueError):
+            raise ValueError("temperature is a number from 0 to 2")
     if limit:
         items = items[:limit]
     if not items:
@@ -2277,20 +2402,25 @@ def launch_eval(set_id, model, opts=None, source="app", resume=None, check_only=
         rec.pop("finished", None)
         EVALS.save_run(rec)
     else:
-        rec = EVALS.new_run(meta, model, dict(opts, judge=judge_model, limit=limit, total=len(items), source=source))
+        rec = EVALS.new_run(meta, model, dict(opts, judge=judge_model, limit=limit, concurrency=concurrency,
+                                              temperature=temp_override, total=len(items), source=source))
     quiet = lambda t, d=None: None                 # a test's tokens are not this run's events: its verdict is
-    judged = [0]
+    import itertools
+    judge_seq = itertools.count(1)
 
     def target(run):
         def ask(i, item):
             sid = "eval-%s-%d" % (rec["id"], i)
             out = {}
             try:
+                params = {"seed": 1000 + i}
+                if rec.get("temperature") is not None:
+                    params["temperature"] = float(rec["temperature"])
                 req = apply_profile({
                     "text": evalsmod.prompt_of(meta, item), "model": model, "profile": rec.get("profile") or None,
                     "system": item.get("system") or meta.get("system") or None, "tools": bool(meta.get("tools")),
                     "max_hops": 8, "auto_compress": False, "unattended": True, "ephemeral": True, "interactive": False,
-                    "source": "eval", "history": item.get("history") or None, "params": {"seed": 1000 + i}})
+                    "source": "eval", "history": item.get("history") or None, "params": params})
                 req["model"] = model
                 res = runner().turn(run, quiet, sid, req, out=out)
             except Exception as e:   # noqa: BLE001 - a test the engine failed on is that test's error
@@ -2302,9 +2432,9 @@ def launch_eval(set_id, model, opts=None, source="app", resume=None, check_only=
                     "tps": res.get("decode_tok_s"), "session": sid, "turn": res.get("turn")}
 
         def judge(msgs):
-            judged[0] += 1
+            jnum = next(judge_seq)
             out = {}
-            runner().turn(run, quiet, "eval-%s-judge-%d" % (rec["id"], judged[0]), {
+            runner().turn(run, quiet, "eval-%s-judge-%d" % (rec["id"], jnum), {
                 "text": msgs[1]["content"], "system": msgs[0]["content"], "model": judge_model, "tools": False,
                 "skills": [], "max_hops": 1, "auto_compress": False, "unattended": True, "ephemeral": True,
                 "interactive": False, "source": "eval", "params": {"temperature": 0, "max_tokens": 4000}}, out=out)
@@ -2324,7 +2454,8 @@ def launch_eval(set_id, model, opts=None, source="app", resume=None, check_only=
             state = "error"
             try:
                 state = evalsmod.run_items(EVALS, rec, meta, items, ask, judge if judge_model else None,
-                                           emit=lambda t, d=None: RUNS.emit(run, t, d), cancelled=lambda: run.cancelled)
+                                           emit=lambda t, d=None: RUNS.emit(run, t, d), cancelled=lambda: run.cancelled,
+                                           concurrency=rec.get("concurrency") or 1)
             except Exception as e:   # noqa: BLE001 - a run that broke is a failed run with its reason, never a finished one
                 rec["problem"] = "The run broke: %s" % (str(e)[:300] or e.__class__.__name__)
             finally:
@@ -2612,6 +2743,34 @@ FACTS = factsmod.ModelFacts(os.path.join(DATA, "model_facts.json"))
 APPROVALS = approvalsmod.Approvals(BUS)
 CLIENT_RESULTS = runnermod.ClientResults()
 _RUNNER = []
+_SETUP = [None, None]
+
+
+def setup_wizard():
+    if _SETUP[0] != DATA or _SETUP[1] is None:
+        _SETUP[:] = [DATA, setupmod.SetupWizard(DATA, {
+            "local_entry": lambda: racksmod.local_entry(),
+            "install_plan": lambda keys, target: racksmod.install_plan(keys, target),
+            "keys": KEYS,
+            "rack_cmd": lambda args, r: rack_cmd(args, r),
+            "rack_recipes": lambda text: rack_recipes(text),
+            "rack_serving": lambda raw: rack_serving(raw),
+            "run_streaming": lambda *a, **kw: agentmod.run_streaming(*a, **kw),
+            "connect_local": lambda emit=None: connect_local(emit),
+            "here": lambda cat=None: machinesmod.here(cat),
+            "load_catalog": lambda: machinesmod.load_catalog(),
+            "approvals": APPROVALS,
+            "eval_start": lambda *a, **kw: launch_eval(*a, **kw),
+            "evals_store": EVALS,
+            "gw": GW,
+            "runs": RUNS,
+            "bus": BUS,
+            "trace": TRACE,
+            "root": ROOT,
+        })]
+    # Keep live singletons synced if tests swap globals
+    _SETUP[1].deps.update(keys=KEYS, approvals=APPROVALS, evals_store=EVALS, gw=GW, runs=RUNS, bus=BUS, trace=TRACE)
+    return _SETUP[1]
 
 
 def tls_info():
@@ -2632,9 +2791,9 @@ ACCESS_RANK = {"local": 0, "web": 1, "full": 2}
 def terminal_tools():
     """The flat names of the built-in terminal's run tool (one per terminal server)."""
     out = set()
-    for n, sv in (CFG.get("mcp_servers") or {}).items():
-        args = sv.get("args") or []
-        if args and os.path.basename(str(args[0])) == "mcp_terminal.py":
+    for n, sv in effective_mcp_servers().items():
+        words = [sv.get("command") or ""] + [a for a in (sv.get("args") or []) if isinstance(a, str)]
+        if any(os.path.basename(w) == "mcp_terminal.py" for w in words):
             out.add(n + "__run")
     return out
 
@@ -2644,7 +2803,7 @@ def own_servers():
     the owner, so no agent's court is handed one, whatever a court names."""
     from mcp import BUILTIN_SCRIPTS
     out = set()
-    for n, sv in (CFG.get("mcp_servers") or {}).items():
+    for n, sv in effective_mcp_servers().items():
         words = [sv.get("command") or ""] + [a for a in (sv.get("args") or []) if isinstance(a, str)]
         if any(os.path.basename(w) in BUILTIN_SCRIPTS for w in words):
             out.add(n)
@@ -2655,7 +2814,7 @@ def jobs_servers():
     """The names of the app's own jobs server. It files, runs and switches on jobs as the owner,
     so it is the owner's alone: no agent gets it, in a turn or in its court."""
     out = set()
-    for n, sv in (CFG.get("mcp_servers") or {}).items():
+    for n, sv in effective_mcp_servers().items():
         # (by its script, wherever it stands on the command line: after an interpreter's own flags too)
         words = [sv.get("command") or ""] + [a for a in (sv.get("args") or []) if isinstance(a, str)]
         if any(os.path.basename(w) == "mcp_jobs.py" for w in words):
@@ -2749,21 +2908,30 @@ def install_cli():
     script that runs this app with --cli, or bb.py from a checkout. bb is
     also Babashka's command: a bb that is not ours is left alone and only
     bytebunker is written."""
+    import paths as _paths
+    import shlex
     import shutil
     import stat
     frozen = getattr(sys, "frozen", False)
+    default_data = os.path.join(_paths.home_dir(), "data")
+    try:
+        custom_data = os.path.normcase(os.path.realpath(DATA)) != os.path.normcase(os.path.realpath(default_data))
+    except OSError:
+        custom_data = False
     if os.name == "nt":
         bindir = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "ByteBunker", "bin")
         exe = sys.executable
         twin = os.path.join(os.path.dirname(exe), "ByteBunker-cli.exe")    # the console build: a terminal needs it
         if frozen and os.path.exists(twin):
             exe = twin
+        env_pre = ('if not defined BYTEBUNKER_DATA set "BYTEBUNKER_DATA=%s"\r\n' % DATA) if custom_data else ""
         target = ('"%s" --cli %%*' % exe) if frozen else ('"%s" "%s" %%*' % (exe, os.path.join(ROOT, "bb.py")))
-        body, ext = "@echo off\r\nrem ByteBunker's command line (written by the app)\r\n" + target + "\r\n", ".cmd"
+        body, ext = "@echo off\r\nrem ByteBunker's command line (written by the app)\r\n" + env_pre + target + "\r\n", ".cmd"
     else:
         bindir = os.path.expanduser("~/.local/bin")
+        env_pre = (': "${BYTEBUNKER_DATA:=%s}"\nexport BYTEBUNKER_DATA\n' % shlex.quote(DATA)) if custom_data else ""
         target = ('"%s" --cli "$@"' % sys.executable) if frozen else ('"%s" "%s" "$@"' % (sys.executable, os.path.join(ROOT, "bb.py")))
-        body, ext = "#!/bin/sh\n# ByteBunker's command line (written by the app)\nexec " + target + "\n", ""
+        body, ext = "#!/bin/sh\n# ByteBunker's command line (written by the app)\n" + env_pre + "exec " + target + "\n", ""
     os.makedirs(bindir, exist_ok=True)
     written, skipped = [], []
     for name in ("bytebunker", "bb"):
@@ -2818,6 +2986,15 @@ def default_model():
     """No model named: the one last used that a gateway still lists, else the first listed."""
     GW.refresh()
     return last_used_model() or (GW.models[0]["id"] if GW.models else "")
+
+
+def gateway_api_env():
+    import types
+    return types.SimpleNamespace(
+        cfg=CFG, registry=GW, trace=TRACE, append_usage=append_usage,
+        caps_for=caps_for, live_models=live_models, router_cards=router_cards,
+        router_live=router_live, default_model=default_model,
+    )
 
 
 # Profiles: named sets of turn settings, chosen in the app or with bb -p.
@@ -3109,10 +3286,13 @@ def router_cards():
     serving = MON.serving()
     live = live_models()
     FACTS.seen_live([m["id"] for m in live if m["served"]])
+    rlist = racks()
+    default_rack = (rlist or [{}])[0].get("name")
+    rack_names = {r.get("name") for r in rlist if r.get("name")}
     for name, sv in serving.items():
         if sv.get("recipe"):
-            FACTS.note_serving(sv["recipe"], [sv.get("gateway_name"), sv.get("served_name")],
-                               rack=(racks() or [{}])[0].get("name"))
+            rname = sv.get("rack") or (sv.get("monitor") if sv.get("monitor") in rack_names else None) or default_rack
+            FACTS.note_serving(sv["recipe"], [sv.get("gateway_name"), sv.get("served_name")], rack=rname)
     ids = [m["id"] for m in live] + [k for k, v in FACTS.facts.items()
                                      if not k.startswith("@") and isinstance(v.get("card"), dict)]
     cards = {}
@@ -3144,7 +3324,22 @@ def router_live(recipes=False):
     for r in RUNS.active():
         for mid in set(filter(None, [r.meta.get("model")] + list((r.meta.get("models") or {}).values()))):
             load.setdefault(mid, {"running": 0, "waiting": 0})["running"] += 1
-    out = {"models": live, "starting": starting, "load": load, "recipes": [], "last_recipe": FACTS.last_serving()}
+    for n in (MON.latest(30) or {}).get("nodes") or []:
+        if n.get("ok") is False:
+            continue
+        sv = n.get("serving") if isinstance(n.get("serving"), dict) else None
+        if not sv:
+            continue
+        engines = [e for e in (n.get("engines") or []) if e.get("ok", True) and e.get("kind") != "openai"]
+        eng_run = sum(int(e.get("running") or 0) for e in engines)
+        eng_wait = sum(int(e.get("waiting") or 0) for e in engines)
+        if eng_run or eng_wait:
+            for mid in set(filter(None, (sv.get("gateway_name"), sv.get("served_name"), sv.get("model")))):
+                cur = load.setdefault(mid, {"running": 0, "waiting": 0})
+                cur["running"] = max(cur["running"], eng_run)
+                cur["waiting"] = max(cur["waiting"], eng_wait)
+    out = {"models": live, "starting": starting, "load": load, "gateways": list(GW.status),
+           "recipes": [], "last_recipe": FACTS.last_serving(), "last_recipes": FACTS.all_last_serving()}
     if recipes and racks():
         if now - _RECIPES["at"] > 600:
             found = []
@@ -3188,13 +3383,15 @@ def agent_plan(agent, wake=None, shape="chat"):
             "schedule", "mail", "poller", "folder"):
         order = routermod.ORDER["background"]       # nobody is waiting: a model that is loading is worth the wait
     a = CFG.get("agents") or {}
+    def_slots = a.get("minion_slots") or 4
     slots = {e["model"]: e.get("slots") for e in (a.get("minion_pool") or []) if isinstance(e, dict) and e.get("model")}
     cards = router_cards()
-    plan = routermod.route(roles, needs, cards, router_live(), shape=shape, order=order, pins=pins, slots=slots)
+    plan = routermod.route(roles, needs, cards, router_live(), shape=shape, order=order, pins=pins,
+                           slots=slots, default_slots=def_slots)
     if not plan["ok"] and plan.get("move") == "park" and "ask" in (order or routermod.ORDER[shape]) and racks():
         # nothing live fits: is there a recipe that would? (this asks the rack, so only now)
         plan = routermod.route(roles, needs, cards, router_live(recipes=True), shape=shape, order=order, pins=pins,
-                               slots=slots)
+                               slots=slots, default_slots=def_slots)
     return plan
 
 
@@ -3205,7 +3402,7 @@ def agent_chat(run, emit, sid, req):
     return res, out.get("message") or {}
 
 
-def _agent_court(agent):
+def _agent_court(agent, untrusted=False):
     """The court for an agent's goal: its own when it has one, else the app's roles and limits
     with this agent's own grants; its folders go to the keeper of the treasury unless its
     court says who reads them."""
@@ -3231,7 +3428,19 @@ def _agent_court(agent):
         acc.setdefault("folders", {}).update(folders)
         roles = court.setdefault("roles", {})
         if not any((r or {}).get("data") for r in roles.values()):
-            roles.setdefault("khazin", {})["data"] = sorted(folders)
+            for cand in ("khazin", "analyst"):
+                if not agentmod.role_uses_network(cand, roles.get(cand)):
+                    roles.setdefault(cand, {})["data"] = sorted(folders)
+                    break
+    # enforce "network roles never hold data" and untrusted write-tool restrictions
+    for rid, r in (court.get("roles") or {}).items():
+        if not isinstance(r, dict):
+            continue
+        if agentmod.role_uses_network(rid, r):
+            for key in ("data", "mcp", "write_tools"):
+                r.pop(key, None)
+        elif untrusted:
+            r.pop("write_tools", None)
     # the app's own servers (jobs, the terminal) act as the owner on this computer: out of any agent's
     # court, also one the agent was given as its own
     mine = own_servers()
@@ -3249,15 +3458,18 @@ def _agent_court(agent):
 def agent_goal_for(run, emit, agent, wake, plan, text, hooks, memory=""):
     """A persistent agent's goal through the court: (result, answer)."""
     aid = agent["id"]
+    untrusted_gate = rulesmod.untrusted(wake) and (agent.get("rules") or {}).get("untrusted_ask", True) is not False
     peers = [{"id": a["id"], "name": a["name"], "purpose": a["purpose"][:300]} for a in AGENTS.list()
              if a["id"] != aid and a.get("enabled", True) and a["id"] not in (dispatchmod.CONCIERGE, dispatchmod.COURT)]
     ctx = {"id": aid, "name": agent["name"], "purpose": agent["purpose"], "memory": memory,
            "instructions": (agent.get("instructions") or "").strip(), "skills": list(agent.get("skills") or []),
            "peers": peers, "hop": int(wake.get("hop") or 0), "source": dispatchmod.describe_source(wake),
-           "home": AGENTS.home_volume(aid), "egress": list((agent.get("rules") or {}).get("egress") or [])}
+           "trust": (wake or {}).get("trust") or "owner",
+           "home": AGENTS.home_volume(aid),
+           "egress": [] if untrusted_gate else list((agent.get("rules") or {}).get("egress") or [])}
     minutes = rulesmod.minutes_run(agent.get("budget"))
     res, lines = agent_goal(run, emit, text, via="agent:" + aid, agent={
-        "id": aid, "ctx": ctx, "models": plan.get("roles") or {}, "court": _agent_court(agent),
+        "id": aid, "ctx": ctx, "models": plan.get("roles") or {}, "court": _agent_court(agent, untrusted=untrusted_gate),
         "name": agent["name"], "timeout_s": max(300, minutes * 60), "hooks": hooks})
     answer = res.get("answer") or ""
     if not answer and res.get("ok"):
@@ -3639,6 +3851,12 @@ def nightly_tidy(now=None):
                              merged=len(r["merged"]), review=r["review"][:20])
         except Exception as e:   # noqa: BLE001 - one agent's folder must not stop the others' tidy
             TRACE.log("dispatch", note="tidy %s: %s" % (a["id"], e))
+    try:
+        pruned = cfgstoremod.prune_old_records(DATA, CFG, now=now)
+        if pruned["pruned_runs"] or pruned["pruned_traces"]:
+            TRACE.log("config", action="retention.prune", **pruned)
+    except Exception as e:   # noqa: BLE001
+        TRACE.log("dispatch", note="retention prune: %s" % e)
     st.set("day", day)
     return 900
 
@@ -3683,8 +3901,8 @@ def start_channels():
         store=AGENTS, state=channelsmod.State(root, "folders"), wake=channel_wake, save_file=agent_save_file, log=log))
     RACKWATCH = rackmod.RackWatch(types.SimpleNamespace(
         store=AGENTS, state=channelsmod.State(root, "rack"), wake=channel_wake, remember=remember, log=log,
-        cluster=rack_cluster,
-        last_recipe=lambda: FACTS.last_serving().get("recipe") or ""))
+        cluster=rack_cluster, racks=racks,
+        last_recipe=lambda rack=None: (FACTS.last_serving(rack) or FACTS.last_serving()).get("recipe") or ""))
     HEALTH = healthmod.Health(types.SimpleNamespace(
         data=DATA, cluster=rack_cluster, rows=TRACE.rows, rules=lambda: CFG.get("alerts"), log=log,
         publish=lambda type_, data: BUS.publish("health", type_, data),
@@ -3744,6 +3962,7 @@ def agent_detail(aid):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 65
 
     def log_message(self, fmt, *args):  # quiet
         pass
@@ -3805,24 +4024,51 @@ class Handler(BaseHTTPRequestHandler):
             if ohost not in ("127.0.0.1", "localhost", "::1", CFG.get("bind", "")):
                 self._json({"error": "cross-origin denied"}, 403, close=True)
                 return False
+        path = urllib.parse.urlparse(self.path).path
         if self.command in ("POST", "DELETE"):
-            ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip()
+            ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
             # /api/video carries file uploads; everything else stays JSON-only.
             # Multipart is a "simple request" a hostile form could fire without
             # preflight — but form POSTs carry Origin, and the check above
             # already rejected foreign ones.
-            path = urllib.parse.urlparse(self.path).path
             want = "multipart/form-data" if path == "/api/video" else "application/json"
             if self.command == "POST" and ctype != want:
                 self._drain()
-                self._json({"error": "expected " + want}, 415, close=True)
+                if path.startswith("/v1/"):
+                    anth = path.startswith("/v1/messages") or bool(self.headers.get("anthropic-version") or self.headers.get("x-api-key"))
+                    code, obj = gw_apimod.error_envelope(415, "expected " + want, anthropic=anth)
+                    self._json(obj, code, close=True)
+                else:
+                    self._json({"error": "expected " + want}, 415, close=True)
                 return False
+        if path.startswith("/v1/"):
+            client = gw_apimod.authenticate_request(self.headers, CFG, local_token(), self._cookie_token())
+            if client is None:
+                self._drain()
+                anth = path.startswith("/v1/messages") or bool(self.headers.get("anthropic-version") or self.headers.get("x-api-key"))
+                code, obj = gw_apimod.error_envelope(
+                    401,
+                    "invalid or missing API key: create a scoped client key (sk-bb-...) on Gateways, or pass Bearer / x-api-key",
+                    anthropic=anth,
+                )
+                self._json(obj, code, close=True)
+                return False
+            self._v1_client = client
+            return True
         if not self._token_ok():
             self._drain()
             self._json({"error": "this app's API wants its access token: open ByteBunker from its window, or run "
                                  "`bb open` on this computer", "locked": True}, 401, close=True)
             return False
         return True
+
+    def _cookie_token(self):
+        jar = http.cookies.SimpleCookie()
+        try:
+            jar.load(self.headers.get("Cookie") or "")
+        except http.cookies.CookieError:
+            return ""
+        return jar[TOKEN_COOKIE].value if TOKEN_COOKIE in jar else ""
 
     def _token_ok(self):
         """Other accounts on this computer reach 127.0.0.1 too: the API answers
@@ -3832,14 +4078,7 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if not token or not path.startswith("/api/") or path in OPEN_API:
             return True
-        sent = self.headers.get("X-BB-Token") or ""
-        if not sent:
-            jar = http.cookies.SimpleCookie()
-            try:
-                jar.load(self.headers.get("Cookie") or "")
-            except http.cookies.CookieError:
-                pass
-            sent = jar[TOKEN_COOKIE].value if TOKEN_COOKIE in jar else ""
+        sent = (self.headers.get("X-BB-Token") or "") or self._cookie_token()
         return hmac.compare_digest(sent.encode(), token.encode())
 
     def _handoff(self, query):
@@ -3886,8 +4125,15 @@ class Handler(BaseHTTPRequestHandler):
     def _drain(self):
         try:
             n = int(self.headers.get("Content-Length") or 0)
+            if n < 0 or n > 1024 * 1024:
+                self.close_connection = True
+                return
             while n > 0:
-                n -= len(self.rfile.read(min(n, 65536)) or b"x")
+                chunk = self.rfile.read(min(n, 65536))
+                if not chunk:
+                    self.close_connection = True
+                    break
+                n -= len(chunk)
         except (ValueError, OSError):
             self.close_connection = True
 
@@ -4026,15 +4272,20 @@ class Handler(BaseHTTPRequestHandler):
         try:
             sent = send(past, after)
             pos = max(sent, after)
+            checked = pos
             while run is not None and not finished[0] and not run.done_event.is_set() and not STOPPING.is_set():
                 woke = BUS.wait(pos, 15)
-                evts, gap, pos = BUS.scan(sent, run=rid)
+                evts, gap, pos = BUS.scan(checked, run=rid)
                 if gap:                                # fell out of the ring: the run's file has it all
                     evts = BUS.run_events(rid, sent)
+                checked = pos
                 if not woke:
                     self.wfile.write(b": keepalive\n\n")
-                sent = send(evts, sent)
-            send(BUS.run_events(rid, sent), sent)      # through the finish event
+                    self.wfile.flush()
+                if evts:
+                    sent = send(evts, sent)
+            if not finished[0]:
+                send(BUS.run_events(rid, sent), sent)  # through the finish event
         except OSError:
             if cancel_on_leave and run is not None:
                 RUNS.cancel(rid)
@@ -4414,13 +4665,25 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _body(self):
-        """Read and parse the JSON body; None (plus a 400 already sent) on garbage."""
+    def _body(self, max_bytes=36 * 1024 * 1024):
+        """Read and parse the JSON body; None (plus a 400 or 413 already sent) on garbage."""
+        u_path = urllib.parse.urlparse(self.path).path
+        cap = 65536 if u_path in OPEN_API else max_bytes
         try:
             n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._json({"error": "invalid Content-Length"}, 400, close=True)
+            return None
+        if n < 0:
+            self._json({"error": "invalid Content-Length"}, 400, close=True)
+            return None
+        if n > cap:
+            self._json({"error": "request body too large (over %d KB)" % (cap // 1024)}, 413, close=True)
+            return None
+        try:
             self._audit_body = json.loads(self.rfile.read(n) or b"{}")
             return self._audit_body
-        except (ValueError, json.JSONDecodeError):
+        except (ValueError, json.JSONDecodeError, OSError):
             self._json({"error": "invalid JSON body"}, 400, close=True)
             return None
 
@@ -4501,6 +4764,15 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/handoff":
             self._handoff(u.query)
             return
+        if path == "/v1/models":
+            config_fresh()
+            gw_apimod.handle_models(self, getattr(self, "_v1_client", None), gateway_api_env())
+            return
+        if path.startswith("/v1/"):
+            anth = bool(self.headers.get("anthropic-version") or self.headers.get("x-api-key"))
+            code, obj = gw_apimod.error_envelope(404, "not found", anthropic=anth)
+            self._json(obj, code)
+            return
         if path == "/api/hello":
             # how clients (the window, the CLI) confirm they found the right server
             self._json({"service": "bytebunker", "version": app_version(), "pid": os.getpid(),
@@ -4551,6 +4823,8 @@ class Handler(BaseHTTPRequestHandler):
                         "update_check_at_start": bool(CFG.get("update_check_at_start")),
                         "updated": UPDATE_STATE.get("updated"), "update_failed": UPDATE_STATE.get("update_failed"),
                         "tls": tls_info(),
+                        "otlp": OTLP.status(),
+                        "retention_days": int(CFG.get("retention_days") or 0),
                         "sandbox": {"kind": cmdbox.kind(), "wsl": cmdbox.wsl_status(),
                                     "wsl_restart_pending": bool(CFG.get("wsl_restart_pending"))}})
         elif path == "/api/gateways":
@@ -4567,6 +4841,9 @@ class Handler(BaseHTTPRequestHandler):
             if q.get("live"):
                 body["live"] = GW.live()
             self._json(body)
+        elif path == "/api/client-keys":
+            config_fresh()
+            self._json({"keys": gw_apimod.list_keys(CFG)})
         elif path == "/api/cluster":
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             try:
@@ -4595,7 +4872,7 @@ class Handler(BaseHTTPRequestHandler):
                     for t in defs]}
                 if urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("full"):
                     body["defs"] = defs   # real JSON Schemas for the model
-                body["config"] = CFG.get("mcp_servers", {})
+                body["config"] = masked_mcp_servers(CFG.get("mcp_servers", {}))
                 self._json(body)
             except Exception as e:
                 self._json({"servers": {}, "tools": [], "error": str(e)[:300]})
@@ -4637,7 +4914,9 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._json(g)
         elif path == "/api/setup":
-            self._json({"items": setup_checklist()})
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            want_wiz = (q.get("wizard") or [""])[0] in ("1", "true", "yes")
+            self._json({"items": setup_checklist(), "wizard": setup_wizard().status(probe=want_wiz)})
         elif path == "/api/runs":
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             self._json({"runs": RUNS.history(limit=max(1, min(1000, _int((q.get("limit") or [""])[0], 100))),
@@ -4803,26 +5082,42 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"at": _machines["at"], "machines": annotate_machines(_machines["list"]), "here": _machines["here"],
                         "need_info": {k: v["why"] for k, v in NEEDS.items()}})
         elif path == "/api/racks":
+            copy = racksmod.rackcopy.info()             # the dgx-serve this app carries, when it carries one whole
             self._json({"racks": racks(), "local": racksmod.local_entry(),
-                        "app": {"key": os.path.exists(KEYS.key), "known_hosts": KEYS.known_hosts}})
+                        "app": {"key": os.path.exists(KEYS.key), "known_hosts": KEYS.known_hosts},
+                        "dgx_serve": {k: copy[k] for k in ("version", "short", "commit_time", "files")} if copy else None})
         elif path.startswith("/api/uploads/"):
             rel = path[len("/api/uploads/"):]
             parts = [urllib.parse.unquote(x) for x in rel.split("/") if x]
-            if len(parts) != 2 or any(_SAFE_NAME.sub("_", x) != x for x in parts):
+            if len(parts) != 2 or any(x in ("", ".", "..") or _SAFE_NAME.sub("_", x) != x for x in parts):
                 self._json({"error": "bad path"}, 400)
                 return
-            fp = os.path.join(uploads_root(), parts[0], parts[1])
+            root_real = os.path.realpath(uploads_root())
+            fp = os.path.realpath(os.path.join(root_real, parts[0], parts[1]))
+            try:
+                inside = os.path.commonpath([root_real, fp]) == root_real
+            except ValueError:
+                inside = False
+            if not inside:
+                self._json({"error": "bad path"}, 400)
+                return
             if not os.path.isfile(fp):
                 self._json({"error": "no such file"}, 404)
                 return
             import mimetypes
-            ctype = mimetypes.guess_type(fp)[0] or "application/octet-stream"
+            ctype = (mimetypes.guess_type(fp)[0] or "application/octet-stream").lower()
+            inline = ctype in _INLINE_IMAGE_TYPES
+            if not inline and ctype in ("text/html", "application/xhtml+xml", "image/svg+xml",
+                                        "text/xml", "application/xml", "text/javascript", "application/javascript"):
+                ctype = "application/octet-stream"
             with open(fp, "rb") as f:
                 data = f.read()
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
-            self.send_header("Content-Disposition", "inline; filename=\"%s\"" % parts[1])
+            self.send_header("Content-Disposition", '%s; filename="%s"' % ("inline" if inline else "attachment", parts[1]))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self'; style-src 'unsafe-inline'")
             self.send_header("Cache-Control", "private, max-age=3600")
             self.end_headers()
             self.wfile.write(data)
@@ -4842,7 +5137,7 @@ class Handler(BaseHTTPRequestHandler):
                 st = {"_error": str(e)[:200]}
             self._json({"catalog": catmod.catalog_view(CFG.get("mcp_servers", {})),
                         "runtimes": catmod.runtimes(), "servers": st,
-                        "config": CFG.get("mcp_servers", {})})
+                        "config": masked_mcp_servers(CFG.get("mcp_servers", {}))})
         elif path == "/api/traces":
             self._json(TRACE.stats())
         elif path == "/api/traces/quality":
@@ -4970,6 +5265,17 @@ class Handler(BaseHTTPRequestHandler):
             return
         config_fresh()
         path = urllib.parse.urlparse(self.path).path
+        if path.startswith("/v1/"):
+            if path in ("/v1/chat/completions", "/v1/completions", "/v1/embeddings", "/v1/messages", "/v1/messages/count_tokens"):
+                body = self._body(max_bytes=gw_apimod.MAX_V1_BODY)
+                if body is not None:
+                    gw_apimod.handle_post(self, path, body, getattr(self, "_v1_client", None), gateway_api_env())
+                return
+            self._drain()
+            anth = path.startswith("/v1/messages") or bool(self.headers.get("anthropic-version") or self.headers.get("x-api-key"))
+            code, obj = gw_apimod.error_envelope(404, "not found", anthropic=anth)
+            self._json(obj, code)
+            return
         if path == "/api/video":  # multipart, not JSON — handled whole
             self._video_post()
             return
@@ -5020,8 +5326,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._profiles_admin(body)
             return
         if path not in ("/api/chat", "/api/sessions", "/api/usage-event",
-                        "/api/tool-call", "/api/mcp", "/api/archive", "/api/rate",
-                        "/api/plugins", "/api/git", "/api/skills", "/api/rack", "/api/racks", "/api/machines", "/api/upload", "/api/jobs", "/api/gateways", "/api/monitors", "/api/settings", "/api/agents", "/api/agents/slave", "/api/agents/agent", "/api/channels",
+                        "/api/tool-call", "/api/mcp", "/api/archive", "/api/export", "/api/rate",
+                        "/api/plugins", "/api/git", "/api/skills", "/api/rack", "/api/racks", "/api/machines", "/api/setup", "/api/client-keys", "/api/upload", "/api/jobs", "/api/gateways", "/api/monitors", "/api/settings", "/api/agents", "/api/agents/slave", "/api/agents/agent", "/api/channels",
                         "/api/update/apply", "/api/projects", "/api/terminal", "/api/audit", "/api/handoff", "/api/evals", "/api/health"):
             self._drain()  # unread bodies desync HTTP/1.1 keep-alive
             self._json({"error": "not found"}, 404)
@@ -5037,17 +5343,51 @@ class Handler(BaseHTTPRequestHandler):
                 return
             t0 = time.time()
             name, args = body.get("name") or "", body.get("arguments") or {}
-            if name in terminal_tools():
-                sid = self.headers.get("X-BB-Session")
+            sid = self.headers.get("X-BB-Session")
+            prof_name = body.get("profile") or CFG.get("default_profile") or "Default"
+            prof_pol = (profiles().get(prof_name) or {}).get("tool_policy") or {}
+            rules = [CFG.get("tool_policy") or {}, prof_pol,
+                     body.get("tool_policy") if isinstance(body.get("tool_policy"), dict) else {}]
+            is_term = name in terminal_tools()
+            if is_term:
+                pol = approvalsmod.policy_for(name, {"readOnlyHint": True}, rules)
+            else:
+                try:
+                    ann = mcp_host().tool_annotations(name)
+                except Exception:   # noqa: BLE001
+                    ann = {}
+                pol = approvalsmod.policy_for(name, ann, rules)
+            if pol == "deny":
+                text = "this tool is turned off here (its policy is deny)"
+                TRACE.log("tool", session=sid, turn=self.headers.get("X-BB-Turn"), name=name,
+                          arguments=body.get("arguments") or {}, result=text, is_error=True,
+                          ms=int((time.time() - t0) * 1000))
+                self._json({"content": text, "isError": True})
+                return
+            if pol == "ask":
+                decision = APPROVALS.ask(_CallRun(), name, args, session=sid)
+                if decision == "always":
+                    always_allow(name)
+                if decision not in ("allow", "always"):
+                    text = "the user did not allow this call"
+                    TRACE.log("tool", session=sid, turn=self.headers.get("X-BB-Turn"), name=name,
+                              arguments=body.get("arguments") or {}, result=text, is_error=True,
+                              ms=int((time.time() - t0) * 1000))
+                    self._json({"content": text, "isError": True})
+                    return
+            if is_term:
                 denied, args = terminal_call(args, sid, self.headers.get("X-BB-Access"),
                                              lambda shown, kind: APPROVALS.ask(_CallRun(), name, shown, session=sid,
                                                                                kind=kind))
                 if denied:
+                    TRACE.log("tool", session=sid, turn=self.headers.get("X-BB-Turn"), name=name,
+                              arguments=body.get("arguments") or {}, result=denied[0], is_error=True,
+                              ms=int((time.time() - t0) * 1000))
                     self._json({"content": denied[0], "isError": True})
                     return
             text, is_err = mcp_host().call(name, args)
-            TRACE.log("tool", session=self.headers.get("X-BB-Session"),
-                      turn=self.headers.get("X-BB-Turn"), name=body.get("name") or "",
+            TRACE.log("tool", session=sid,
+                      turn=self.headers.get("X-BB-Turn"), name=name,
                       arguments=body.get("arguments") or {}, result=str(text)[:200000],
                       is_error=bool(is_err), ms=int((time.time() - t0) * 1000))
             self._json({"content": text, "isError": is_err})
@@ -5118,7 +5458,67 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"error": "unknown action"}, 400)
             except ValueError as e:
                 self._json({"error": str(e)}, 400)
+        elif path == "/api/export":
+            if not isinstance(body, dict):
+                self._json({"error": "expected object"}, 400)
+                return
+            g = lambda k, d=None: body.get(k) if body.get(k) not in (None, "") else d
+            sessions = read_sessions()
+            gen = export_lines(
+                TRACE, sessions, read_archives(),
+                day_from=g("from"), day_to=g("to"), model=g("model"),
+                rated=g("rated"), include_errors=str(g("errors", "")) in ("1", "true", "True"),
+                do_redact=str(g("redact", "1")) not in ("0", "false", "False"),
+                source=g("source", "all"), purpose=g("purpose"))
+            folder = os.path.expanduser("~/Downloads")
+            folder = folder if os.path.isdir(folder) else os.path.expanduser("~")
+            dest = os.path.join(folder, "bytebunker-train-%s.jsonl" % time.strftime("%Y%m%d-%H%M%S"))
+            n = 0
+            try:
+                fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    for line in gen:
+                        f.write(line)
+                        n += 1
+            except OSError as e:
+                self._json({"error": str(e)[:200]}, 500)
+                return
+            TRACE.log("export", examples=n, query={k: v for k, v in body.items() if v not in (None, "")})
+            self._json({"ok": True, "path": dest, "examples": n})
         elif path == "/api/upload":
+            if isinstance(body, dict) and body.get("action") == "download":
+                u_rel = str(body.get("url") or "")
+                if not u_rel.startswith("/api/uploads/"):
+                    self._json({"error": "bad upload url"}, 400)
+                    return
+                parts = [urllib.parse.unquote(x) for x in u_rel[len("/api/uploads/"):].split("/") if x]
+                if len(parts) != 2 or any(x in ("", ".", "..") or _SAFE_NAME.sub("_", x) != x for x in parts):
+                    self._json({"error": "bad path"}, 400)
+                    return
+                root_real = os.path.realpath(uploads_root())
+                fp = os.path.realpath(os.path.join(root_real, parts[0], parts[1]))
+                try:
+                    inside = os.path.commonpath([root_real, fp]) == root_real
+                except ValueError:
+                    inside = False
+                if not inside or not os.path.isfile(fp):
+                    self._json({"error": "no such file"}, 404)
+                    return
+                folder = os.path.expanduser("~/Downloads")
+                folder = folder if os.path.isdir(folder) else os.path.expanduser("~")
+                stem, ext = os.path.splitext(parts[1])
+                dest = os.path.join(folder, parts[1])
+                idx = 1
+                while os.path.exists(dest):
+                    idx += 1
+                    dest = os.path.join(folder, "%s-%d%s" % (stem, idx, ext))
+                try:
+                    shutil.copyfile(fp, dest)
+                except OSError as e:
+                    self._json({"error": str(e)[:200]}, 500)
+                    return
+                self._json({"ok": True, "path": dest, "name": os.path.basename(dest)})
+                return
             import base64
             if not isinstance(body, dict) or not body.get("data"):
                 self._json({"error": "expected {session, name, data(base64)}"}, 400)
@@ -5142,6 +5542,10 @@ class Handler(BaseHTTPRequestHandler):
             self._rack(body)
         elif path == "/api/racks":
             self._racks_admin(body)
+        elif path == "/api/setup":
+            self._setup_admin(body)
+        elif path == "/api/client-keys":
+            self._client_keys_admin(body)
         elif path == "/api/audit":
             if body.get("action") != "export":
                 self._json({"error": "expected {action: export}"}, 400)
@@ -5341,6 +5745,26 @@ class Handler(BaseHTTPRequestHandler):
                 save_config()
                 BUS.publish("config", "features", feats)
                 self._json({"ok": True, "features": feats})
+                return
+            if "otlp_endpoint" in body or "retention_days" in body:
+                if "otlp_endpoint" in body:
+                    raw_ep = str(body.get("otlp_endpoint") or "").strip()
+                    if raw_ep and not otlpmod.normalize_otlp_url(raw_ep):
+                        self._json({"error": "otlp_endpoint must be an http:// or https:// URL"}, 400)
+                        return
+                    obs = CFG.setdefault("observability", {})
+                    if raw_ep:
+                        obs["otlp_endpoint"] = otlpmod.normalize_otlp_url(raw_ep)
+                    else:
+                        obs.pop("otlp_endpoint", None)
+                if "retention_days" in body:
+                    try:
+                        CFG["retention_days"] = max(0, min(3650, int(body.get("retention_days") or 0)))
+                    except (TypeError, ValueError):
+                        self._json({"error": "retention_days must be an integer >= 0"}, 400)
+                        return
+                save_config()
+                self._json({"ok": True, "otlp": OTLP.status(), "retention_days": int(CFG.get("retention_days") or 0)})
                 return
             ident = CFG.setdefault("identity", {})
             if "user" in body:
@@ -5750,11 +6174,38 @@ class Handler(BaseHTTPRequestHandler):
         except (storemod.AgentError, ValueError) as e:
             self._json({"error": str(e)}, 400)
 
+    def _setup_admin(self, body):
+        """POST /api/setup {action: auto|reset|status, recipe?, approved?, skip_eval?}."""
+        if not isinstance(body, dict):
+            self._json({"error": "expected object"}, 400)
+            return
+        action = str(body.get("action") or "auto")
+        wiz = setup_wizard()
+        if action == "reset":
+            self._json({"ok": True, "wizard": wiz.reset()})
+            return
+        if action == "status":
+            self._json({"ok": True, "wizard": wiz.status(probe=True)})
+            return
+        if action != "auto":
+            self._json({"error": "expected {action: auto|reset|status}"}, 400)
+            return
+        recipe = str(body.get("recipe") or "").strip()
+        approved = bool(body.get("approved"))
+        skip_eval = bool(body.get("skip_eval"))
+        self._run_streamed(
+            "setup",
+            "set up ByteBunker on this computer" + (" (" + recipe + ")" if recipe else ""),
+            lambda run, emit: wiz.run_auto(run, emit, recipe=recipe, approved=approved, skip_eval=skip_eval),
+            meta={"action": "auto", "recipe": recipe},
+            key="setup:local",
+            detach=True,
+        )
+
     def _rack(self, body):
-        """show <recipe>: the files the recipe runs; up/down/logs/status/bench:
-        run rack and stream its output. `rack` names the rack (else the first).
-        `up` and `down` change what a rack serves: the UI confirms first, and
-        the trace log records who did what."""
+        """show <recipe>: the files the recipe runs; fit <recipe|org/model>:
+        memory-fit verdict; new <recipe> <org/model>: scaffold a custom recipe;
+        up/switch/pull/down/logs/status/bench: run rack and stream its output."""
         import subprocess
         if not isinstance(body, dict):
             self._json({"error": "expected object"}, 400)
@@ -5766,8 +6217,61 @@ class Handler(BaseHTTPRequestHandler):
             return
         action = str(body.get("action") or "")
         recipe = str(body.get("recipe") or "").strip()
-        if recipe and not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", recipe):
+        ref = str(body.get("ref") or body.get("hf") or recipe).strip()
+        ref_re = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}(/[A-Za-z0-9][A-Za-z0-9._-]{0,120})?$")
+        if action in ("fit", "pull"):
+            if not ref or ".." in ref or not ref_re.match(ref):
+                self._json({"error": "expected a recipe name or Hugging Face org/model"}, 400)
+                return
+        elif recipe and not re.match(r"^[A-Za-z0-9][A-Za-z0-9._-]*$", recipe):
             self._json({"error": "bad recipe name"}, 400)
+            return
+        if action == "fit":
+            if r.get("local") and not r.get("installed"):
+                self._json({"error": "install dgx-serve on this computer first to check arbitrary Hugging Face repos"}, 400)
+                return
+            try:
+                cmd = rack_cmd(["fit", ref, "--json"], r)
+            except racksmod.PairError as e:
+                self._json({"error": str(e)}, 400)
+                return
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=35)
+            parsed = None
+            try:
+                parsed = json.loads(out.stdout)
+            except ValueError:
+                pass
+            text = _ANSI.sub("", (out.stdout or "") + ("\n" + out.stderr if out.stderr and not parsed else "")).strip()
+            self._json({"ok": out.returncode == 0, "ref": ref, "rack": r["name"], "fit": parsed,
+                        "text": text[-8000:], "error": None if out.returncode == 0 else (racksmod._last(out.stderr) or text[:200])})
+            return
+        if action == "new":
+            hf = str(body.get("hf") or body.get("ref") or "").strip()
+            if not recipe or len(recipe) > 63:
+                self._json({"error": "a recipe name is required (letters, digits, . _ -)"}, 400)
+                return
+            if not hf or "/" not in hf or ".." in hf or not ref_re.match(hf):
+                self._json({"error": "expected a Hugging Face repo id: org/model"}, 400)
+                return
+            if r.get("paired") and not r.get("local"):
+                self._json({"error": "a paired remote key cannot scaffold files; use Check fit / Pull here, or run `rack new %s %s` on %s"
+                                     % (recipe, hf, r["name"])}, 400)
+                return
+            if r.get("local") and not r.get("installed"):
+                self._json({"error": "install dgx-serve on this computer first"}, 400)
+                return
+            try:
+                cmd = rack_cmd(["new", recipe, hf], r)
+            except racksmod.PairError as e:
+                self._json({"error": str(e)}, 400)
+                return
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+            _rack_cache.pop(r["name"], None)
+            text = _ANSI.sub("", (out.stdout or "") + ("\n" + out.stderr if out.stderr else "")).strip()
+            if out.returncode != 0:
+                self._json({"error": racksmod._last(out.stderr or out.stdout) or "rack new failed", "text": text[-4000:]}, 400)
+                return
+            self._json({"ok": True, "recipe": recipe, "hf": hf, "rack": r["name"], "text": text[-8000:]})
             return
         if action == "show":
             if not recipe:
@@ -5796,10 +6300,14 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": out.returncode == 0, "recipe": recipe, "file": files[-1], "rack": r["name"],
                         "text": text[-20000:]})
             return
-        if action not in ("up", "down", "logs", "status", "bench", "preflight", "gateway"):
+        if action not in ("up", "switch", "pull", "down", "logs", "status", "bench", "preflight", "gateway"):
             self._json({"error": "unknown action"}, 400)
             return
-        args = [action] + ([recipe] if recipe and action in ("up", "bench", "gateway") else [])
+        target_arg = ref if action == "pull" else recipe
+        if action in ("up", "switch", "pull") and not target_arg:
+            self._json({"error": "recipe or model required"}, 400)
+            return
+        args = [action] + ([target_arg] if target_arg and action in ("up", "switch", "pull", "bench", "gateway") else [])
         if action == "logs":
             args = ["logs"]
         try:
@@ -5823,26 +6331,36 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:   # noqa: BLE001
                 emit({"error": str(e)})
                 code, killed = -1, "error"
-            if code == 0 and action == "up":
+            if code == 0 and action in ("up", "switch"):
                 ensure_monitor(r, lambda t: emit({"line": t}))
                 if not r.get("local"):
                     # its engine and monitor as the rack says now: a monitor started just now joins Cluster
                     got = relink_rack(r)
                     if got:
                         emit({"line": "this app talks to it now: " + ", ".join("%s %s" % kv for kv in sorted(got.items()))})
-            if code == 0 and action == "up" and r.get("local"):
+            if code == 0 and action in ("up", "switch") and r.get("local"):
                 added = connect_local(emit)
                 if added:
                     emit({"line": "this app talks to it now: " + ", ".join("%s %s" % kv for kv in sorted(added.items()))})
+            if code == 0 and action in ("up", "switch") and body.get("smoke_eval"):
+                try:
+                    GW.refresh(force=True)
+                    smoke_model = default_model()
+                    if smoke_model:
+                        erun, erec = launch_eval("maths", smoke_model, {"limit": 10}, source="deploy-smoke")
+                        emit({"line": "started 10-question smoke eval (%s) on %s" % (erec["id"], smoke_model)})
+                        emit({"smoke_eval": {"id": erec["id"], "run": erun.id, "model": smoke_model}})
+                except Exception as e:   # noqa: BLE001
+                    emit({"line": "smoke eval skipped: %s" % str(e)[:160]})
             emit({"phase": "done", "exit": code, "killed": killed})
-            TRACE.log("rack", action=action, recipe=recipe, rack=r["name"], host=r["ssh"], exit=code, run=run.id,
+            TRACE.log("rack", action=action, recipe=target_arg or recipe, rack=r["name"], host=r["ssh"], exit=code, run=run.id,
                       killed=killed or False, output=captured[-200:])
             return {"ok": code == 0, "exit": code, "killed": killed or False,
                     "error": None if code == 0 else "rack %s exited %s" % (action, code)}
         # a deploy goes on without its viewer; a log tail or a status read does not
         viewing = action in ("logs", "status")
         self._run_streamed("rack", "rack " + " ".join(args) + " on " + r["name"], work,
-                           meta={"action": action, "recipe": recipe, "rack": r["name"], "host": r["ssh"]},
+                           meta={"action": action, "recipe": target_arg or recipe, "rack": r["name"], "host": r["ssh"]},
                            key=None if viewing else "rack:" + r["ssh"], detach=not viewing)
 
     def _machines_admin(self, body):
@@ -5959,8 +6477,9 @@ class Handler(BaseHTTPRequestHandler):
                     elif text != "BB_INSTALLED":
                         say(text)
                 try:
-                    code, killed = agentmod.run_streaming(racksmod.install_argv(KEYS, target), ROOT, on_line,
-                                                          run.cancel_event, timeout_s=1800)
+                    plan = racksmod.install_plan(KEYS, target)
+                    code, killed = agentmod.run_streaming(plan["argv"], ROOT, on_line, run.cancel_event, timeout_s=1800,
+                                                          answers=plan["answers"])
                 except Exception as e:   # noqa: BLE001
                     code, killed = -1, "error"
                     errors.append(str(e))
@@ -6002,6 +6521,80 @@ class Handler(BaseHTTPRequestHandler):
                 return {"ok": True}
             self._run_streamed("install", "install dgx-serve on " + where, work, meta={"target": target},
                                key="install:" + target, detach=True)
+            return
+        if action == "update":
+            # the copy of dgx-serve this app carries, over the one a machine has (never over a git checkout)
+            name = str(body.get("name") or "")
+            r = rack_named(name or None)      # as every rack action: the named one, else the first, else this computer
+            if r is None:
+                self._json({"error": "no machine named %r" % name}, 404)
+                return
+            target = racksmod.LOCAL if r.get("local") else r["ssh"]
+            where = "this computer" if r.get("local") else r["name"]
+            try:
+                plan = racksmod.update_plan(KEYS, target)
+            except racksmod.PairError as e:               # the app's own copy is damaged: say so, send nothing
+                self._json({"error": str(e)}, 409)
+                return
+            if plan is None:
+                self._json({"error": "this ByteBunker carries no copy of dgx-serve (it runs from a checkout without one): "
+                                     "update dgx-serve on %s by hand" % where}, 409)
+                return
+            carries = ("%s %s" % (plan["copy"]["version"], plan["copy"]["short"])).strip()
+            if r.get("local") and not racksmod.local_rack():
+                self._json({"error": "dgx-serve is not on this computer yet: Install puts it there"}, 409)
+                return
+            # asked now, not remembered, and of every machine (one from before pairing too): an app that is
+            # itself behind must not take a machine back. No answer is no go; the machine checks again itself.
+            try:
+                stands = racksmod.compare(rack_version(r)[0], plan["copy"])
+            except Exception as e:   # noqa: BLE001
+                self._json({"error": "%s did not say what its dgx-serve is, so nothing was sent: %s" % (where, str(e)[:200])}, 502)
+                return
+            if stands["state"] == "same" and not body.get("again"):
+                self._json({"error": "dgx-serve on %s is already the one this app carries (%s); "
+                                     "to put it there again, say so: bb deploy update --again" % (where, carries)}, 409)
+                return
+            if stands["state"] in ("newer", "checkout"):
+                self._json({"error": "dgx-serve on %s is %s" % (where, stands["note"])}, 409)
+                return
+
+            def work(run, emit):
+                say = lambda t: emit({"line": t})
+                say("updating dgx-serve on %s%s" % (where, "" if r.get("local") else ", with your own ssh"))
+                errors, done = [], []
+
+                def on_line(text):
+                    text = _ANSI.sub("", text)
+                    if text.startswith("BB_ERR "):
+                        errors.append(text[7:])
+                        emit({"error": text[7:]})
+                    elif text == "BB_UPDATED":
+                        done.append(1)
+                    else:
+                        say(text)
+                try:
+                    code, killed = agentmod.run_streaming(plan["argv"], ROOT, on_line, run.cancel_event, timeout_s=600,
+                                                          answers=plan["answers"])
+                except Exception as e:   # noqa: BLE001
+                    code, killed = -1, "error"
+                    errors.append(str(e))
+                    emit({"error": str(e)})
+                _rack_cache.pop(r["name"], None)
+                if code != 0 or not done:
+                    msg = errors[0] if errors else ("could not reach %s with your own ssh" % r["ssh"] if code == 255 else
+                                                    "the update stopped (exit %s)" % code)
+                    if not errors:
+                        emit({"error": msg})
+                    emit({"phase": "done", "exit": code or 1, "killed": killed})
+                    TRACE.log("rack", action="update", rack=r["name"], ok=False, exit=code, error=msg[:300], run=run.id)
+                    return {"ok": False, "error": msg}
+                TRACE.log("rack", action="update", rack=r["name"], ok=True, to=carries, run=run.id)
+                emit({"updated": {"rack": r["name"], "to": carries}})
+                emit({"phase": "done", "exit": 0, "killed": False})
+                return {"ok": True}
+            self._run_streamed("update-rack", "update dgx-serve on " + where, work, meta={"rack": r["name"]},
+                               key="update-rack:" + r["name"], detach=True)
             return
         if action == "save":
             item = PAIRINGS.take(str(body.get("pairing") or ""))
@@ -6048,6 +6641,34 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "note": note})
             return
         self._json({"error": "unknown action"}, 400)
+
+    def _client_keys_admin(self, body):
+        """POST /api/client-keys {action: create, name, models?} | {action: revoke, id}."""
+        if not isinstance(body, dict):
+            self._json({"error": "expected object"}, 400)
+            return
+        action = str(body.get("action") or "create").strip()
+        if action == "create":
+            models = body.get("models") if isinstance(body.get("models"), list) else None
+            with CONFIG.transaction() as cfg:
+                created = gw_apimod.create_key(cfg, body.get("name"), models=models)
+            TRACE.log("config", action="client_key.create", id=created["id"], name=created["name"])
+            self._json({"ok": True, "key": created, "keys": gw_apimod.list_keys(CFG)})
+            return
+        if action == "revoke":
+            kid = str(body.get("id") or "").strip()
+            removed = [False]
+            with CONFIG.transaction(save=False) as cfg:
+                removed[0] = gw_apimod.revoke_key(cfg, kid)
+                if removed[0]:
+                    save_config()
+            if not removed[0]:
+                self._json({"error": "no such client key"}, 404)
+                return
+            TRACE.log("config", action="client_key.revoke", id=kid)
+            self._json({"ok": True, "keys": gw_apimod.list_keys(CFG)})
+            return
+        self._json({"error": "expected action: create or revoke"}, 400)
 
     def _gateways_admin(self, body):
         if not isinstance(body, dict):
@@ -6287,6 +6908,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             rec = {"token": token, "user": user, "kind": "pat"}
             if url:        # validate against the very repo they are adding
+                if url.startswith("-") or not url.startswith(("http://", "https://", "git@", "ssh://")):
+                    self._json({"error": "url must be an http(s) or ssh repository URL"}, 400)
+                    return
                 rc, err = git_ls_remote(url, rec)
                 if rc != 0:
                     if err and not vaultmod.looks_like_auth(err):
@@ -6296,7 +6920,11 @@ class Handler(BaseHTTPRequestHandler):
                     return
             if not user and host == "github.com":
                 user = github_login(token)
-            VAULT.set_git(host, token, user=user, kind="pat")
+            try:
+                VAULT.set_git(host, token, user=user, kind="pat")
+            except ValueError as e:
+                self._json({"error": str(e)}, 400)
+                return
             TRACE.log("git", action="connect", host=host, user=user)   # the token is never logged
             self._json({"ok": True, "host": host, "user": user, "hosts": VAULT.git_hosts()})
             return
@@ -6368,7 +6996,8 @@ class Handler(BaseHTTPRequestHandler):
             if not os.path.isdir(os.path.join(p.root, ".git")):
                 return "%s is not a git checkout; to sync it, remove it and add it again from a git URL" % name
             remote = (skillmod.git_status(p.root) or {}).get("remote") or ""
-            env = vaultmod.git_env(VAULT_DIR, VAULT.git_token(vaultmod.host_of(remote)))
+            rhost = vaultmod.host_of(remote)
+            env = vaultmod.git_env(VAULT_DIR, VAULT.git_token(rhost), host=rhost)
             try:
                 subprocess.run(["git", "-C", p.root, "fetch", "origin"],
                                capture_output=True, text=True, timeout=120, env=env)
@@ -6438,11 +7067,12 @@ class Handler(BaseHTTPRequestHandler):
         if os.path.exists(dest):
             return "a plugin named %s already exists" % name
         if source.startswith(("http://", "https://", "git@", "ssh://", "file://")):
-            env = vaultmod.git_env(VAULT_DIR, VAULT.git_token(vaultmod.host_of(source)))
+            shost = vaultmod.host_of(source)
+            env = vaultmod.git_env(VAULT_DIR, VAULT.git_token(shost), host=shost)
             try:
                 # a full clone (not --depth 1) so a later `sync` is a clean
                 # `git pull --ff-only`; skills/MCP repos are small
-                r = subprocess.run(["git", "clone", source, dest],
+                r = subprocess.run(["git", "clone", "--", source, dest],
                                    capture_output=True, text=True, timeout=120, env=env)
             except (OSError, subprocess.TimeoutExpired) as e:
                 return "git clone failed: %s" % e
@@ -6498,7 +7128,8 @@ class Handler(BaseHTTPRequestHandler):
                 TRACE.log("mcp", action="catalog_add", name=name, catalog=entry["id"], builtin=True)
                 save_config()
                 h = mcp_reload(restart=(name,))
-                self._json({"ok": True, "name": name, "servers": h.status, "config": CFG.get("mcp_servers", {})})
+                self._json({"ok": True, "name": name, "servers": h.status,
+                            "config": masked_mcp_servers(CFG.get("mcp_servers", {}))})
                 return
             name = name or entry["id"]
             if not re.match(r"^[A-Za-z0-9_-]{1,32}$", name):
@@ -6515,12 +7146,21 @@ class Handler(BaseHTTPRequestHandler):
             if name not in servers:
                 self._json({"error": "no such server"}, 404)
                 return
-            env = servers[name].setdefault("env", {})
+            spec = servers[name]
+            env = spec.setdefault("env", {})
+            cleared = {str(x) for x in (body.get("clear") or [])}
+            for ck in cleared:
+                env.pop(ck, None)
             for k, v in (body.get("env") or {}).items():
+                sk = str(k)
+                if sk in cleared:
+                    continue
                 if str(v).strip():
-                    env[str(k)] = str(v)
+                    env[sk] = str(v)
+                elif _is_secret_mcp_env(spec, sk) and env.get(sk):
+                    continue                    # blank secret input preserves the stored value unless cleared
                 else:
-                    env.pop(str(k), None)
+                    env.pop(sk, None)
             action = "restart"
 
         if action == "add":
@@ -6562,7 +7202,7 @@ class Handler(BaseHTTPRequestHandler):
         # only the server this edit touched restarts; the others keep running
         h = mcp_reload(restart=(name,) if action == "restart" and name else ())
         self._json({"ok": True, "name": name, "servers": h.status,
-                    "config": CFG.get("mcp_servers", {})})
+                    "config": masked_mcp_servers(CFG.get("mcp_servers", {}))})
 
     def _mcp_install(self, body):
         """Pre-install a catalog server on this host (npm -g / uv tool /
@@ -6626,7 +7266,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not models:
                     raise ValueError("choose a model to test")
                 started = []
-                opts = {k: body.get(k) for k in ("profile", "judge", "limit")}
+                opts = {k: body.get(k) for k in ("profile", "judge", "limit", "concurrency", "temperature")}
                 for m in models:                    # all of them can start, or none does
                     launch_eval(str(body.get("set") or ""), m, opts, check_only=True)
                 for m in models:

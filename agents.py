@@ -85,6 +85,11 @@ def test_worker(ssh, directory, python="uv run", script="scripts/run_master.py")
         return {"ok": False, "error": "no ssh client on this machine" + (
             ": install it from Settings > Apps > Optional features > OpenSSH Client" if os.name == "nt" else "")}
     d = directory or "~/bytebunker-harness"
+    try:
+        lwords = shlex.split(python or "uv run")
+    except ValueError:
+        lwords = (python or "uv run").split()
+    lbin = (lwords or ["uv"])[0]
     probe = ("cd %s 2>/dev/null || { echo NO_DIR; exit 0; }; "
              "test -f %s && echo HARNESS_OK || echo NO_HARNESS; "
              "(command -v podman || command -v docker) >/dev/null 2>&1 && echo RUNTIME_OK || echo NO_RUNTIME; "
@@ -93,8 +98,9 @@ def test_worker(ssh, directory, python="uv run", script="scripts/run_master.py")
              "$([ -f src/bytebunker_agents/harness/tool_broker.py ] && echo ' --access')"
              "$([ -f src/bytebunker_agents/harness/engine_pool.py ] && echo ' --pool')"
              "$(grep -q plan_effort src/bytebunker_agents/runspec.py 2>/dev/null && echo ' --plan')"
-             "$(grep -q agent_context src/bytebunker_agents/runspec.py 2>/dev/null && echo ' --agentctx'); "
-             "uname -sm") % (_rq(d), shlex.quote(script), python.split()[0], shlex.quote(script))
+             "$(grep -q agent_context src/bytebunker_agents/runspec.py 2>/dev/null && "
+             "grep -q proto_key src/bytebunker_agents/runspec.py 2>/dev/null && echo ' --agentctx'); "
+             "uname -sm") % (_rq(d), shlex.quote(script), shlex.quote(lbin), shlex.quote(script))
     try:
         r = subprocess.run(ssh_base() + ["-o", "ConnectTimeout=8", ssh, probe],
                            capture_output=True, text=True, timeout=30)
@@ -110,7 +116,7 @@ def test_worker(ssh, directory, python="uv run", script="scripts/run_master.py")
             err += " Add this machine's public key to the worker's ~/.ssh/authorized_keys (ssh-copy-id %s)." % ssh
         return {"ok": False, "error": "ssh %s: %s" % (ssh, err)}
     checks = {"reachable": True, "harness": "HARNESS_OK" in out, "container runtime": "RUNTIME_OK" in out,
-              "launcher (%s)" % python.split()[0]: "LAUNCHER_OK" in out}
+              "launcher (%s)" % lbin: "LAUNCHER_OK" in out}
     if "NO_DIR" in out:
         checks["harness"] = False
     system = out.splitlines()[-1] if out and "_OK" not in out.splitlines()[-1] and "NO_" not in out.splitlines()[-1] else ""
@@ -238,6 +244,14 @@ def clean_court(raw):
     return court
 
 
+def role_uses_network(rid, r=None):
+    """Whether a court role has network access (default table + override): such a role never holds data."""
+    r = r if isinstance(r, dict) else {}
+    defaults = {d["id"]: d for d in COURT_DEFAULTS}
+    base = defaults.get(rid) or defaults.get(r.get("base")) or {}
+    return bool(r.get("network") or (base.get("network") and r.get("network") is not False))
+
+
 def server_names(v):
     """The names in the court's shared MCP servers: a list of names is what the app writes. A file from
     before could hold an object of server settings (its keys are the names; the settings themselves come
@@ -302,8 +316,8 @@ def shareable_mcp(mcp_servers):
     from mcp import BUILTIN_SCRIPTS
     out = []
     for n, sv in sorted((mcp_servers or {}).items()):
-        args = sv.get("args") or []
-        if args and os.path.basename(str(args[0])) in BUILTIN_SCRIPTS:
+        words = [sv.get("command") or ""] + [a for a in (sv.get("args") or []) if isinstance(a, str)]
+        if any(os.path.basename(w) in BUILTIN_SCRIPTS for w in words):
             continue
         out.append({"name": n, "command": sv.get("command") or "", "ok_name": bool(_SERVER_ID.match(n)),
                     "enabled": sv.get("enabled", True)})
@@ -473,7 +487,12 @@ def build_command(CFG, goal, run_id=None, spec_len=0, spec_path=None, caps=None,
         # Wrap up, over ssh: the app writes "wrapup" on the run's stdin; the sidecar puts it in a
         # file the master checks each round (a harness that predates it never looks)
         env_prefix = (env_prefix or "env ") + 'BYTEBUNKER_WRAP_FILE="$WRAPF" '
-        launch = "%s%s %s --goal %s%s%s" % (env_prefix, launcher, shlex.quote(script), shlex.quote(goal),
+        try:
+            lwords = shlex.split(launcher) or ["uv", "run"]
+        except ValueError:
+            lwords = launcher.split() or ["uv", "run"]
+        qlauncher = " ".join(shlex.quote(w) for w in lwords)
+        launch = "%s%s %s --goal %s%s%s" % (env_prefix, qlauncher, shlex.quote(script), shlex.quote(goal),
                                           "".join(" " + shlex.quote(x) for x in extra),
                                           ' --spec "$SPEC"' if caps.get("spec") and spec_len else "")
         # Killing the local ssh does NOT stop the remote harness — without a
@@ -493,7 +512,8 @@ def build_command(CFG, goal, run_id=None, spec_len=0, spec_path=None, caps=None,
         # stdin is the stop channel, as before
         spec_in = ('SPEC=$(mktemp) && chmod 600 "$SPEC" && head -c %d <&3 > "$SPEC"; ' % int(spec_len)
                    if caps.get("spec") and spec_len else "")
-        remote = ("cd %s && exec 3<&0; " + spec_in + "WRAPF=$(mktemp); "
+        trap = 'trap \'rm -f "$SPEC" "$WRAPF"\' EXIT HUP INT TERM; ' if spec_in else 'trap \'rm -f "$WRAPF"\' EXIT HUP INT TERM; '
+        remote = ("cd %s || exit 1; exec 3<&0; " + spec_in + "WRAPF=$(mktemp); " + trap +
                   "if command -v setsid >/dev/null 2>&1; then setsid %s & "
                   "else %s & fi; CPID=$!; "
                   "( while IFS= read -r l <&3; do [ \"$l\" = wrapup ] && echo 1 > \"$WRAPF\"; done; "
@@ -729,13 +749,18 @@ def slave_detail(CFG, slave_id):
 _STATS_PY = r"""
 import json, os, glob, time, subprocess
 out = {"ts": time.time()}
+names = None
+for _rt in ("podman", "docker"):
+    try:
+        _r = subprocess.run([_rt, "ps", "--format", "{{.Names}}"], capture_output=True, text=True, timeout=8)
+        if _r.returncode == 0:
+            names = _r.stdout.split()
+            break
+    except Exception:
+        continue
+out["containers"] = names or []
 try:
-    names = subprocess.run(["podman", "ps", "--format", "{{.Names}}"], capture_output=True, text=True, timeout=8).stdout.split()
-except Exception:
-    names = []
-out["containers"] = names
-try:
-    ps = subprocess.run(["pgrep", "-fc", r"python scripts/run_maste[r].py"], capture_output=True, text=True, timeout=5).stdout.strip()
+    ps = subprocess.run(["pgrep", "-fc", r"python[0-9.]* .*run_maste[r]\.py"], capture_output=True, text=True, timeout=5).stdout.strip()
     out["masters"] = int(ps or 0)
 except Exception:
     out["masters"] = None
@@ -743,11 +768,11 @@ except Exception:
 # the slave); a recently touched events file is NOT enough — a killed run
 # leaves fresh files behind
 now = time.time()
-out["live"] = sorted(set(names))
+out["live"] = sorted(set(names or []))
 agg = {"n": 0, "ok": 0, "unverified": 0, "failed": 0, "tokens": 0, "roles": {}, "last_ts": 0}
 try:
     since = now - 86400
-    with open(os.path.expanduser("~/bytebunker-harness/trajectories/spawns.jsonl")) as fh:
+    with open(os.path.join(os.path.expanduser(__HARNESS_DIR__), "trajectories", "spawns.jsonl")) as fh:
         for line in fh:
             try:
                 r = json.loads(line)
@@ -824,7 +849,7 @@ print(json.dumps(out))
 _USAGE_PY = r"""
 import json, os, glob, time, re
 now = time.time(); horizon = now - 14 * 86400
-root = os.path.expanduser("~/bytebunker-harness")
+root = os.path.expanduser(__HARNESS_DIR__)
 out = {"days": {}, "by_role": {}, "by_model": {}, "slaves": 0, "goals": set(), "slave_tokens": 0,
        "slave_prompt": 0, "slave_completion": 0, "master_prompt": 0, "master_completion": 0,
        "master_rounds": 0, "panel_tokens": 0, "panels": 0}
@@ -857,7 +882,10 @@ try:
             d["slaves"] += tok
 except OSError:
     pass
-for path in glob.glob(os.path.join(root, "trajectories", "goal-*", "master.jsonl")):
+_traj_paths = []
+for _pat in ("goal-*", "agents-*", "agent-*", "job-*", "g-*"):
+    _traj_paths.extend(glob.glob(os.path.join(root, "trajectories", _pat, "master.jsonl")))
+for path in sorted(set(_traj_paths)):
     try:
         if os.path.getmtime(path) < horizon: continue
         with open(path) as fh:
@@ -920,7 +948,7 @@ def agent_usage(CFG, max_age=60, on_update=None):
 def _refresh_usage(a, on_update):
     import json as _json
     ssh = (a.get("ssh") or "").strip()
-    py = _USAGE_PY.replace("~/bytebunker-harness", (a.get("dir") or "~/bytebunker-harness"))
+    py = _USAGE_PY.replace("__HARNESS_DIR__", _json.dumps(a.get("dir") or "~/bytebunker-harness"))
     cmd = (ssh_base() + ["-o", "ConnectTimeout=8", ssh, "python3 -c " + shlex.quote(py)]
            if ssh else ["python3", "-c", py])
     try:
@@ -954,7 +982,7 @@ def stats(CFG, max_age=8):
         return _stats_cache["val"]
     a = agent_cfg(CFG)
     ssh = (a.get("ssh") or "").strip()
-    py = _STATS_PY.replace("~/bytebunker-harness", (a.get("dir") or "~/bytebunker-harness"))
+    py = _STATS_PY.replace("__HARNESS_DIR__", _json.dumps(a.get("dir") or "~/bytebunker-harness"))
     py = py.replace("__FAST_METRICS__", _json.dumps(a.get("worker_model_metrics") or "http://127.0.0.1:8001/metrics"))
     if ssh:
         cmd = ssh_base() + ["-o", "ConnectTimeout=8", ssh, "python3 -c " + shlex.quote(py)]
@@ -1196,27 +1224,47 @@ def kill_slave(CFG, slave_id):
     return {"ok": out == "killed", "id": slave_id, "result": out}
 
 
-def run_streaming(cmd, cwd, on_line, stop_event, timeout_s=3600, stdin_first="", wrap_event=None, wrap_file=None):
+def run_streaming(cmd, cwd, on_line, stop_event, timeout_s=3600, stdin_first="", wrap_event=None, wrap_file=None,
+                  answers=None):
     """Run cmd, calling on_line(text) for each stdout line. Returns
     (exit_code, killed). Merges stderr into stdout so a crash is visible.
     A watchdog thread enforces the timeout and honours stop_event, which is
-    only read: a run's cancel event can be passed as it is."""
+    only read: a run's cancel event can be passed as it is. answers: {line:
+    text}; when the command prints that line the text is written to its stdin
+    (once), and the line is not passed on: how a script asks for a file."""
     # stdin stays open for the life of the run: over ssh the remote sidecar
     # reads it, and closing it is how a stop reaches the remote process group
     proc = subprocess.Popen(
         cmd, cwd=cwd or None, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, bufsize=1, stdin=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace",
+        bufsize=1, stdin=subprocess.PIPE,
     )
-    if stdin_first:
-        # first bytes on stdin (a run spec, read by the remote wrapper);
-        # stdin then stays open as the stop channel
-        try:
-            proc.stdin.write(stdin_first)
-            proc.stdin.flush()
-        except OSError:
-            pass
+    try:
+        proc.stdin.reconfigure(newline="\n")        # Windows: keep \n as \n over ssh to a Linux or Mac worker
+    except Exception:
+        pass
     killed = {"v": False}
     ended = threading.Event()
+    answer_stop, answering, ans_lock, stdin_lock = threading.Event(), [], threading.Lock(), threading.Lock()
+    first_ready = threading.Event()
+
+    def answers_done(wait):
+        """Tell a thread that is answering to stop, and say whether all of them have."""
+        answer_stop.set()
+        with ans_lock:
+            threads = list(answering)
+        for t in threads:
+            t.join(wait)
+        return not any(t.is_alive() for t in threads)
+
+    def send_initial():
+        with stdin_lock:
+            first_ready.set()
+            try:
+                proc.stdin.write(stdin_first)
+                proc.stdin.flush()
+            except (OSError, ValueError):
+                pass
 
     def watchdog():
         deadline = time.time() + timeout_s
@@ -1230,12 +1278,13 @@ def run_streaming(cmd, cwd, on_line, stop_event, timeout_s=3600, stdin_first="",
                 wrapped = True
                 try:
                     if wrap_file:
-                        with open(wrap_file, "w") as f:
+                        with open(wrap_file, "w", encoding="utf-8") as f:
                             f.write("1")
                     else:
-                        proc.stdin.write("wrapup\n")
-                        proc.stdin.flush()
-                except OSError:
+                        with stdin_lock:
+                            proc.stdin.write("wrapup\n")
+                            proc.stdin.flush()
+                except (OSError, ValueError):
                     pass
             if stop_event.wait(max(0.0, min(1.0, deadline - time.time()))):
                 killed["v"] = "stopped"
@@ -1245,11 +1294,14 @@ def run_streaming(cmd, cwd, on_line, stop_event, timeout_s=3600, stdin_first="",
                 break
         try:
             try:
-                proc.stdin.close()          # remote: sidecar kills the group
+                if answers_done(2):         # (a write still held by the system is left to the kill below)
+                    with stdin_lock:
+                        proc.stdin.close()  # remote: sidecar kills the group
             except Exception:
                 pass
+            grace = 9 if (cmd and os.path.basename(str(cmd[0])).lower().startswith("ssh")) else 3
             try:
-                proc.wait(6)                # the remote sidecar TERMs the group on EOF within ~1 s
+                proc.wait(grace)            # over ssh: lets the remote sidecar's 8 s grace + container sweep finish
             except subprocess.TimeoutExpired:
                 proc.terminate()
                 try:
@@ -1261,16 +1313,73 @@ def run_streaming(cmd, cwd, on_line, stop_event, timeout_s=3600, stdin_first="",
 
     wd = threading.Thread(target=watchdog, daemon=True)
     wd.start()
+    if stdin_first:
+        # first bytes on stdin (a run spec, read by the remote wrapper), after the watchdog starts
+        # so a stalled ssh connection can still be stopped or time out
+        t0 = threading.Thread(target=send_initial, daemon=True)
+        with ans_lock:
+            answering.append(t0)
+        t0.start()
+        first_ready.wait(1.0)
+    asked = set()
+
+    def answer(text):
+        # Straight to the pipe, a little at a time, and never through proc.stdin's own buffer: a
+        # command that has stopped reading would hold that buffer's lock for good, and the watchdog
+        # closes proc.stdin to stop a run. poll() has no 1024-fd ceiling on macOS or Linux.
+        import select
+        with stdin_lock:
+            try:
+                proc.stdin.flush()
+                fd = proc.stdin.fileno()
+            except (OSError, ValueError):
+                return                      # the command left, or the run was stopped: nothing to answer
+            view, sent = memoryview(text.encode("utf-8")), 0
+            room = getattr(select, "PIPE_BUF", 512) if os.name != "nt" else 0
+            poller = select.poll() if (room and hasattr(select, "poll")) else None
+            if poller is not None:
+                poller.register(fd, select.POLLOUT)
+            while sent < len(view) and not answer_stop.is_set():
+                try:
+                    if poller is not None:
+                        ev = poller.poll(200)
+                        if not ev:
+                            continue
+                        if ev[0][1] & (select.POLLERR | select.POLLHUP | select.POLLNVAL):
+                            return
+                    elif room and not select.select([], [fd], [], 0.2)[1]:
+                        continue
+                    sent += os.write(fd, view[sent:sent + (room or 4096)])
+                except (OSError, ValueError):
+                    return
+
     try:
         for line in proc.stdout:
-            on_line(line.rstrip("\n"))
+            line = line.rstrip("\n")
+            key = line.rstrip("\r")
+            if answers and key in answers and key not in asked and not answer_stop.is_set():
+                asked.add(key)
+                # on its own thread: the command may print while it reads
+                t = threading.Thread(target=answer, args=(answers[key],), daemon=True)
+                with ans_lock:
+                    answering.append(t)
+                t.start()
+                continue
+            on_line(line)
     finally:
         # Output has ended: close stdin FIRST so a remote sidecar still
         # reading it gets EOF and cannot hold the ssh session open, then wait.
         try:
-            proc.stdin.close()
+            if answers_done(2):
+                with stdin_lock:
+                    proc.stdin.close()
         except Exception:
             pass
         code = proc.wait()
         ended.set()           # release the watchdog if the process ended on its own
+        wd.join(2)
+        try:
+            proc.stdout.close()
+        except Exception:
+            pass
     return code, killed["v"]

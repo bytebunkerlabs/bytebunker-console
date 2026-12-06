@@ -432,6 +432,15 @@ class Runner:
             while len(self.calib) > CALIB_KEEP:
                 self.calib.pop(next(iter(self.calib)))
 
+    def _calib_for(self, sid):
+        with self._calib_lock:
+            c = self.calib.get(sid)
+            return dict(c) if isinstance(c, dict) else None
+
+    def _drop_calib(self, sid):
+        with self._calib_lock:
+            self.calib.pop(sid, None)
+
     # ------------------------------------------------------------ pieces
     def caps(self, model):
         c = dict(CAPS_FALLBACK)
@@ -493,6 +502,7 @@ class Runner:
         st = {"phase": "connect", "first": None, "last": None, "kind": "text", "tool_chars": 0,
               "tool_name": "", "shown": ""}
         calls = {}
+        id_slot = {}
         usage, finish, chunks = None, None, 0
         done = threading.Event()
 
@@ -547,7 +557,7 @@ class Runner:
             mid = bot.get("model")
             caps = self.caps(mid)
             ctx_win = caps.get("ctx") or 131072
-            est = estimate_prompt(msgs, body0.get("tools"), self.calib.get(sid), mid)
+            est = estimate_prompt(msgs, body0.get("tools"), self._calib_for(sid), mid)
             room = ctx_win - est["tokens"] - est["margin"]
             if room < 256:
                 raise TurnError("context is full: the prompt is ~%s tokens of a %s-token window. Type /compress "
@@ -591,7 +601,10 @@ class Runner:
                 if over:
                     # the engine names the window it really serves: believe it
                     if over["win"] != ctx_win:
-                        self.d.facts.learn_ctx(mid, over["win"])
+                        served_map = getattr(self.d.registry, "served", None) or {}
+                        base_mid = (mid or "").rsplit("@", 1)[0]
+                        served_now = served_map.get(mid) or served_map.get(base_mid)
+                        self.d.facts.learn_ctx(mid, over["win"], served_ctx=served_now)
                         ctx_win = over["win"]
                     if attempt >= 4:
                         raise TurnError("still over the context window after 4 retries — type /compress to "
@@ -672,12 +685,28 @@ class Runner:
                         delta = (c0 or {}).get("delta")
                         if not delta:
                             continue
-                        for tc in delta.get("tool_calls") or []:
-                            i = tc.get("index") or 0
-                            c = calls.setdefault(i, {"id": "", "name": "", "args": ""})
+                        tc_list = delta.get("tool_calls") or []
+                        for pos, tc in enumerate(tc_list):
                             fn = tc.get("function") or {}
-                            if tc.get("id"):
-                                c["id"] = tc["id"]
+                            tc_id = tc.get("id") or ""
+                            raw_idx = tc.get("index")
+                            if tc_id and tc_id in id_slot:
+                                i = id_slot[tc_id]
+                            elif raw_idx is not None:
+                                if raw_idx in calls and tc_id and calls[raw_idx]["id"] and calls[raw_idx]["id"] != tc_id:
+                                    i = max(calls) + 1
+                                else:
+                                    i = raw_idx
+                            elif not calls:
+                                i = 0
+                            elif pos > 0 or tc_id or (fn.get("name") and calls[max(calls)]["args"]):
+                                i = max(calls) + 1
+                            else:
+                                i = max(calls)
+                            c = calls.setdefault(i, {"id": "", "name": "", "args": ""})
+                            if tc_id:
+                                c["id"] = tc_id
+                                id_slot[tc_id] = i
                             if fn.get("name"):
                                 c["name"] += fn["name"]
                             if fn.get("arguments"):
@@ -748,11 +777,13 @@ class Runner:
             ok_calls, broken = [], []
             for i in sorted(calls):
                 c = calls[i]
+                if not c["id"]:
+                    c["id"] = "call_%s_%d" % (uuid.uuid4().hex[:8], i)
                 (ok_calls if _parses(c["args"] or "{}") else broken).append(c)
             # the engine counted this prompt: that count calibrates the next estimate
             if usage and (usage.get("prompt_tokens") or 0) > 0:
                 self._calibrate(sid, {"model": mid, "tokens": usage["prompt_tokens"],
-                                      "chars": _js_len(_js_json({"m": msgs, "t": body0.get("tools") or None}))})
+                                      "chars": _js_len(_js_json({"m": _prompt_shape(msgs), "t": body0.get("tools") or None}))})
             return {"calls": ok_calls, "broken_calls": broken, "usage": usage, "finish_reason": finish,
                     "circled": circled, "cut_chars": wrote["thinking"] + wrote["answer"], "est_prompt": est["tokens"],
                     "chunks": chunks, "ttft": (st["first"] - t0) if st["first"] else None,
@@ -859,7 +890,7 @@ class Runner:
                 c0 = self.caps(model)
                 probe = build_msgs(messages + [{"role": "user", "content": text, "attachments": atts}], c0,
                                    self.system_prompt(req))
-                est = estimate_prompt(probe, self.tool_defs(c0, req), self.calib.get(sid), model)
+                est = estimate_prompt(probe, self.tool_defs(c0, req), self._calib_for(sid), model)
                 if est["tokens"] <= compress_limit(c0.get("ctx") or 131072, max_tok):
                     break
                 did = self.compress(run, emit, sid, sess, req, "auto", est["tokens"])
@@ -878,8 +909,13 @@ class Runner:
 
         caps = self.caps(model)
         msgs = build_msgs(messages[:-1], caps, self.system_prompt(req))
-        body = {"model": model, "temperature": params.get("temperature", 0.7), "top_p": params.get("top_p", 0.95),
-                "top_k": params.get("top_k", 40), "repetition_penalty": params.get("repetition_penalty", 1.05)}
+        _, gw0 = self.d.registry.resolve(model)
+        pure_openai = bool(gw0 and (gw0.get("kind") == "openai" or "api.openai.com" in (gw0.get("url") or "")))
+        body = {"model": model, "temperature": params.get("temperature", 0.7), "top_p": params.get("top_p", 0.95)}
+        if not pure_openai or "top_k" in params:
+            body["top_k"] = params.get("top_k", 40)
+        if not pure_openai or "repetition_penalty" in params:
+            body["repetition_penalty"] = params.get("repetition_penalty", 1.05)
         if max_tok is not None:
             body["max_tokens"] = max_tok
         if params.get("seed"):
@@ -1047,7 +1083,7 @@ class Runner:
             out["message"] = bot
         if not req.get("ephemeral"):
             self.save(sid, sess, model, req)
-        self.d.record_usage({"model": model, "prompt_tokens": (usage or {}).get("prompt_tokens"),
+        self.d.record_usage({"model": model, "prompt_tokens": tot_prompt if tot_prompt > 0 else (usage or {}).get("prompt_tokens"),
                              "completion_tokens": toks, "ttft_s": ttft, "decode_tok_s": decode,
                              "estimated": not exact}, source=req.get("source") or "app", session=sid,
                             job=req.get("job"), workflow=req.get("workflow"), agent=req.get("agent"))
@@ -1083,38 +1119,44 @@ class Runner:
             text, is_err = self.client_call(run, emit, call, args)
         else:
             terminal = getattr(self.d, "terminal_tools", None)
-            if terminal and name in terminal():
-                # the chat's sandbox mode; running outside it asks (a script or a job cannot be asked)
-                def ask(shown, kind):
-                    if req.get("unattended"):
-                        return "deny"
-                    if not req.get("interactive", True):
-                        raise ApprovalNeeded(name)
-                    return self.d.approvals.ask(run, name, shown, session=sid, kind=kind)
-                denied, args = self.d.terminal_call(args, sid, req.get("access"), ask)
-                if denied:
-                    self.d.trace.log("tool", session=sid, turn=bot.get("turn"), name=name, arguments=args,
-                                     where=where, result=denied[0], is_error=True, ms=int((time.time() - t0) * 1000))
-                    return denied
+            is_term = bool(terminal and name in terminal())
             # (an agent's turn hands these over as functions: its rules as they are at this call)
             own = req.get("tool_policy")
             pol = approvals.policy_for(name, self._annotations(name),
                                        [self.d.tool_policy(), (own() if callable(own) else own) or {}])
             reach = req.get("reach") if req.get("agent") else None
             reach, off = (reach() if callable(reach) else reach), []
-            if reach is not None and (self._annotations(name) or {}).get("openWorldHint") is not False \
-                    and name not in self.d.terminal_tools():
+            if reach is not None and (self._annotations(name) or {}).get("openWorldHint") is not False and not is_term:
                 # an agent's call to a tool that may reach outside this computer (one that does not say is
                 # taken to, as MCP reads a missing hint): an address that is not on its egress list makes
                 # the call an outward action, whatever the tool says of itself. (The built-in terminal is
                 # not read this way: a command line is no list of addresses, and its sandbox has no network.)
                 pol, off = rulesmod.reach_policy(pol, args, reach.get("egress"), reach.get("outward") or "ask")
+            why = None
             guard = getattr(self.d, "guard", None)
             if guard and req.get("agent"):
                 # an agent's tool call passes the guard before anything else, judged on the call itself
                 verdict, why = guard({"kind": "tool", "agent": req["agent"], "name": name, "args": args, "run": run.id})
                 if verdict == "block":
                     pol = "guard"
+            if is_term and pol not in ("deny", "guard"):
+                # the chat's sandbox mode; running outside it asks (a script or a job cannot be asked)
+                def ask(shown, kind):
+                    if req.get("unattended"):
+                        return "deny"
+                    if not req.get("interactive", True):
+                        raise ApprovalNeeded(name)
+                    tmeta = dict(req.get("approval_meta") or {})
+                    if tmeta:
+                        tmeta.setdefault("title", "%s wants to run %s outside the sandbox" % (
+                            tmeta.get("agent") or "an agent", name))
+                        return self.d.approvals.ask(run, name, shown, session=sid, kind=kind, meta=tmeta)
+                    return self.d.approvals.ask(run, name, shown, session=sid, kind=kind)
+                denied, args = self.d.terminal_call(args, sid, req.get("access"), ask)
+                if denied:
+                    self.d.trace.log("tool", session=sid, turn=bot.get("turn"), name=name, arguments=args,
+                                     where=where, result=denied[0], is_error=True, ms=int((time.time() - t0) * 1000))
+                    return denied
             if pol == "ask" and req.get("yes"):
                 pol = "allow"
             if pol == "ask" and req.get("unattended"):
@@ -1233,7 +1275,7 @@ class Runner:
             return {"ok": False}
         while True:
             convo = build_msgs(old, caps, COMPRESS_SYS)
-            e = estimate_prompt(convo, None, self.calib.get(sid), model)
+            e = estimate_prompt(convo, None, self._calib_for(sid), model)
             if e["tokens"] + e["margin"] + SUMMARY_TOKENS <= win:
                 break
             if len(old) <= 1:
@@ -1242,7 +1284,11 @@ class Runner:
             old = lst[:self._cut_at_user(lst, math.ceil(len(old) / 2))]
         last = convo[-1] if convo else None
         if last and last.get("role") == "user":
-            convo[-1] = {"role": "user", "content": str(last.get("content")) + "\n\n" + COMPRESS_ASK}
+            last_c = last.get("content")
+            if isinstance(last_c, list):
+                convo[-1] = {"role": "user", "content": list(last_c) + [{"type": "text", "text": "\n\n" + COMPRESS_ASK}]}
+            else:
+                convo[-1] = {"role": "user", "content": str(last_c or "") + "\n\n" + COMPRESS_ASK}
         else:
             convo.append({"role": "user", "content": COMPRESS_ASK})
         note = ("Context is at ~%s of %s tokens: " % (format(est_tokens, ","), format(win, ","))
@@ -1262,19 +1308,22 @@ class Runner:
             summary = strip_think(tmp["content"]).strip()
             if not summary:
                 raise TurnError("the model returned an empty summary")
-            try:
-                filed = self.d.write_archive({"session": sid, "model": model, "summary": summary,
-                                              "messages": [serialize_msg(m) for m in old]})
-            except OSError:
-                filed = ""
+            filed = ""
+            if not req.get("ephemeral"):
+                try:
+                    filed = self.d.write_archive({"session": sid, "model": model, "summary": summary,
+                                                  "messages": [serialize_msg(m) for m in old]})
+                except OSError:
+                    filed = ""
             marker = {"role": "user", "kind": "summary", "count": len(old), "archive": filed or "",
                       "content": "[Earlier conversation compressed. What follows is a summary of %d messages%s.]"
                                  "\n\n%s" % (len(old), ", archived as " + filed if filed else "", summary)}
             ack = {"role": "bot", "kind": "summary-ack", "model": model,
                    "content": "Understood. I have the summary of the earlier conversation and will continue from it."}
             sess["messages"] = [marker, ack] + lst[len(old):]
-            self.calib.pop(sid, None)
-            self.save(sid, sess, model, req)
+            self._drop_calib(sid)
+            if not req.get("ephemeral"):
+                self.save(sid, sess, model, req)
             emit("compressed", {"count": len(old), "archive": filed or ""})
             return {"ok": True, "count": len(old), "archive": filed or ""}
         except Cancelled:
@@ -1283,7 +1332,8 @@ class Runner:
             # a failed compression stays in the transcript, as the Playground keeps it
             tmp["error"] = "compression failed: " + str(e)[:300]
             sess["messages"].append(tmp)
-            self.save(sid, sess, model, req)
+            if not req.get("ephemeral"):
+                self.save(sid, sess, model, req)
             emit("notice", {"text": tmp["error"]})
             return {"ok": False, "error": tmp["error"]}
 

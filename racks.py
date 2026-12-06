@@ -29,6 +29,8 @@ import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
+import rackcopy
+
 # user@host or a host / ssh alias: never a leading dash (ssh would read an option)
 TARGET = re.compile(r"^(?!-)[A-Za-z0-9._%+-]{1,64}(@(?!-)[A-Za-z0-9._:%\[\]-]{1,253})?$")
 # what `rack remote` accepts in a command, word by word
@@ -215,18 +217,196 @@ def _rq(path):
     return shlex.quote(p)
 
 
-PAIR_CMD = ("export PATH=\"$HOME/.local/bin:$PATH\"; "
+PAIR_CMD = ("export PATH=\"$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin\"; "
             "command -v rack >/dev/null 2>&1 || { echo BB_NO_RACK; exit 3; }; "
             "rack pair --json --key '%s' --name %s")
 
 
+# The app's copy of dgx-serve, sent to a machine: the install script prints COPY_WANT, the app answers on
+# its stdin with the copy as base64 lines and then COPY_END, and UNPACK_PY (run there) checks the hash the
+# script was given before it writes anything. Files of an older copy that the new one no longer has are
+# removed; nothing else in the folder is touched (a site's .env, recipes of its own).
+COPY_WANT, COPY_END = "BB_WANT_COPY", "BB_COPY_END"
+UNPACK_PY = r"""
+import base64, hashlib, io, json, os, select, sys, tarfile
+
+dest, want, keep = sys.argv[1], sys.argv[2], sys.argv[3].split(",")
+
+
+def fail(why):
+    print("BB_ERR " + why)
+    sys.stdout.flush()
+    sys.exit(5)
+
+
+def ours(name):                       # a file a copy may hold: nothing else is ever written or removed
+    parts = name.split("/")
+    if not name or name.startswith("/") or not all(p and p not in (".", "..") for p in parts):
+        return False
+    return name == "VENDOR.json" or any(name == k or (k.endswith("/") and name.startswith(k)) for k in keep)
+
+
+def linked(name):                     # a folder on the way to it that is a link to somewhere else
+    path = dest
+    for part in name.split("/")[:-1]:
+        path = os.path.join(path, part)
+        if os.path.islink(path):
+            return path
+    return None
+
+
+def seconds(doc):
+    t = doc.get("commit_time") if isinstance(doc, dict) else None
+    return t if isinstance(t, int) and not isinstance(t, bool) else None
+
+
+def main():
+    if not select.select([sys.stdin], [], [], 120)[0]:
+        fail("the copy was not sent: nothing was changed")
+    lines = []
+    for line in sys.stdin:
+        line = line.strip()
+        if line == "BB_COPY_END":
+            break
+        lines.append(line)
+    else:
+        fail("the copy stopped before its end: nothing was changed")
+    try:
+        data = base64.b64decode("".join(lines))
+    except ValueError:
+        data = b""
+    if hashlib.sha256(data).hexdigest() != want:
+        fail("the copy is not the one this app sent: nothing was changed")
+    tar = tarfile.open(fileobj=io.BytesIO(data), mode="r:gz")
+    members = tar.getmembers()
+    for m in members:
+        if not m.isfile() or not ours(m.name):
+            fail("the copy holds something it may not: %s: nothing was changed" % m.name)
+    new = set(m.name for m in members)
+    try:
+        arriving = json.loads(tar.extractfile("VENDOR.json").read().decode("utf-8"))
+    except (KeyError, ValueError, AttributeError):
+        fail("the copy does not say what it is: nothing was changed")
+    old, was = set(), None
+    try:
+        with open(os.path.join(dest, "VENDOR.json")) as f:
+            was = json.load(f)
+    except (OSError, ValueError):
+        pass
+    if isinstance(was, dict) and isinstance(was.get("files"), dict):
+        old = set(k for k in was["files"] if isinstance(k, str))
+    # this machine decides too: an app that is itself behind never takes it back
+    if seconds(was) is not None and seconds(arriving) is not None and seconds(was) > seconds(arriving):
+        fail("dgx-serve here is newer than the copy this app carries: nothing was changed (update the app)")
+    for m in members:                 # looked at before anything is written
+        path = os.path.join(dest, *m.name.split("/"))
+        if linked(m.name):
+            fail("%s is a link to another place, and this app does not write through one: nothing was changed" % linked(m.name))
+        if os.path.isdir(path) and not os.path.islink(path):
+            fail("%s is a folder where dgx-serve has a file: nothing was changed" % path)
+
+    made = not os.path.lexists(dest)
+    written, folders = [], []
+    try:                              # every file beside its place first: a full disk changes nothing
+        for m in members:
+            path = os.path.join(dest, *m.name.split("/"))
+            parent, missing = os.path.dirname(path), []
+            while not os.path.isdir(parent):
+                missing.append(parent)
+                parent = os.path.dirname(parent)
+            for d in reversed(missing):
+                os.mkdir(d)
+                folders.append(d)
+            if os.path.lexists(path + ".bbnew"):          # left by a run that was stopped, or put there: never written through
+                os.remove(path + ".bbnew")
+            written.append(path)
+            fd = os.open(path + ".bbnew", os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(tar.extractfile(m).read())
+            os.chmod(path + ".bbnew", 0o755 if m.mode & 0o100 else 0o644)
+    except OSError as e:
+        tidy(written, folders, made)
+        fail("could not write the copy (%s): nothing was changed" % e)
+
+    moved = []                        # then each into place, the one before it kept until all are in
+    try:
+        for path in written:
+            had = os.path.lexists(path)
+            if had:
+                os.replace(path, path + ".bbold")         # a script that is running keeps the file it opened
+            moved.append((path, had))
+            os.replace(path + ".bbnew", path)
+    except OSError as e:
+        try:
+            for path, had in reversed(moved):
+                if had:
+                    os.replace(path + ".bbold", path)
+                elif os.path.lexists(path):
+                    os.remove(path)
+        except OSError as e2:
+            fail("could not put the copy in place (%s), and could not put back what was there (%s): "
+                 "dgx-serve in %s is part old and part new; Update again once that is mended" % (e, e2, dest))
+        tidy(written, folders, made)
+        fail("could not put the copy in place (%s): what was there was put back" % e)
+    for path, had in moved:
+        if had:
+            try:
+                os.remove(path + ".bbold")
+            except OSError:
+                pass
+
+    lower = set(n.lower() for n in new)
+    for name in sorted(old - new):    # what the copy before had and this one has not; never anything else
+        if not ours(name) or name.lower() in lower or linked(name):
+            continue
+        parts = name.split("/")
+        path = os.path.join(dest, *parts)
+        try:
+            if os.path.isdir(path) and not os.path.islink(path):
+                continue
+            os.remove(path)
+        except OSError:
+            continue
+        for depth in range(len(parts) - 1, 0, -1):        # and the folders it leaves empty, never dest itself
+            try:
+                os.rmdir(os.path.join(dest, *parts[:depth]))
+            except OSError:
+                break
+
+
+def tidy(written, folders, made):
+    for path in written:
+        try:
+            os.remove(path + ".bbnew")
+        except OSError:
+            pass
+    for d in reversed(folders):
+        try:
+            os.rmdir(d)
+        except OSError:
+            pass
+    if made:
+        try:
+            os.rmdir(dest)
+        except OSError:
+            pass
+
+
+try:
+    main()
+except SystemExit:
+    raise
+except Exception as e:                # never a bare traceback in someone's log
+    fail("unpacking stopped: %s: %s; look at %s before trying again" % (type(e).__name__, e, dest))
+"""
+
 INSTALL_SH = r"""
-export PATH="$HOME/.local/bin:$PATH"
+export PATH="$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin"
 D="$HOME/dgx-serve"
 if command -v rack >/dev/null 2>&1; then
-  echo "dgx-serve is here already: $(rack version 2>/dev/null | head -1)"
+  echo "dgx-serve is here already: $(rack version 2>/dev/null </dev/null | head -1)"
 else
-  if ! python3 -c 1 >/dev/null 2>&1; then
+  if ! python3 -c 1 >/dev/null 2>&1 </dev/null; then
     case "$(uname -s)" in
       Darwin) echo "BB_ERR python3 is missing: on this Mac, run xcode-select --install (Apple's command line tools), then try again" ;;
       *) echo "BB_ERR python3 is missing: sudo apt install -y python3 git, then try again" ;;
@@ -235,7 +415,11 @@ else
   fi
   if [ -e "$D" ] && [ ! -x "$D/rack" ]; then echo "BB_ERR $D is there and is not dgx-serve: move it away, then try again"; exit 4; fi
   if [ ! -x "$D/rack" ]; then
-    if git --version >/dev/null 2>&1; then
+    if [ -n "$BB_COPY" ]; then
+      echo "putting dgx-serve $BB_COPY_IS into $D, from the copy this app carries"
+      echo "BB_WANT_COPY"
+      python3 -c "$BB_UNPACK" "$D" "$BB_COPY" "$BB_KEEP" || exit 5        # it says why itself (BB_ERR)
+    elif git --version >/dev/null 2>&1; then
       echo "downloading dgx-serve into $D (git clone)"
       git clone -q --depth 1 "$BB_GIT" "$D" || exit 5
     elif command -v curl >/dev/null 2>&1; then
@@ -253,21 +437,123 @@ echo "BB_INSTALLED"
 """
 
 
-def install_script():
+# Update: the copy over the dgx-serve a machine has. Only over a copy: a folder git keeps is somebody's
+# working folder and is left to git pull. What serves keeps serving; rack is not restarted by this.
+UPDATE_SH = r"""
+export PATH="$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin"
+RK=$(command -v rack 2>/dev/null || true)
+[ -n "$RK" ] || [ ! -x "$HOME/dgx-serve/rack" ] || RK="$HOME/dgx-serve/rack"
+[ -n "$RK" ] || { echo "BB_ERR dgx-serve is not on this machine yet: Install puts it there"; exit 4; }
+python3 -c 1 >/dev/null 2>&1 </dev/null || { echo "BB_ERR python3 is missing on this machine: the update needs it"; exit 4; }
+R=$(python3 -c 'import os, sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' "$RK" </dev/null)
+[ -n "$R" ] && [ -x "$R/rack" ] || { echo "BB_ERR could not tell where dgx-serve is on this machine"; exit 4; }
+if [ -e "$R/.git" ] || git -C "$R" ls-files --error-unmatch rack >/dev/null 2>&1 </dev/null; then
+  echo "BB_ERR dgx-serve in $R is a git checkout: update it there with git pull"; exit 4
+fi
+echo "there now: $("$R/rack" version 2>/dev/null </dev/null | head -1), in $R"
+echo "updating it to dgx-serve $BB_COPY_IS, from the copy this app carries"
+echo "BB_WANT_COPY"
+python3 -c "$BB_UNPACK" "$R" "$BB_COPY" "$BB_KEEP" || exit 5              # it says why itself (BB_ERR)
+echo "there now: $("$R/rack" version 2>/dev/null </dev/null | head -1)"
+echo "what is serving keeps serving; the monitor and the gate take the new files when they next start"
+echo "BB_UPDATED"
+"""
+
+
+def compare(there, here):
+    """How a machine's dgx-serve stands against the copy this app carries. there: what its
+    `rack version --json` said; here: rackcopy.info(). Returns {"state", "there", "here", "can_update",
+    "note"}: same; older (Update brings it level); newer (this app is the one behind); checkout (a git
+    checkout: git pull, never this app); unknown (it does not say what it is); none (this app carries no copy)."""
+    there = there if isinstance(there, dict) else {}
+    commit = str(there.get("commit") or "")
+    said = ("%s %s" % (there.get("version") or "", commit)).strip()
+    if not here:
+        return {"state": "none", "there": said, "here": "", "can_update": False, "note": ""}
+    mine = ("%s %s" % (here["version"], here["short"])).strip()
+    out = {"there": said, "here": mine, "can_update": False, "note": ""}
+    t1, t2 = there.get("commit_time"), here.get("commit_time")
+    timed = isinstance(t1, int) and isinstance(t2, int) and not isinstance(t1, bool)
+    if len(commit) >= 7 and here["commit"].startswith(commit):
+        return dict(out, state="same")
+    if commit and not there.get("copy"):
+        age = "" if not timed else (", older than the copy this app carries" if t1 < t2 else ", newer than the copy this app carries")
+        return dict(out, state="checkout", note="a git checkout%s: it is updated there, with git pull" % age)
+    if commit and timed and t1 > t2:
+        return dict(out, state="newer", note="newer than the copy this app carries (%s): update this app" % mine)
+    if commit and timed:
+        return dict(out, state="older", can_update=True, note="older than the copy this app carries (%s)" % mine)
+    return dict(out, state="unknown", can_update=True,
+                note="it does not say which commit it is; this app carries %s" % mine)
+
+
+def the_copy():
+    """The app's own copy, ready to send: (info, tar.gz bytes, sha256), or (None, b"", "") when this
+    app carries none. A copy that is there and not whole is never passed over in silence: PairError."""
+    kind, bad = rackcopy.state()
+    if kind == "none":
+        return None, b"", ""
+    try:
+        if kind != "whole":
+            raise ValueError(bad[0] if bad else "it does not verify")
+        data, sha = rackcopy.pack()
+        info = rackcopy.info()
+        if not info:
+            raise ValueError("it does not verify")
+    except ValueError as e:
+        raise PairError("this ByteBunker's own copy of dgx-serve is damaged (%s): install ByteBunker again" % e)
+    return info, data, sha
+
+
+def _copy_head(copy, sha):
     import shlex
-    return "BB_GIT=%s; BB_TARBALL=%s; %s" % (shlex.quote(os.environ.get("BYTEBUNKER_DGX_SERVE_GIT") or DGX_SERVE_GIT),
-                                             shlex.quote(os.environ.get("BYTEBUNKER_DGX_SERVE_TARBALL") or DGX_SERVE_TARBALL),
-                                             INSTALL_SH)
+    return "BB_COPY=%s; BB_COPY_IS=%s; BB_KEEP=%s; BB_UNPACK=%s; " % (
+        shlex.quote(sha), shlex.quote(("%s %s" % (copy["version"], copy["short"])).strip()),
+        shlex.quote(",".join(rackcopy.KEEP)), shlex.quote(UNPACK_PY))
 
 
-def install_argv(keys, target):
-    """The command that installs dgx-serve on target (LOCAL: here; else over your own ssh)."""
+def _on(keys, target, script):
+    """The command that runs script on target (LOCAL: here; else over your own ssh, with no terminal:
+    a config that forces one would echo what is sent)."""
     import shlex
     if target == LOCAL:
-        if sys.platform == "win32":
-            return ["wsl.exe", "-e", "bash", "-lc", install_script()]
-        return ["/bin/bash", "-c", install_script()]
-    return keys.argv(target, own_key=False, first=True) + ["bash -c " + shlex.quote(install_script())]
+        return ["wsl.exe", "-e", "bash", "-lc", script] if sys.platform == "win32" else ["/bin/bash", "-c", script]
+    return keys.argv(target, own_key=False, first=True, extra=("-T",)) + ["bash -c " + shlex.quote(script)]
+
+
+def _answers(data):
+    import base64
+    return {COPY_WANT: base64.encodebytes(data).decode("ascii") + COPY_END + "\n"}
+
+
+def update_plan(keys, target):
+    """How to bring target's dgx-serve to this app's copy (LOCAL: here; else over your own ssh):
+    {"argv", "answers", "copy"}, or None when this app carries no copy. PairError: a damaged copy."""
+    copy, data, sha = the_copy()
+    if not copy:
+        return None
+    return {"argv": _on(keys, target, _copy_head(copy, sha) + UPDATE_SH), "answers": _answers(data), "copy": copy}
+
+
+def install_script(copy=None, sha=""):
+    """The script that installs dgx-serve. copy (rackcopy.info()) and sha (of the packed copy): the
+    script asks for the copy on its stdin instead of downloading."""
+    import shlex
+    head = "BB_GIT=%s; BB_TARBALL=%s; " % (shlex.quote(os.environ.get("BYTEBUNKER_DGX_SERVE_GIT") or DGX_SERVE_GIT),
+                                          shlex.quote(os.environ.get("BYTEBUNKER_DGX_SERVE_TARBALL") or DGX_SERVE_TARBALL))
+    return head + (_copy_head(copy, sha) if copy else "") + INSTALL_SH
+
+
+def install_plan(keys, target):
+    """How to install dgx-serve on target (LOCAL: here; else over your own ssh):
+    {"argv", "answers", "copy"}. answers goes to agents.run_streaming: what the script may ask for.
+    The app's own copy when it carries one; GitHub when it carries none (a source checkout without
+    one), or when BYTEBUNKER_DGX_SERVE_GIT or _TARBALL names a place to download from. PairError: the
+    app's copy is there and damaged (nothing is downloaded in its place)."""
+    copy, data, sha = None, b"", ""
+    if not (os.environ.get("BYTEBUNKER_DGX_SERVE_GIT") or os.environ.get("BYTEBUNKER_DGX_SERVE_TARBALL")):
+        copy, data, sha = the_copy()
+    return {"argv": _on(keys, target, install_script(copy, sha)), "answers": _answers(data) if copy else None, "copy": copy}
 
 
 def _last(text, n=3):

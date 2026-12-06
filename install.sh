@@ -18,13 +18,15 @@ UPSTREAM=""; KEY=""
 NO_SERVICE=0
 CONSOLE_REPO="${CONSOLE_REPO:-https://github.com/bytebunkerlabs/bytebunker-console.git}"
 
+need_arg() { [ $# -ge 2 ] || { echo "!! $1 requires a value"; exit 2; }; }
+
 while [ $# -gt 0 ]; do
   case "$1" in
-    --dir) DIR="$2"; shift 2;;
-    --port) PORT="$2"; shift 2;;
-    --bind) BIND="$2"; shift 2;;
-    --upstream) UPSTREAM="$2"; shift 2;;
-    --key) KEY="$2"; shift 2;;
+    --dir) need_arg "$@"; DIR="$2"; shift 2;;
+    --port) need_arg "$@"; PORT="$2"; shift 2;;
+    --bind) need_arg "$@"; BIND="$2"; shift 2;;
+    --upstream) need_arg "$@"; UPSTREAM="$2"; shift 2;;
+    --key) need_arg "$@"; KEY="$2"; shift 2;;
     --with-harness)
       echo "!! --with-harness is gone: agents run on a separate worker, never on the console's machine."
       echo "   Install without it, then connect a worker on the Agents screen."
@@ -49,7 +51,7 @@ if [ -f "$DIR/console/server.py" ]; then
 elif [ -f "$(dirname "$0")/server.py" ] && [ "$(cd "$(dirname "$0")" && pwd)" != "$DIR/console" ]; then
   say "installing console from this checkout into $DIR/console"
   mkdir -p "$DIR/console"
-  (cd "$(dirname "$0")" && tar c --exclude=data --exclude=.git --exclude=config.json .) | (cd "$DIR/console" && tar x)
+  (cd "$(dirname "$0")" && tar c --exclude=data --exclude=.git --exclude=config.json --exclude='desktop/dist' --exclude='desktop/build' --exclude='desktop/.venv' --exclude=node_modules --exclude=__pycache__ .) | (cd "$DIR/console" && tar x)
 elif [ -f "$(dirname "$0")/server.py" ]; then
   say "console is this checkout"
 else
@@ -79,7 +81,8 @@ if up:
     cfg["gateways"] = [{"name": "upstream", "url": url, "key": key, "enabled": True}] + gws
 cfg.setdefault("skills_dirs", []); cfg.setdefault("plugins_dirs", [])
 tmp = path + ".tmp"
-with open(tmp, "w") as f:
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as f:
     json.dump(cfg, f, indent=2)
     f.write("\n")
 os.chmod(tmp, 0o600)                    # gateway keys live here
@@ -154,15 +157,22 @@ fi
 
 if [ "$NO_SERVICE" = 1 ]; then
   :
-elif sleep 2 && curl -fs -m 5 "$URL/api/models" >/dev/null 2>&1; then
-  say "console is up at $URL"
 else
-  say "console installed at $URL; it did not answer yet (see $C/data/console.log)"
+  up=0
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    if curl -fs -m 2 "$URL/api/hello" >/dev/null 2>&1; then up=1; break; fi
+    sleep 0.5
+  done
+  if [ "$up" = 1 ]; then
+    say "console is up at $URL"
+  else
+    say "console installed at $URL; it did not answer yet (see $C/data/console.log)"
+  fi
 fi
 cat <<TXT
 
 Next:
-  1. Open $URL (on another machine: ssh -L $PORT:127.0.0.1:$PORT this-host, then the same URL).
+  1. Open it in your browser: bb open   (on another machine: ssh -L $PORT:127.0.0.1:$PORT this-host, then run bb open --print here and open that one-time link).
   2. Gateways: add your model servers, or let it find them on your network.
   3. Cluster: add a rack monitor (rack monitor up on the rack prints its address).
   4. Agents: connect a separate worker to run goals there.

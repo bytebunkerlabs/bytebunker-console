@@ -581,10 +581,10 @@ class Dispatcher(threading.Thread):
             ok, text = self.d.rack_switch(recipe, prop.get("rack"), None)
             self._audit(agent, "agent.rack.switch", ok, recipe=recipe, by_rule=pol == "allow", wake=wake["id"],
                         output=str(text)[-300:])
-            self.say(agent, wake, ("%s switched the rack to %s; it is loading." if ok else
-                                   "%s could not switch the rack to %s: " + str(text)[-200:]) % (agent["name"], recipe))
             if not ok:
                 self._refused[(aid, recipe)] = time.time()
+            self.say(agent, wake, ("%s switched the rack to %s; it is loading." % (agent["name"], recipe)) if ok else
+                     ("%s could not switch the rack to %s: %s" % (agent["name"], recipe, str(text)[-200:])))
         except Exception as e:   # noqa: BLE001
             self._log("propose %s: %s" % (aid, e))
         finally:
@@ -1001,6 +1001,7 @@ class Dispatcher(threading.Thread):
         if pol == "deny":
             self._audit(agent, "agent.action", False, tool=name, cls=cls, decision="deny (its rules)", run=run.id)
             return "not allowed: your rules deny %s actions" % cls, True
+        approved = False
         if pol == "ask":
             decision = self.d.approvals.ask(run, name, args, session=run.meta.get("session"),
                                             meta={"agent": aid, "cls": cls, "reply": wake.get("reply"), "wake": wake["id"],
@@ -1011,10 +1012,31 @@ class Dispatcher(threading.Thread):
                 self._always(agent, name)
             if decision not in ("allow", "always"):
                 return "your owner did not allow this", True
+            approved = True
         fn = getattr(self, "_t_" + name, None)
         if fn is None:
             return "unknown tool: %s" % name, True
-        return fn(run, agent, wake, args, state)
+        state["_approved"] = approved
+        try:
+            return fn(run, agent, wake, args, state)
+        finally:
+            state.pop("_approved", None)
+
+    def _touches_owner_fact(self, agent, name, args):
+        args = args if isinstance(args, dict) else {}
+        if name == "forget":
+            nm = str(args.get("name") or "").strip().lower()
+            if nm.endswith(".md"):
+                nm = nm[:-3]
+            f = self.d.store.fact(agent["id"], nm) if nm else None
+            return bool(f and f.get("trust") != "untrusted")
+        if name == "remember" and args.get("name"):
+            nm = agentstore.slug(args.get("name"), 64)
+            if nm in agentstore.DEVICES or nm == "memory":
+                nm += "-fact"
+            f = self.d.store.fact(agent["id"], nm) if nm else None
+            return bool(f and f.get("trust") != "untrusted")
+        return False
 
     def _policy(self, agent, wake, name, args):
         """allow, ask or deny for one of an agent's own actions, under its rules, for this wake."""
@@ -1027,8 +1049,8 @@ class Dispatcher(threading.Thread):
         if name == "send_message" and self._is_asking_thread(agent, wake, args):
             if pol == "ask":
                 pol = "allow"                   # the chat the ask came from is where its reply goes anyway
-        elif pol == "allow" and cls in rulesmod.SENSITIVE and rulesmod.untrusted(wake) and \
-                (agent.get("rules") or {}).get("untrusted_ask", True):
+        if pol == "allow" and rulesmod.untrusted(wake) and (agent.get("rules") or {}).get("untrusted_ask", True) and (
+                cls in rulesmod.SENSITIVE or name == "start_goal" or self._touches_owner_fact(agent, name, args)):
             pol = "ask"                         # allowed by class or by name ("always"): nobody vouches for this wake
         return pol
 
@@ -1075,7 +1097,10 @@ class Dispatcher(threading.Thread):
                 if decision == "always":
                     self._always(agent, name)
                 if decision in ("allow", "always") and not asker.cancelled:
-                    do()
+                    try:
+                        do(True)
+                    except TypeError:
+                        do()
             except Exception as e:   # noqa: BLE001
                 self._log("court action %s for %s: %s" % (name, aid, e))
             finally:
@@ -1107,6 +1132,8 @@ class Dispatcher(threading.Thread):
     def _is_asking_thread(self, agent, wake, args):
         """Whether this send_message goes to the chat the ask came from. Only a chat counts: a
         letter is an outward action wherever it goes (answering a mail asks, too)."""
+        if wake.get("source") != "telegram" or rulesmod.untrusted(wake):
+            return False
         ch = self._channel_for(agent, args.get("channel"))
         reply = wake.get("reply") or {}
         return bool(ch) and ch["kind"] == "telegram" == reply.get("kind") and bool(ch.get("chat")) and \
@@ -1121,31 +1148,38 @@ class Dispatcher(threading.Thread):
             return ("%s; " % said if said else "") + "from a run woken by %s (%s)" % (describe_source(wake), run.id)
         return said or "run %s" % run.id
 
-    def apply_memory(self, agent, op, wake, run):
+    def apply_memory(self, agent, op, wake, run, approved=False):
         """One memory line from a run (the chat tools and the court's BB_MEMORY lines both land here)."""
         aid = agent["id"]
         kind = str(op.get("op") or "remember")
+        trust = "untrusted" if rulesmod.untrusted(wake) else "owner"
         if kind == "forget":
-            gone = self.d.store.forget(aid, op.get("name"))
+            try:
+                gone = self.d.store.forget(aid, op.get("name"), trust=trust, allow_forget_owner=approved)
+            except agentstore.AgentError as e:
+                return "not forgotten: %s" % e, True
             return ("forgot %s" % op.get("name")) if gone else ("no fact named %r" % op.get("name")), not gone
         try:
             f = self.d.store.remember(aid, op.get("fact"), op.get("type") or "project",
                                       self._source_for(wake, run, op.get("source")), name=op.get("name") or None,
-                                      trust="untrusted" if rulesmod.untrusted(wake) else "owner")
+                                      trust="owner" if approved else trust, allow_overwrite_owner=approved)
         except agentstore.AgentError as e:
             return "not remembered: %s" % e, True
         return ("already known as %s" if f.get("unchanged") else "remembered as %s") % f["name"], False
 
     def _t_remember(self, run, agent, wake, a, state):
-        return self.apply_memory(agent, dict(a, op="remember"), wake, run)
+        return self.apply_memory(agent, dict(a, op="remember"), wake, run, approved=bool(state.get("_approved")))
 
     def _t_forget(self, run, agent, wake, a, state):
-        return self.apply_memory(agent, {"op": "forget", "name": a.get("name")}, wake, run)
+        return self.apply_memory(agent, {"op": "forget", "name": a.get("name")}, wake, run, approved=bool(state.get("_approved")))
 
     def _t_recall(self, run, agent, wake, a, state):
         f = self.d.store.fact(agent["id"], str(a.get("name") or "").strip().lower())
         if not f:
             return "no fact named %r" % a.get("name"), True
+        if f.get("trust") == "untrusted":
+            return "[%s] [untrusted] %s (source: %s; read from untrusted content)\n%s" % (
+                f["type"], f["name"], f["source"], f["fact"]), False
         return "[%s] %s (source: %s)\n%s" % (f["type"], f["name"], f["source"], f["fact"]), False
 
     def peer_ask(self, agent, to, text, wake, handoff=False):
@@ -1277,7 +1311,8 @@ class Dispatcher(threading.Thread):
             # what the master does itself goes through the agent's rules, as a turn's tools do
             "memory": lambda op: self.court_action(
                 run, agent, wake, "forget" if (op or {}).get("op") == "forget" else "remember",
-                {k: v for k, v in (op or {}).items() if k != "op"}, lambda: self.apply_memory(agent, op, wake, run)),
+                {k: v for k, v in (op or {}).items() if k != "op"},
+                lambda approved=False: self.apply_memory(agent, op, wake, run, approved=approved)),
             "ask": lambda to, t: self.court_action(run, agent, wake, "ask_agent", {"agent": to, "text": t},
                                                    lambda: self.peer_ask(agent, to, t, wake)),
             # a job the court's master files: under the agent's rules like schedule_job in a turn, and

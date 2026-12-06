@@ -59,6 +59,14 @@ class AgentUsageTest(unittest.TestCase):
     def test_disabled_agents_ask_nothing(self):
         self.assertIsNone(agents.agent_usage({"agents": {"enabled": False}}))
 
+    def test_test_worker_requires_proto_key_and_usage_globs_cover_server_run_ids(self):
+        import inspect
+        src = inspect.getsource(agents.test_worker)
+        self.assertIn("grep -q proto_key", src)
+        self.assertIn('"docker"', agents._STATS_PY)
+        for pat in ("goal-*", "agents-*", "agent-*", "job-*", "g-*"):
+            self.assertIn(pat, agents._USAGE_PY)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -85,7 +85,33 @@ class Check(unittest.TestCase):
 
     def test_versions_compare_as_numbers(self):
         self.assertGreater(updater.vtuple("v0.10.0"), updater.vtuple("0.9.9"))
-        self.assertEqual(updater.vtuple("1.2"), (1, 2, 0))
+        self.assertEqual(updater.vtuple("1.2"), (1, 2, 0, 0))
+
+    def test_a_letter_is_a_later_build_of_the_same_number(self):
+        order = ["0.9.1", "0.9.2", "v0.9.2a", "0.9.2b", "0.9.2z", "0.9.3", "0.9.10", "0.10.0", "1.0.0"]
+        self.assertEqual(sorted(order, key=updater.vtuple), order)
+        self.assertEqual(updater.vtuple("0.9.2a"), (0, 9, 2, 1))
+        self.assertEqual(updater.vtuple("v0.9.2"), updater.vtuple("0.9.2"))
+        for odd in ("0.9.2-rc1", "0.9.2alpha", "0.9.2 beta", "0.9.2a1", "0.9.2A"):      # not a letter of ours: the numbers alone
+            self.assertEqual(updater.vtuple(odd), (0, 9, 2, 0), odd)
+        for none in ("", None, "latest"):
+            self.assertEqual(updater.vtuple(none), (0, 0, 0, 0))
+
+    def test_a_lettered_release_is_offered_to_the_number_before_it(self):
+        self.rel.publish("0.9.2a", {updater.asset_name("0.9.2a"): b"zip"})
+        r = updater.check("0.9.2", True, self.app)
+        self.assertEqual((r["latest"], r["newer"], r["can_update"]), ("0.9.2a", True, True), r)
+        self.assertEqual(r["asset"]["name"], updater.asset_name("0.9.2a"))
+        self.assertFalse(updater.check("0.9.2a", True, self.app)["newer"])      # the same one
+        self.assertFalse(updater.check("0.9.2b", True, self.app)["newer"])      # and never back
+        self.assertFalse(updater.check("0.9.3", True, self.app)["newer"])
+
+    def test_what_an_app_says_it_is(self):
+        for text, want in (("ByteBunker 0.9.2\n", "0.9.2"), ("ByteBunker 0.9.2a\n", "0.9.2a"), ("ByteBunker 9.9.9", "9.9.9"),
+                           ("ByteBunker 0.9.2b on http://127.0.0.1:1\n", "0.9.2b"), ("0.9.2warning: x", "0.9.2"),
+                           ("127.0.0.1 ByteBunker 0.9.2a\n", "0.9.2a"), ("Python 3.12.7\nByteBunker 0.9.2a\n", "0.9.2a"),
+                           ("ByteBunker\n", None), ("", None), (None, None)):
+            self.assertEqual(updater.said_version(text), want, text)
 
     def test_a_newer_release_that_this_app_can_take(self):
         self.rel.publish("9.9.9", {self.name: b"zip"})
@@ -145,6 +171,9 @@ class Unpack(unittest.TestCase):
             self.assertEqual(os.path.basename(app), name)
             if sys.platform == "darwin":
                 self.assertEqual(updater.unpacked_version(app), "9.9.9")
+                with open(os.path.join(app, "Contents", "MacOS", "ByteBunker"), "w") as f:
+                    f.write("#!/bin/sh\necho 'ByteBunker 0.9.2a'\n")
+                self.assertEqual(updater.unpacked_version(app), "0.9.2a")       # the letter is part of what it is
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

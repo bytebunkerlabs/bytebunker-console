@@ -528,7 +528,7 @@ class AgentStore:
         os.makedirs(self._mdir(aid), exist_ok=True)
         self._write(os.path.join(self._mdir(aid), "MEMORY.md"), "\n".join(lines) + "\n")
 
-    def remember(self, aid, fact, type_="project", source="", name=None, trust="owner"):
+    def remember(self, aid, fact, type_="project", source="", name=None, trust="owner", allow_overwrite_owner=False):
         """Write one fact (a new file, or the same name again to replace it).
         Returns the fact as stored."""
         if self.get(aid) is None:
@@ -560,6 +560,8 @@ class AgentStore:
                 raise AgentError("memory is full (%d facts): forget some, or run the tidy" % MAX_FACTS)
             stamp = time.strftime("%Y-%m-%d %H:%M")
             old = existing.get(nm)
+            if old and old.get("trust") != "untrusted" and trust == "untrusted" and not allow_overwrite_owner:
+                raise AgentError("cannot overwrite owner fact %r from untrusted input without owner approval" % nm)
             head = ["---", "name: " + nm, "type: " + type_, "source: " + source]
             if trust == "untrusted":
                 head.append("trust: untrusted")
@@ -574,7 +576,7 @@ class AgentStore:
         self._git("%s: remember %s" % (aid, nm))
         return rec
 
-    def forget(self, aid, name):
+    def forget(self, aid, name, trust="owner", allow_forget_owner=False):
         nm = str(name or "").strip().lower()
         if nm.endswith(".md"):
             nm = nm[:-3]
@@ -584,6 +586,10 @@ class AgentStore:
             path = os.path.join(self._mdir(aid), nm + ".md")
             if not os.path.isfile(path):
                 return False
+            if trust == "untrusted" and not allow_forget_owner:
+                old = next((f for f in self.memory(aid) if f["name"] == nm), None)
+                if old and old.get("trust") != "untrusted":
+                    raise AgentError("cannot forget owner fact %r from untrusted input without owner approval" % nm)
             os.remove(path)
             self._reindex(aid)
         self._pub("memory", {"id": aid, "op": "forget", "name": nm})
@@ -780,7 +786,7 @@ class AgentStore:
                                                         "trigger")}
             lines.append(json.dumps(base, ensure_ascii=False))
             st = {k: v for k, v in w.items() if k not in base or k == "id"}
-            if st.get("state") and st["state"] != "new":
+            if st.get("state") and (st["state"] != "new" or any(k in st for k in ("tries", "reflex"))):
                 lines.append(json.dumps(st, ensure_ascii=False))
         self._write(self._inbox_path(aid), "\n".join(lines) + ("\n" if lines else ""))
 

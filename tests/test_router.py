@@ -261,6 +261,50 @@ class Learned(unittest.TestCase):
         finally:
             shutil.rmtree(d, ignore_errors=True)
 
+    def test_dead_pinned_gateway_is_not_treated_as_live(self):
+        lv = {"models": [{"id": GLM, "gateway": "spark-1", "served": True}, {"id": QWEN, "gateway": "spark-1", "served": True}],
+              "gateways": ["spark-1", "spark-2"], "starting": [], "load": {}, "recipes": [], "last_recipe": {}}
+        ok_pin = router.route(("master",), {}, cards(), lv, shape="chat", pins={"master": GLM + "@spark-1"})
+        self.assertEqual((ok_pin["ok"], ok_pin["roles"]["master"]["model"]), (True, GLM + "@spark-1"))
+        dead_goal = router.route(("master",), {}, cards(), lv, shape="goal", pins={"master": GLM + "@spark-2"})
+        self.assertEqual((dead_goal["ok"], dead_goal["move"], dead_goal["wanted"]), (False, "park", GLM + "@spark-2"))
+        dead_chat = router.route(("master",), {}, cards(), lv, shape="chat", pins={"master": GLM + "@spark-2"})
+        self.assertEqual((dead_chat["ok"], dead_chat["roles"]["master"]["model"]), (True, GLM))
+        self.assertIn(GLM + "@spark-2", dead_chat["degraded"])
+
+    def test_last_recipe_must_satisfy_role_tags_and_default_slots_apply(self):
+        recipes = [{"name": "glm53-flash-keys", "rack": "spark-1", "roles": ["big", "thinking"], "fits": True},
+                   {"name": "dsv4-vision", "rack": "spark-1", "roles": ["big", "vision", "thinking"], "fits": True}]
+        lv = live(recipes=recipes, last={"rack": "spark-1", "recipe": "glm53-flash-keys", "names": [GLM]})
+        vis_plan = router.route(("master",), {"master": {"vision": True, "tier": "big"}}, cards(), lv, shape="goal")
+        self.assertEqual((vis_plan["move"], vis_plan["propose"]["recipe"]), ("ask", "dsv4-vision"))
+        c = cards()
+        c[MAC]["tok_s"] = c[QWEN]["tok_s"]
+        pool_plan = router.route(("fast",), {}, c, live(QWEN, MAC), shape="goal", default_slots=8)
+        self.assertEqual([e["slots"] for e in pool_plan["roles"]["fast"]["pool"]], [8, 8])
+
+    def test_model_facts_nan_guard_card_merge_and_per_rack_serving(self):
+        import shutil
+        import tempfile
+        import model_facts
+        d = tempfile.mkdtemp()
+        try:
+            f = model_facts.ModelFacts(os.path.join(d, "facts.json"))
+            f.set_card("qwen", {"tier": "big", "vision": True})
+            f.learn_ctx("qwen@gpu2", 16384, served_ctx=32768)
+            self.assertEqual(f.card("qwen@gpu2"), {"tier": "big", "vision": True})
+            f.learn_speed("qwen@gpu2", 90.0)
+            for bad in (float("nan"), float("inf"), float("-inf"), True, False, -5):
+                f.learn_speed("qwen@gpu2", bad)
+            self.assertEqual(f.card("qwen@gpu2")["tok_s"], 90.0)
+            self.assertEqual(f.card("qwen@gpu2")["vision"], True)
+            f.note_serving("glm-recipe", ["glm"], rack="rack-a", now=100.0)
+            f.note_serving("qwen-recipe", ["qwen"], rack="rack-b", now=105.0)
+            self.assertEqual(f.last_serving("rack-a")["recipe"], "glm-recipe")
+            self.assertEqual(f.last_serving("rack-b")["recipe"], "qwen-recipe")
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

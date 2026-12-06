@@ -54,8 +54,10 @@ class Vault:
             return {}
 
     def _write(self, data: dict) -> None:
+        os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
         tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
             f.write("\n")
         try:
@@ -70,9 +72,11 @@ class Vault:
 
     # -- git host tokens --
     def set_git(self, host: str, token: str, user: str = "", kind: str = "pat") -> None:
-        host = (host or "").lower()
+        host = (host or "").strip().lower()
         if not host or not token:
             raise ValueError("host and token are required")
+        if any(c in s for s in (host, token, user or "") for c in ("\r", "\n", "\x00")):
+            raise ValueError("credentials must not contain control characters")
         with self._lock:
             d = self._read()
             d.setdefault("git_hosts", {})[host] = {"token": token, "user": user or "", "kind": kind}
@@ -138,20 +142,31 @@ class Vault:
 # so one helper serves every platform (a .cmd askpass could not pass a token through
 # batch quoting on Windows).
 GIT_HELPER = ('!f() { test "$1" = get || return 0; '
+              'if [ -n "${BB_GIT_HOST:-}" ]; then h=""; '
+              'while IFS="=" read -r k v; do [ -z "$k" ] && break; [ "$k" = host ] && h="$v"; done; '
+              'h="${h%$(printf \'\\r\')}"; '
+              'case "$h" in \\[*\\]:*) h="${h#\\[}"; h="${h%%\\]*}";; \\[*\\]) h="${h#\\[}"; h="${h%\\]}";; *:*) h="${h%%:*}";; esac; '
+              'h=$(printf "%s" "$h" | tr "A-Z" "a-z"); '
+              '[ "$h" = "$BB_GIT_HOST" ] || return 0; fi; '
               'printf "username=%s\\npassword=%s\\n" "${BB_GIT_USER:-x-access-token}" "$BB_GIT_TOKEN"; }; f')
 
 
-def git_env(dirpath: str, token_rec, base=None) -> dict:
+def git_env(dirpath: str, token_rec, base=None, host: str = "") -> dict:
     """Environment for a git command. Always turns off interactive prompts so a
     private repo fails fast instead of hanging a background clone. When a token
     is given, a credential helper feeds it from the environment: the token is
-    never on the command line or in the stored remote URL. (dirpath: kept for
-    callers; no helper file is written.)"""
+    never on the command line or in the stored remote URL. When host is set,
+    the helper only answers credential requests for that host."""
     env = dict(base if base is not None else os.environ)
     env["GIT_TERMINAL_PROMPT"] = "0"
     if token_rec and token_rec.get("token"):
         env["BB_GIT_TOKEN"] = token_rec["token"]
         env["BB_GIT_USER"] = token_rec.get("user") or "x-access-token"
+        want_host = (host or token_rec.get("host") or "").strip().lower()
+        if want_host:
+            env["BB_GIT_HOST"] = want_host
+        else:
+            env.pop("BB_GIT_HOST", None)
         env["GIT_CONFIG_NOSYSTEM"] = "1"       # ignore a machine-wide helper/askpass
         n = int(env.get("GIT_CONFIG_COUNT") or 0)
         for i, value in enumerate(("", GIT_HELPER)):

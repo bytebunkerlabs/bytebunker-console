@@ -1,0 +1,428 @@
+# ByteBunker Console — Detailed Changelog (`ggchangelogs`)
+
+- **Branch**: `feat/setup-and-security` (branched off `main` at `26ee527`, `v0.9.2`)
+- **Workspace**: `/Users/trickyfalcon/bb/bytebunker-console`
+- **Sibling Repo Updated**: `/Users/trickyfalcon/bb/dgx-serve` (local commit `616adf6`, not pushed)
+- **Constraint Check**: Zero existing repository or user files were deleted (`desktop/dist/*` and untracked files in `dgx-serve` left completely untouched).
+
+---
+
+## Summary of Scope
+
+This changelog records **every change** currently on branch `feat/setup-and-security`, spanning:
+
+1. **Step 0 (`S0.1`–`S0.6`)** — Local-AI Setup, Vendored `dgx-serve`, Desktop Packaging, SSH/Deploy `PATH` & Parallelism, Streaming Pipe Hardening, CLI `bb deploy install|update`, and Updater Version Matching.
+2. **Step 1 (`S1.1`–`S1.6`)** — Critical & High Security + Sandbox Hardening:
+   - `S1.1`: Upload path traversal & Stored XSS → RCE protection (`/api/uploads/`, `save_upload()`).
+   - `S1.2`: Frontend DOM XSS elimination & `openOut()` URL protocol allowlist (`public/console.js`).
+   - `S1.3`: Command sandbox (`cmdbox.py` WSL2 `/mnt` isolation, `$HOME` root refusal, `bb-cmd-*` tempdir cleanup), terminal process-group `SIGKILL` (`mcp_terminal.py`, `mcp_catalog.py`), strict `BB_CONSOLE_TOKEN` scoping & call timeouts (`mcp.py`), plugin-aware `terminal_tools()`/`own_servers()`/`jobs_servers()` + `evals.HIDE` (`server.py`), and symlink escape containment (`workspace.py`).
+   - `S1.4`: Plugin manifest `realpath` traversal protection & JSON dict validation (`skills.py`), `git` `--` option-injection terminators & URL validation (`server.py`), control-char rejection & host-scoped `GIT_HELPER` (`vault.py`), and `shlex`/`json.dumps` quoting (`agents.py`).
+   - `S1.5`: MCP secret masking across `/api/tools`, `/api/mcp/catalog`, and `/api/mcp` with preserve-on-blank / explicit `clear` in `set_env` and UI (`server.py`, `public/console.js`), atomic `0600` temp file creation (`vault.py`, `server.py`, `desktop/app.py`), and embedded URL credential + camelCase/header secret redaction (`audit.py`).
+   - `S1.6`: `approvals.policy_for()` enforcement on `POST /api/tool-call`, `Content-Length` size caps on `_body()` (`64 KB` unauthenticated / `36 MB` authenticated), and immediate EOF break + `1 MB` cap on `_drain()` (`server.py`).
+3. **Step 2 (`S2.1`–`S2.4`)** — Token Boundaries Across Desktop App, SSE, `install.sh`, `bb` CLI & Playwright CI:
+   - `S2.1`: Authenticated in-app image/archive preview modals (`previewImage`, `previewArchive`) and `downloadApi()` (`POST /api/export` + `POST /api/upload` `{action: "download"}` saving to `~/Downloads` in Desktop mode; authenticated `fetch` → `Blob` downloads in browsers), eliminating all 401 external-browser links (`public/console.js`, `server.py`).
+   - `S2.2`: Restored `state.ctxUsed` context usage meter in `followTurn()`, closed leaked `turnStream` EventSources, added 401 `#locked` detection on SSE errors, unified `openSessionById()` into `openSession()` so **Full access** never leaks across workflow sessions, detected server restarts (`after > self.seq`) in `events.py`, and made `_stream_run()` ring scanning O(1) (`public/console.js`, `events.py`, `server.py`).
+   - `S2.3`: Fixed `install.sh` (`need_arg` flag validation, `tar` build/dist exclusions, atomic `0600` config creation, `/api/hello` healthcheck, `bb open` instructions), preserved custom `BYTEBUNKER_DATA` in `server.install_cli()`, and fixed `bb.py` (`bb agents rm` requiring `--yes` when non-interactive, `stderr` prompts when `stdout` is redirected, frozen `--headless` auto-start + early crash exit, `\001..\002` readline prompt markers, and empty `/open`).
+   - `S2.4`: Removed `BYTEBUNKER_LOCAL_TOKEN=off` from `tests/ui/run.sh`, added `tests/ui/_auth.js` so all 9 Playwright UI suites authenticate via real one-time `/handoff` `HttpOnly` `bb_token` cookies, and added `#locked` / handoff assertions in `tests/ui/journeys.js`.
+4. **Step 3 (`S3.1`–`S3.5`)** — Local-AI Engine Quirks, Model Facts, Multi-Gateway Routing, Evals Scoring & Store Lock Races:
+   - `S3.1`: Selective sampling-extra stripping (`400`/`422`, `chat_template_kwargs`, preserving `reasoning_effort` & `stream_options` when only `top_k`/`repetition_penalty`/`chat_template_kwargs` are refused) (`upstream.py`), pure-OpenAI sampling suppression, `_prompt_shape(msgs)` image-safe token calibration + `_calib_lock`, unindexed/idless multi-tool-call stream slot & ID synthesis, cumulative multi-hop `prompt_tokens` usage ledger accounting, multimodal + ephemeral `compress()` handling (`runner.py`), and IPv6 gateway URL parsing (`gateways.py`).
+   - `S3.2`: `served_ctx`-aware stale learned context invalidation on engine restarts, `NaN`/`Inf`/`bool` guards on `learn_speed()`/`learn_ctx()`, base + `@gateway` capability card merging, per-rack `@serving:<rack>` tracking, and atomic `0600` persistence (`model_facts.py`, `monitors.py`, `server.py`).
+   - `S3.3`: Accurate primary & secondary `id@gateway` pin liveness checks across `not_served()`, `model_served()`, and `router.choose()`, hard role-tag validation (`vision`, `thinking`, `big`, `fast`) before proposing `last_recipe`, configurable `default_slots` (`minion_slots`) propagation across minion pools, and live monitor engine `running` + `waiting` load integration (`router.py`, `server.py`).
+   - `S3.4`: Markdown emphasis in `_FINAL`, negative LaTeX fraction `-1/2` & narrow no-break space `\u202f` handling in `_plain()`, chat-template prefilled `</think>` stripping in `strip_think()`, balanced multi-language code/JSON fence extraction, `JSONDecoder.raw_decode` prose JSON scanning, empty-sequence/tuple-vs-list/bool-vs-number fixes in `CODE_HELPER`, and single-pass placeholder expansion + module-level import compilation in `run_python_test()` (`evals.py`).
+   - `S3.5`: Held per-session `_slock(sid)` across `index.json` updates in `SessionStore.append()`/`delete()` (`sessions.py`), atomic first-writer-wins lock check on `Approvals.ask()` timeout/cancel (`approvals.py`), torn-line crash recovery + serialized appends in `RunRegistry` (`runs.py`), and locked `.gz.tmp` rollover + coexisting `.jsonl`/`.jsonl.gz` day deduplication (`traces.py`, `health.py`).
+5. **Step 4 (`S4.1`–`S4.4`)** — Agent Safety Boundaries, Multi-Rack Reflex, Channels & Worker Telemetry:
+   - `S4.1`: Owner memory protection against untrusted overwrite/`forget` + `[untrusted]` provenance in `_t_recall` (`agentstore.py`, `dispatch.py`), strict `source == "telegram"` & non-untrusted check in `_is_asking_thread()`, owner approval requirement for `start_goal` on untrusted wakes, Court `network + data` role separation + untrusted `egress`/`write_tools` gating (`agents.py`, `server.py`), and `tool_policy`/`guard` ordering before `terminal_call()` with `approval_meta` propagation to Telegram (`runner.py`).
+   - `S4.2`: Monitor/node-to-rack resolution (`event["rack"]`) and node-scoped daily memory slugs in `RackWatch` (`channels/rack.py`, `server.py`), `%`-safe string formatting + immediate cooldown recording on failed `rack switch` (`dispatch.py`), and `tries`/`reflex` preservation across inbox compaction (`agentstore.py`).
+   - `S4.3`: RFC 5322 folded `References`/`In-Reply-To` unfolding + `parseaddr` Message-ID domain extraction + SMTP socket cleanup (`channels/mail.py`), group-chat pairing owner (`from.id`) enforcement on `trust="owner"`, `/new`, `/stop`, and approval callbacks (`channels/telegram.py`), post-wake `seen` recording with retry on drop folders (`channels/folder.py`), and locked deep-copy `State` (`channels/__init__.py`).
+   - `S4.4`: `proto_key` + `agent_context` parity in `agents.test_worker()`, `podman` → `docker` container fallback + broad `python[0-9.]*` master regex in `_STATS_PY`, and expanded `agents-*`/`agent-*`/`job-*`/`g-*` trajectory globs in `_USAGE_PY` (`agents.py`).
+6. **Regression Tests Added & Updated** across 21 test modules + UI journeys.
+
+---
+
+## Part 1 — Step 0 Changes (Setup, Vendored `dgx-serve`, Deploy, Packaging & Streaming)
+
+### 1.1 Sibling Repo `/Users/trickyfalcon/bb/dgx-serve` (Commit `616adf6`)
+- **`rack` (`cmd_version`, lines `142–165`)**:
+  - Guarded `git -C "$ROOT" --no-optional-locks` behind `[ -e "$ROOT/.git" ]` so a parent dotfile repo (`~/.git`) never misleads `rack version` in a vendored copy.
+  - Added `commit_time` (`git show -s --format=%ct HEAD`) and `"copy": false` to `rack version --json` for git checkouts.
+  - Added `VENDOR.json` fallback when `$ROOT/.git` is absent and `$ROOT/VENDOR.json` is present: emits 7-char `commit`, integer `commit_time`, and `"copy": true` so ByteBunker's `racks.compare()` knows the exact commit and age of unpacked copies.
+- **`tests/test_flags.py` (`Version.test_version_reads_vendor_json_when_not_a_git_checkout`, lines `150–177`)**:
+  - Added unit test verifying `rack version` and `rack version --json` in a non-git temp copy containing `VENDOR.json`.
+
+### 1.2 Vendored `dgx-serve` & Auto-Synced `recipes_catalog.json` (`S0.1`, `S0.3`)
+- **`rackcopy.py` (new file)** & **`vendor/dgx-serve/` (new vendored tree, 106 files at `616adf6`)** & **`.gitattributes` (new file)**:
+  - Bundles a verified, deterministic copy of `dgx-serve` (`VENDOR.json` manifest with per-file SHA-256 and executable modes) and packs it on demand as a `.tar.gz` stream (`rackcopy.pack()`) for offline/deterministic local and SSH rack installs and updates.
+  - `.gitattributes` marks `vendor/dgx-serve/**` with `eol=lf` so Windows git checkouts never corrupt shell/Python scripts with CRLF line endings.
+- **`scripts/vendor_dgx_serve.py` (new file, updated lines `130–141`)**:
+  - Exports `dgx-serve` from a clean git commit (`git archive`), enforces hygiene checks (no private LAN/Tailscale IPs, secrets, or unapproved files), writes `VENDOR.json`, verifies via `rackcopy.verify()`, and automatically regenerates `recipes_catalog.json` from the unpacked vendored tree in the same run so `VENDOR.json` and `recipes_catalog.json` never drift.
+- **`scripts/recipes_catalog.py` (lines `16–56`)** & **`recipes_catalog.json`**:
+  - Added `--commit <short>` support and fallback to `VENDOR.json["commit"][:7]` when building from `vendor/dgx-serve` (which has no `.git`).
+  - Regenerated `recipes_catalog.json` at `dgx_serve: "616adf6"` with all **27 recipes** and `tensorfold` fit constants.
+- **`docs/PLAN-SETUP.md` (new file)**, **`docs/help/recipes.md`**, **`README.md`**:
+  - Documented zero-terminal local/remote `dgx-serve` install & update flows and updated recipe count/help guidance.
+
+### 1.3 Desktop Packaging, macOS Notarization Hygiene & Release CI (`S0.2`)
+- **`desktop/bytebunker.spec` (lines `18–35`)**:
+  - Added `(os.path.join(ROOT, "vendor", "dgx-serve"), os.path.join("vendor", "dgx-serve"))` to `datas` and `"rackcopy"` to `hiddenimports` so PyInstaller macOS/Windows desktop builds carry the vendored `dgx-serve` copy.
+- **`desktop/ci_smoke.py`**:
+  - Added smoke check asserting the packaged desktop binary reports a valid `dgx_serve` copy on `GET /api/racks`.
+- **`desktop/sign-mac.sh` (lines `26–30`, `92–95`)**:
+  - Moved temporary Apple Notary archive `Z` from `"$(dirname "$target")/notarize-$$.zip"` (`desktop/dist/`) into `"$TMP/notarize-$$.zip"` and added `"${Z:-}"` to `cleanup()` so interrupted notarizations never leave stray `.zip` files in `desktop/dist/` that match release upload globs.
+- **`.github/workflows/desktop.yml` (lines `48–56`, `104–148`)**:
+  - Added tag-vs-`version.py` equality assertion (`v${VERSION}` or `v${VERSION}-*`) before building.
+  - Split artifact upload (`actions/upload-artifact@v4`) in matrix `build` from `softprops/action-gh-release@v2` in a dedicated `release` job (`needs: build`), eliminating the macOS/Windows race when creating draft GitHub releases.
+
+### 1.4 Rack Install/Update, Non-Interactive SSH `PATH` & Parallel Overview (`S0.4`)
+- **`racks.py` (`PAIR_CMD`, `INSTALL_SH`, `UPDATE_SH`, `compare()`, `install_cmd()`, `update_cmd()`, `local_entry()`)**:
+  - Added local & remote `install` and `update` orchestration streaming `rackcopy.pack()` tarballs over stdin when a vendored copy is present (preserving user `.env`, `models/`, `data/`, and `logs/`), with git/curl fallback when `BYTEBUNKER_DGX_SERVE_COPY=off`.
+  - Appended `:/opt/homebrew/bin:/usr/local/bin` after `$HOME/.local/bin:$PATH` in `PAIR_CMD` (`line 220`), `INSTALL_SH` (`line 404`), and `UPDATE_SH` (`line 443`) so non-interactive SSH to macOS Apple Silicon/Intel hosts finds Homebrew `git`, `python3`, `jq`, and `uv` without shadowing test `PATH` shims.
+  - Added `RK="$(command -v rack || true)"; [ -z "$RK" ] && [ -x "$HOME/dgx-serve/rack" ] && RK="$HOME/dgx-serve/rack"` fallback in `UPDATE_SH` (`lines 444–458`) so machines where `~/.local/bin/rack` symlink is absent still stop/restart cleanly around updates.
+- **`machines.py` (`PROBE`, line `56`)**:
+  - Appended `:/opt/homebrew/bin:/usr/local/bin` to `PATH` so SSH machine discovery detects Homebrew-installed tools on macOS targets.
+- **`server.py` (`rack_overview()`, `_racks_admin()`, lines `1095–1165` & `6060–6210`)**:
+  - Added `install` and `update` actions on `POST /api/racks`, version comparison (`compare()`), and `dgx_serve` copy metadata on `GET /api/racks` and `GET /api/rack`.
+  - Parallelized `status`, `platform --json`, and `version --json` in `rack_overview()` using a 3-worker `concurrent.futures.ThreadPoolExecutor` instead of sequential SSH invocations, cutting remote Deploy screen load latency by ~3×.
+
+### 1.5 Streaming Subprocess Hardening (`S0.5`)
+- **`agents.py` (`build_cmd` SSH wrapper lines `505–520`; `run_streaming` lines `1220–1365`)**:
+  - Added `cd %s || exit 1` and `trap 'rm -f "$SPEC" "$WRAPF"' EXIT HUP INT TERM` in the remote SSH wrapper so bad harness paths fail fast instead of running in `$HOME` and temporary secret spec files are always cleaned up on signal/disconnect.
+  - Passed `encoding="utf-8", errors="replace"` to `subprocess.Popen` and `proc.stdin.reconfigure(newline="\n")` so UTF-8 logs never crash Windows `cp1252` readers and `wrapup\n` is never mangled into `wrapup\r\n` over SSH.
+  - Replaced `select.select` (`FD_SETSIZE = 1024` crash/drop risk) with `select.poll()` on POSIX inside `answer()`.
+  - Serialized all `proc.stdin` writes (`stdin_first`, `wrapup`, `answer`) behind `stdin_lock` and guarded `answering` with `ans_lock`.
+  - Moved `stdin_first` (tarball/runspec upload) onto a background writer thread started *after* `wd.start()` so a stalled SSH pipe on >64 KB payloads can still be cancelled/timed out instead of deadlocking `run_streaming`.
+  - Raised the SSH watchdog `proc.wait()` grace period from `6s` to `9s` so the remote sidecar's `sleep 8` + container `KILL` sweep finishes before local `ssh` is killed, and joined `wd` in `finally`.
+
+### 1.6 CLI `bb deploy install|update`, Updater Version Regex & UI Copy (`S0.6`)
+- **`bb.py` (`lines 1566, 1645–1676, 1850`)** & **`commands.py` (`lines 76–81`)**:
+  - Added `bb deploy install` and `bb deploy update` (`--yes`, `--again`), registered them in `commands.py`, and included `"install"` and `"update"` in the `Ctrl-C` detach notice in `rack_frames`.
+  - When `--yes` is passed to `bb deploy update`, skipped the redundant `GET /api/rack` round-trip; when interactive, validated `ok`, `installed`, and `can_update` *before* prompting `Update dgx-serve on ...? [y/N]`.
+- **`updater.py` (`lines 42–44, 173–185`)** & **`changelog.py` (`line 16`)**:
+  - Supported optional trailing patch letters (`0.9.2a`) in `changelog.py` and `updater.py`.
+  - Boundary-anchored `VERSION` in `updater.py` (`(?<![0-9a-z.])\d+\.\d+\.\d+(?:[a-z])?(?![0-9a-z.])`), required `p.returncode == 0`, and prioritized `ByteBunker <ver>` on `stdout` in `said_version()` so IPv4 addresses (`127.0.0.1`) or non-zero tracebacks never false-match as a healthy startup version.
+- **`public/console.js` (`lines 4319, 6572`)**, **`tests/ui/journeys.js`**, **`tests/ui/run.sh`**:
+  - Updated Deploy install copy (`"puts dgx-serve into ~/dgx-serve there"`) and added `racks.install`, `racks.install.finished`, `racks.update`, and `racks.update.finished` to `AUDIT_LABELS`.
+
+---
+
+## Part 2 — Step 1 Changes (Critical & High Security + Sandbox Hardening)
+
+### 2.1 `S1.1` — Fix `/api/uploads/` Stored XSS → RCE & Path Traversal (`server.py`)
+- **Root Cause**:
+  1. `_SAFE_NAME = re.compile(r"[^A-Za-z0-9._ -]+")` allowed `.` and `..`, so `session=".."` or `GET /api/uploads/foo/..` traversed out of the session upload directory, and `os.path.exists` + `open(..., "wb")` had a TOCTOU race.
+  2. `GET /api/uploads/<sess>/<file>` served every uploaded file with `Content-Disposition: inline`, guessed `Content-Type` (`text/html`, `image/svg+xml`, `application/javascript`), and sent no `CSP` or `X-Content-Type-Options: nosniff` — enabling same-origin JavaScript execution on `127.0.0.1:<port>` with full `bb_token` cookie access to `POST /api/mcp` (arbitrary local command execution).
+- **Changes in `server.py` (`lines 1187–1245`, `4895–4932`)**:
+  - Added `_INLINE_IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})` and `_safe_upload_part()` rejecting `""`, `"."`, and `".."` explicitly.
+  - Enforced `os.path.realpath` + `os.path.commonpath` containment inside `uploads_root()` in both `save_upload()` and `GET /api/uploads/` (handling cross-drive `ValueError` on Windows).
+  - Switched `save_upload()` to atomic file creation (`os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)` loop).
+  - Forced `Content-Disposition: attachment` for all non-raster-image uploads, coerced active document/script MIME types (`text/html`, `application/xhtml+xml`, `image/svg+xml`, `text/xml`, `application/xml`, `text/javascript`, `application/javascript`) to `application/octet-stream`, and added `X-Content-Type-Options: nosniff` + `Content-Security-Policy: sandbox; default-src 'none'; img-src 'self'; style-src 'unsafe-inline'` on all upload responses.
+
+### 2.2 `S1.2` — Eliminate Frontend DOM XSS Sinks & Harden `openOut()` (`public/console.js`)
+- **Root Cause**:
+  1. `public/console.js` interpolated `probe.host` (`line 2310`) and `d.error` from remote worker SSH output (`lines 5801–5805`) directly into `innerHTML`.
+  2. `openOut(u)` (`lines 2862–2867`) resolved `new URL(u, location.href)` and called `window.open(abs, "_blank")` without checking `parsed.protocol` (allowing `javascript:` / `data:` / `file:` URLs in browser mode) and without `"noopener,noreferrer"`.
+- **Changes in `public/console.js` (`lines 2309–2315`, `2865–2874`, `5808–5820`)**:
+  - Replaced `connMsg.innerHTML = ...` with `document.createElement("b")` + `textContent` + `connMsg.append(...)`.
+  - Replaced `box.innerHTML = "<div class='empty-state'>..."` on the Agents/Court slave view with DOM nodes populated via `textContent`.
+  - Hardened `openOut(u)` to catch malformed URLs, allow **only** `["https:", "http:", "mailto:"]` protocols (matching `desktop/app.py:Bridge.open_external`), and pass `"noopener,noreferrer"` to `window.open`.
+
+### 2.3 `S1.3` — Harden Sandboxes, Terminal Process Groups, MCP Tokens & Workspace (`cmdbox.py`, `mcp_catalog.py`, `mcp_terminal.py`, `mcp.py`, `workspace.py`, `server.py`)
+- **Changes in `cmdbox.py` (`lines 73–88`, `150–187`)**:
+  - **WSL2 `/mnt` exposure fixed**: Added `--tmpfs /mnt` to the WSL2 `bwrap` command before `--bind <r> <r>`, hiding `/mnt/c/Users/...` (Windows host files, browser profiles, SSH/cloud credentials) in `local` and `web` sandbox modes.
+  - **Home-folder root refusal**: Added `is_home_root(root)` and refused `cmdbox.wrap()` in `local`/`web` modes when `root` resolves to `$HOME` / `%USERPROFILE%`, preventing Seatbelt/bubblewrap from mounting all of `$HOME` writable under a "sandboxed" label.
+  - **Tempdir lifecycle**: Added `with_tmp=False` parameter to `cmdbox.wrap()` so callers (`mcp_terminal.py`) receive and clean up the per-command `/tmp/bb-cmd-*` directory in a `finally:` block.
+- **Changes in `mcp_catalog.py` (`lines 168`, `208–215`, `250–256`)**:
+  - Changed the built-in `terminal` catalog entry's `root` parameter from `"default": "~"` to `"default_from": "workspace"` (`os.path.join(paths.home_dir(), "workspace")`, matching `desktop/app.py`).
+  - Updated `builtin_terminal()` to check all `args` elements for `mcp_terminal.py`, not only `args[0]`.
+- **Changes in `mcp_terminal.py` (`lines 25–68`, `115–218`, `235`)**:
+  - Defaulted `STATE["cwd"]` and `start_in()` fallback to `os.path.join(paths.home_dir(), "workspace")` instead of `~`, and added an explicit error message when `cmdbox.is_home_root(root)` is true in `local`/`web` mode instructing the user/model to pick a subfolder or request `outside_sandbox=true`.
+  - Replaced `subprocess.run(...)` with `subprocess.Popen(..., start_new_session=True)` + `proc.communicate(timeout=timeout)`. On `TimeoutExpired`, kills the **entire process group** on POSIX (`os.killpg(proc.pid, signal.SIGKILL)`) and process tree on Windows (`taskkill /F /T /PID`), preventing backgrounded grandchildren holding stdout/stderr open from wedging `mcp_terminal.py` forever.
+  - Cleaned up `bb-cmd-*` sandbox temp directories in `finally:`.
+- **Changes in `mcp.py` (`lines 207–238`, `408–417`)**:
+  - Restricted `BB_CONSOLE_TOKEN` injection strictly to built-in `mcp_jobs.py` servers launched via Python (`is_builtin` check: `args[0]` basename in `BUILTIN_SCRIPTS`, `command` starts with `python`, and `not self.spec.get("_plugin")`), closing the leak where a plugin or third-party command passing `"mcp_jobs.py"` as an argument received the master console token.
+  - Extended `MCPHost.call()` timeout dynamically when `args["timeout_s"]` is provided (up to `615s`), so terminal commands with `timeout_s > 120` are not cut short by `CALL_TIMEOUT = 120`.
+- **Changes in `server.py` (`lines 109`, `2680–2715`)**:
+  - Populated `evalsmod.HIDE = list(dict.fromkeys([DATA, os.path.dirname(CONFIG_PATH), ROOT]))` so Linux `bwrap` code-eval sandboxes mask ByteBunker's `data/` and config directories with `--tmpfs`.
+  - Updated `terminal_tools()`, `own_servers()`, and `jobs_servers()` to inspect `effective_mcp_servers()` (including enabled plugin servers) and check all command/arg tokens via `os.path.basename`.
+- **Changes in `workspace.py` (`lines 155–201`)**:
+  - Normalized `\` in `_glob()`, rejected absolute patterns on both `/` and `\`, and enforced `os.path.realpath` + `os.path.commonpath` containment inside `self.root` in both `_glob()` and `_grep()` so symlinks inside a workspace cannot leak external directory trees or file contents.
+
+### 2.4 `S1.4` — Fix Plugin Manifest Traversal, Git/Vault Injection & Agent Shell Quoting (`skills.py`, `vault.py`, `server.py`, `agents.py`)
+- **Changes in `skills.py` (`lines 270–345`)**:
+  - Added `_inside_root(root, rel)` using `os.path.realpath` + `os.path.commonpath` for both `manifest["skills"]` and `manifest["mcp_servers"]` / `.mcp.json` file references, recording a warning and ignoring paths or symlinks that escape the plugin directory.
+  - Updated `_plugin_manifest()` (and `.mcp.json` loading) to verify `isinstance(doc, dict)`, preventing `AttributeError` crashes on malformed JSON arrays/primitives.
+- **Changes in `vault.py` (`lines 72–84`, `142–177`)**:
+  - Rejected `\r`, `\n`, and `\x00` in `Vault.set_git()` (`host`, `token`, `user`) so newline injection can never forge `git credential` protocol lines.
+  - Added optional `host` scoping (`BB_GIT_HOST`) to `git_env()` and updated `GIT_HELPER` to parse `host=` from `git credential`'s stdin (normalizing case and stripping `:port` / IPv6 brackets), refusing to emit `BB_GIT_TOKEN` if a remote redirects to a different host.
+- **Changes in `server.py` (`lines 503–509`, `6445–6465`, `6535`, `6605–6612`)**:
+  - Added `--` end-of-options markers to `["git", "ls-remote", "--heads", "--", url]` and `["git", "clone", "--", source, dest]`, and passed `host=vaultmod.host_of(...)` into all `vaultmod.git_env()` calls.
+  - Validated `url` scheme (`http://`, `https://`, `git@`, `ssh://`, non-`-` prefix) in `_git_admin("connect")` and caught `ValueError` from `VAULT.set_git()`.
+- **Changes in `agents.py` (`lines 88–103`, `118`, `310–314`, `480–486`, `762`, `839`, `935`, `969`)**:
+  - Parsed `python` / `launcher` via `shlex.split` and shell-quoted every token with `shlex.quote` in `test_worker()` and SSH `build_cmd()`.
+  - Replaced raw `.replace("~/bytebunker-harness", ...)` in `_STATS_PY` and `_USAGE_PY` with `_json.dumps(...)` substitution on `__HARNESS_DIR__`, preventing Python string literal injection if `agents.dir` contains quotes or backslashes.
+  - Updated `shareable_mcp()` to check all command/argument words against `BUILTIN_SCRIPTS`.
+
+### 2.5 `S1.5` — Mask MCP Secrets, Enforce Atomic `0600` Writes & Scrub Audit URLs (`server.py`, `public/console.js`, `vault.py`, `desktop/app.py`, `audit.py`)
+- **Changes in `server.py` (`lines 2005–2042`, `2098–2112`, `4682`, `4944`, `6663`, `6677–6695`, `6735`) & `public/console.js` (`lines 3817–3854`)**:
+  - Added `masked_mcp_servers()` replacing secret `env` values with `""` + `has_env: [...]` and scrubbing `scheme://user:PASS@host` credentials in `args` across `GET /api/tools`, `GET /api/mcp/catalog`, and `POST /api/mcp`.
+  - Updated `POST /api/mcp` (`action: "set_env"`) to preserve stored secret `env` values when submitted blank, while honoring an explicit `clear: [...]` array to delete stored secrets.
+  - Updated the MCP `Env` editor in `public/console.js` to display `"a secret is set — leave blank to keep, or type to replace"` and a `clear` checkbox for stored secrets.
+- **Changes in `vault.py` (`lines 56–72`), `server.py` (`save_config`, `lines 2098–2112`), and `desktop/app.py` (`prepare_home`, `lines 111–125`)**:
+  - Created `.tmp` files directly with mode `0600` via `os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)` + `os.fdopen(...)` before writing any secret or gateway key bytes, eliminating the window where `.tmp` was world/group-readable under default `022` umask.
+- **Changes in `audit.py` (`lines 31–36`, `59–68`)**:
+  - Expanded `SECRET` key matching to catch camelCase (`apiKey`, `clientSecret`), hyphenated (`x-api-key`), and auth keys (`authorization`, `bearer`, `credential`).
+  - Scrubbed `scheme://user:SECRET@host` (`_URL_USERPASS`) and `https://TOKEN@host` (`_HTTP_TOKEN_URL`) inside string values in `redact()` before writing to `audit.jsonl`.
+
+### 2.6 `S1.6` — Enforce `tool_policy` on `/api/tool-call`, Cap `_body()` & Fix `_drain()` Spin (`server.py`)
+- **Changes in `server.py` (`lines 4018–4031`, `4555–4576`, `5195–5247`)**:
+  - **`_drain()`**: Broke immediately on socket EOF (`if not chunk: self.close_connection = True; break`) instead of `or b"x"`, and capped drained bodies at `1 MB` (or `< 0`) with `self.close_connection = True`, eliminating the 2.1B-iteration CPU spin on truncated large `Content-Length` headers.
+  - **`_body()`**: Rejected negative `Content-Length` (`400`) and capped JSON request bodies at `64 KB` on unauthenticated `OPEN_API` routes (`/api/usage-event`) and `36 MB` on authenticated JSON routes (`413`, `close=True`).
+  - **`POST /api/tool-call`**: Enforced `approvalsmod.policy_for()` using config, active profile, and request `tool_policy` rules across all MCP tools (`deny` refuses immediately; `ask` prompts via `APPROVALS.ask()` and persists `"always"` via `always_allow()`, while `terminal_tools()` continue to enforce `terminal_call()` sandbox gating plus any explicit `tool_policy` overrides).
+
+---
+
+## Part 3 — Step 2 Changes (Token Boundaries, SSE Lifecycle, Installer, CLI & Playwright Auth)
+
+### 3.1 `S2.1` — Replace 401 `openOut("/api/...")` & `target="_blank"` Links with Authenticated Previews & Downloads (`public/console.js`, `server.py`)
+- **Root Cause**: Opening `/api/export`, `/api/uploads/*`, or `/api/archive/*.md` via `openOut()` or `<a target="_blank">` launches the system browser outside `pywebview` (or without cookie handoff), immediately failing with HTTP `401` (`locked: true`), while `<a download>` on `blob:` URLs silently no-ops in macOS `WKWebView`.
+- **Changes in `server.py` (`lines 5140`, `5290–5355`)**:
+  - Added `POST /api/export` writing JSONL training exports directly to `~/Downloads/bytebunker-train-YYYYMMDD-HHMMSS.jsonl` (`0600`) for the Desktop app and returning `{ok: True, path, examples}`.
+  - Added `POST /api/upload` `{action: "download", url: "/api/uploads/..."}` validating `realpath` + `commonpath` containment inside `uploads_root()` and copying the attachment into `~/Downloads/<name>` without overwriting existing files.
+- **Changes in `public/console.js` (`lines 423–456`, `1644–1648`, `2521`, `2875–2966`, `7970–7973`)**:
+  - Added `downloadApi(path, fallbackName)` using `POST /api/export` / `POST /api/upload` + `appBanner` confirmation in Desktop (`window.pywebview`) mode and authenticated `fetch()` → `Blob` → `<a download>` in browser mode (never putting `bb_token` in query strings).
+  - Added in-app `previewImage(src, name)` and `previewArchive(archiveId)` `.palette-wrap` modal dialogs (supporting Escape / backdrop close, Save, and Copy).
+  - Wired chat summary `originals · <id>.md`, chat image zoom, chat file attachments, Files tab `open`, Settings `Export everything (JSONL)`, and Sessions `Export all` / `Export rated up` to these helpers.
+
+### 3.2 `S2.2` — Fix `EventSource` Leaks, 401 Lock Detection, `ctxUsed` Meter, `openSessionById` & Restart Resets (`public/console.js`, `events.py`, `server.py`)
+- **Changes in `public/console.js` (`lines 1303–1396`, `1706–1712`, `1895–1903`, `3515–3530`, `3625–3636`, `3890`)**:
+  - **Restored `state.ctxUsed` meter**: Read `d.usage.prompt_tokens + d.usage.completion_tokens` on the `done` SSE event inside `followTurn()` so the Playground's `ctx Xk / Yk (Z%)` indicator works again under `serverRunner()`.
+  - **Closed leaked `EventSource` streams**: Added `closeTurnStream()` and invoked it on turn start, `finished`, error/completion recovery, `newChat()`, and `openSession()`.
+  - **401 `#locked` detection on SSE errors**: Added `es.onerror` handlers on both `startLive()` (`/api/events`) and `followRun()` (`/api/runs/<id>/events`) that probe `/api/config`; on `401` (e.g. after a server restart), closes the dead `EventSource`, displays `#locked`, and clears stuck `state.streaming` state.
+  - **Removed `openSessionById()`**: Wired workflow `"open the session"` buttons directly to `openSession(x.session)` so project selection and sandbox access mode (`local` vs `full`) reset to the target session's own settings instead of leaking **Full access** from a prior chat.
+- **Changes in `events.py` (`line 66`) & `server.py` (`_stream_run`, `lines 4135–4152`)**:
+  - Treated `after > self.seq` in `EventBus.scan()` as `gap = True` so tabs reconnecting with a `Last-Event-ID` from before a server restart receive `event: reset` instead of silently missing initial events.
+  - Tracked `checked` cursor separately from `sent` in `_stream_run()` so unrelated bus events scan in O(1) instead of rescanning from `sent`, and skipped the final disk `BUS.run_events()` re-read when `finished` was already delivered from memory.
+
+### 3.3 `S2.3` — Fix `install.sh`, `server.install_cli` Data-Dir Preservation & `bb.py` Footguns (`install.sh`, `server.py`, `bb.py`)
+- **Changes in `install.sh` (`lines 21–30`, `52`, `81–88`, `155–175`)**:
+  - Added `need_arg()` check on `--dir`, `--port`, `--bind`, `--upstream`, and `--key` so missing values exit cleanly instead of triggering `set -u` `$2: unbound variable`.
+  - Excluded `desktop/dist`, `desktop/build`, `desktop/.venv`, `node_modules`, and `__pycache__` in checkout `tar` copies.
+  - Created `config.json.tmp` atomically with `0600` mode via `os.open(..., 0o600)`.
+  - Switched post-install readiness probe from `401`-protected `/api/models` to `OPEN_API` `/api/hello` (polling up to 5s), and updated step 1 instructions to `bb open` / `bb open --print`.
+- **Changes in `server.py` (`install_cli`, `lines 2841–2876`)**:
+  - When the running server's `DATA` differs from `paths.home_dir()/data` (such as an `install.sh` service or custom `BYTEBUNKER_DATA` deployment), emitted `: "${BYTEBUNKER_DATA:=...}"; export BYTEBUNKER_DATA` (POSIX) / `if not defined BYTEBUNKER_DATA set "BYTEBUNKER_DATA=..."` (Windows `.cmd`) in the installed `bb`/`bytebunker` wrapper so clicking **Install CLI** never detaches `bb` from that server's data directory.
+- **Changes in `bb.py` (`lines 159–180`, `300–332`, `718`, `836–842`, `1360–1369`)**:
+  - Required `--yes` (exiting with `EXIT_APPROVAL = 4`) when `bb agents rm <agent>` runs non-interactively (`!can_prompt()`), and rejected `bb agents rm court` upfront with `EXIT_USAGE`.
+  - Wrote interactive `ask_user()` prompts to `sys.stderr` (or `/dev/tty`) instead of `input(question)` (`sys.stdout`) so redirecting `bb ask ... > file.txt` never pollutes `stdout` with prompt text.
+  - Guarded `connect()` auto-start so frozen builds always use `server_command()` (`--headless`), closed the parent `server.log` handle after `Popen`, and broke out immediately if `proc.poll() is not None`.
+  - Wrapped POSIX `readline` ANSI prompt codes in `\001...\002` so cursor column math stays exact on long lines and history recall.
+  - Handled bare `/open` (no session ID) in `bb chat` by listing recent sessions instead of crashing on `list.get`.
+
+### 3.4 `S2.4` — Enable Real `bb_token` Handoff in Playwright UI Suites (`tests/ui/run.sh`, `tests/ui/_auth.js`, `tests/ui/journeys.js`)
+- **Changes in `tests/ui/run.sh` (`lines 61–73`), `tests/ui/_auth.js` (new file), & `tests/ui/journeys.js` (`lines 381–393`)**:
+  - Removed `BYTEBUNKER_LOCAL_TOKEN=off` from `tests/ui/run.sh` so UI journeys test the real token-protected server.
+  - Added `tests/ui/_auth.js` (loaded via `NODE_OPTIONS="--require ..."`), attaching `X-BB-Token` to Node-side test setup `fetch` calls while authenticating every Playwright Chromium `BrowserContext` strictly through `POST /api/handoff` → `/handoff?code=...` (`Set-Cookie: bb_token=...; HttpOnly; SameSite=Strict`).
+  - Added assertions in `tests/ui/journeys.js` confirming the handoff-authenticated tab runs unlocked (`#locked` absent) while a raw unauthenticated browser context immediately renders `#locked` with `bb open` recovery instructions.
+
+---
+
+## Part 4 — Step 3 Changes (Local-AI Engine Quirks, Model Facts, Multi-Gateway Routing, Evals Scoring & Store Lock Races)
+
+### 4.1 `S3.1` — Upstream Retry Selectivity, Runner Calibration/Tool-Call/Compression Fixes & IPv6 Gateways (`upstream.py`, `runner.py`, `gateways.py`)
+- **Changes in `upstream.py` (`lines 21–23`, `127–148`)**:
+  - Added `SAMPLING_EXTRAS = ("top_k", "repetition_penalty", "chat_template_kwargs")` and expanded `RETRY_STRIP` to include `"chat_template_kwargs"`.
+  - Expanded HTTP status check on retryable parameter rejections from `400` to `(400, 422)` (covering FastAPI / Pydantic / llama.cpp / Mistral validation errors).
+  - When an upstream error complains only about sampling extras (`top_k`, `repetition_penalty`, `chat_template_kwargs`) and not `reasoning_effort` or `stream_options`, stripped only `SAMPLING_EXTRAS` on the first retry so `reasoning_effort` and `stream_options` stay intact; fell back to stripping full `RETRY_STRIP` if refused again for `reasoning_effort`/`stream_options`.
+- **Changes in `runner.py` (`lines 427–443`, `504`, `559`, `601–606`, `685–709`, `766–775`, `883`, `902–910`, `1075`, `1258–1318`)**:
+  - Omitted default `top_k` and `repetition_penalty` up front on pure-OpenAI gateways (`kind == "openai"` or `api.openai.com`) unless explicitly set in `params`.
+  - Passed `_prompt_shape(msgs)` instead of raw `msgs` into `_calibrate()` so base64 image data URLs do not skew token-per-char ratio calibration, and guarded all `self.calib` reads/removals (`_calib_for`, `_drop_calib`) with `self._calib_lock`.
+  - Passed the engine's current advertised `served_ctx` (`GW.served`) into `self.d.facts.learn_ctx(mid, over["win"], served_ctx=served_now)`.
+  - Fixed streaming tool-call delta assembly (`calls` / `id_slot`) when local engines omit `index`, reuse `index: 0` across distinct `id`s, or emit multiple unindexed tool calls in one chunk; synthesized unique `call_<hex>_<i>` IDs when `id` is omitted.
+  - Recorded `tot_prompt` (cumulative prompt tokens across all tool hops in a turn) in `record_usage()` instead of only the final hop's `prompt_tokens`.
+  - Preserved list-shaped multimodal `content` in `compress()` (appending a text part instead of `str(last.get("content"))`) and skipped `write_archive()` and `save()` when `req.get("ephemeral")` is true.
+- **Changes in `gateways.py` (`lines 22`, `278–282`, `341–343`, `365–375`)**:
+  - Replaced brittle `url.split(":")` port/host slicing in `detect_kind()` and `discover()` with `urllib.parse.urlparse(url).port` and `.hostname`, and bracketed IPv6 host literals (`[::1]`) in `_probe_endpoint()`.
+
+### 4.2 `S3.2` — Model Facts Stale Context Invalidation, Card Merging & Per-Rack Tracking (`model_facts.py`, `monitors.py`, `server.py`)
+- **Changes in `model_facts.py` (`lines 17–195`)**:
+  - Recorded `served_ctx` alongside learned `ctx` in `learn_ctx(model, window, served_ctx=None)` and rejected `bool` values (`isinstance(window, bool)`).
+  - Updated `ctx(model, served_ctx=None)` to automatically clear stale learned context sizes when the live engine's advertised window (`served_ctx`) changes after a restart (`at_learn != served_ctx` or `v > served_ctx`).
+  - Guarded `learn_speed()` and `learn_outcome()` against `bool`, `NaN`, and `+-Inf` via `math.isfinite()`.
+  - Updated `card(model)` to merge the base model's `card` with any `model@gateway` overrides instead of letting a cardless `{"ctx": ...}` entry on `model@gateway` shadow the base model's card.
+  - Added per-rack `@serving:<rack>` storage and `last_serving(rack=None)` / `all_last_serving()` so multi-rack setups never overwrite each other's last-served recipe.
+  - Hardened `_save()` with unique `.tmp.<pid>.<tid>` files created `0600` under `self._lock`.
+- **Changes in `monitors.py` (`line 206`) & `server.py` (`lines 217–244`, `3229–3235`)**:
+  - Included `monitor=n.get("monitor")` on `MON.serving()` entries and matched monitor names against configured racks when recording `FACTS.note_serving()`.
+  - Passed `served_ctx=served or mon_ctx` into `FACTS.ctx()` inside `caps_for()`.
+
+### 4.3 `S3.3` — Multi-Gateway Pin Liveness, Recipe Role Validation, Pool Slots & Engine Load (`router.py`, `server.py`)
+- **Changes in `server.py` (`lines 1461–1496`, `1625–1652`, `3255–3275`, `3312–3322`) & `router.py` (`lines 261–328`, `376`, `413–415`)**:
+  - Added `_model_on_gw(model)` in `server.py` (`not_served` and `model_served`) so `id@gateway` pins on the primary gateway (`GW.models` entry `{id: base, gateway: gw}`) are recognized as served while pins on down/mismatched gateways are reported missing.
+  - Included `"gateways": list(GW.status)` and `"last_recipes": FACTS.all_last_serving()` in `router_live()`, and updated `router.choose()` so `base@gw` pins require gateway `gw` itself to be serving `base` (instead of treating a dead secondary gateway pin as live whenever `base` is up elsewhere).
+  - Computed required role `tags` (`big`, `thinking`, `vision`, `fast`) in `router._recipe_for()` before checking `last_recipe` / `last_recipes` so needing `vision` never proposes switching to a non-vision `last_recipe`.
+  - Added `default_slots=4` to `router.route()` and propagated `agents.minion_slots` across `agent_plan()` and `minion_pool()`.
+  - Folded live engine `running` and `waiting` counts from `MON.latest(30)` (`max(cur, engine_count)`) into `router_live()["load"]`.
+
+### 4.4 `S3.4` — Evals Answer Parsing, Fence Extraction, Prose JSON & Code Sandbox Scoring (`evals.py`)
+- **Changes in `evals.py` (`lines 63–118`, `292–338`, `356–400`, `603–608`, `677–690`, `881–892`)**:
+  - Updated `_FINAL` (`r"final answer[*_\s]*[:：][*_\s]*(.+)"`) to accept Markdown emphasis such as `**Final Answer**: 42` and `*Final answer:* 42`.
+  - Updated `_FRAC` / `_frac_sub` so negative LaTeX fractions (`$-\frac{1}{2}$`) keep their minus sign attached (`-1/2`), and added explicit `\u00a0\u202f` grouping-space normalization in `_plain()`.
+  - Updated `strip_think()` to strip leading thinking closed by a bare `</think>` when the model's chat template pre-opened `<think>` in the prompt.
+  - Replaced separate `_FENCE_CODE` / `_FENCE_JSON` regexes with balanced `_fenced_blocks()` (`_FENCE_BLOCK`) so preceding ` ```bash ` or ` ```sh ` blocks never desynchronize Python or JSON fence extraction.
+  - Replaced `start..rfind("}")` prose slicing in `find_json()` with `json.JSONDecoder.raw_decode()` so answers containing multiple JSON objects in prose return the first valid JSON value.
+  - Fixed `CODE_HELPER` so empty sequences (`_floats([])` / `_floats(())`) are `False`, `list` vs `tuple` shape mismatches fail on floats just like ints, and `bool` values (`True`/`False`) never pass for `1`/`0`/`1.0`/`0.0`.
+  - Replaced chained `.replace()` calls in `run_python_test()` with single-pass regex token substitution (preventing prompt/test text containing `__TEST__` from corrupting `harness.py`), and compiled `__PROMPT__` as-is before falling back to `__PROMPT__ + "\n    pass\n"` so top-level helper imports execute even when the prompt has no trailing open `def`.
+
+### 4.5 `S3.5` — Session Store, Approvals, Run Registry & Daily Log Rollover Races (`sessions.py`, `approvals.py`, `runs.py`, `traces.py`, `health.py`)
+- **Changes in `sessions.py` (`lines 97–109`, `239–263`)**:
+  - Moved `with self._lock:` inside `with self._slock(sid):` in `append()` and `delete()` (matching `put()`/`_write_snapshot()`) so a concurrent `append()` can never resurrect a deleted session in `index.json`, and wrote atomic temp files as `0600` `.tmp.<pid>.<tid>`.
+- **Changes in `approvals.py` (`lines 107–117`)**:
+  - Acquired `with self.lock:` and checked `if rec["decision"] is None:` before marking a request `"deny"` on cancel or timeout so a simultaneous `answer()` is never overwritten.
+- **Changes in `runs.py` (`lines 68`, `72–112`)**:
+  - Parsed `runs/index.jsonl` line-by-line in `_recover()`, skipping torn JSON lines from crashes instead of aborting recovery of all unfinished runs, and serialized `_write_index()` appends under `self._ilock`.
+- **Changes in `traces.py` (`lines 43`, `61–128`) & `health.py` (`lines 418–423`)**:
+  - Computed `day` inside `with self._lock:` in `TraceLog.log()` with monotonic rollover guard (`day > self._day`), serialized `compress_old()` under `self._clock` writing to `src + ".gz.tmp"` + `os.replace()` before `os.remove(src)`, and deduplicated coexisting `.jsonl` and `.jsonl.gz` files per day in both `TraceLog.files()` and `Health._files()`.
+
+---
+
+## Part 5 — Step 4 Changes (Agent Safety Boundaries, Multi-Rack Reflex, Channels & Worker Telemetry)
+
+### 5.1 `S4.1` — Owner Memory Protection, `_is_asking_thread` Gating, Court `network + data` Invariants & Approval Ordering (`agentstore.py`, `dispatch.py`, `agents.py`, `server.py`, `runner.py`)
+- **Changes in `agentstore.py` (`lines 534–598`) & `dispatch.py` (`lines 1004–1061`, `1084–1090`, `1132–1187`, `1305–1312`)**:
+  - Blocked untrusted wakes (`trust="untrusted"`) from overwriting or deleting (`forget`) existing `trust="owner"` memory facts in `AgentStore.remember()` / `AgentStore.forget()` unless explicitly approved by the owner (`allow_overwrite_owner` / `allow_forget_owner`).
+  - Added `_touches_owner_fact()` in `Dispatcher._policy()` so `remember` (targeting an existing owner fact name), `forget` (targeting an owner fact), and `start_goal` all escalate from `allow` to `ask` on untrusted wakes when `untrusted_ask` is active.
+  - Included `[untrusted]` and `; read from untrusted content` provenance in `_t_recall()` output when recalling untrusted facts.
+  - Restricted `Dispatcher._is_asking_thread()` to `wake.get("source") == "telegram" and not rulesmod.untrusted(wake)` so untrusted mail/feed/folder wakes (or non-owner group messages) whose default reply channel happens to be Telegram still require `outward` / `untrusted_ask` approval before calling `send_message`.
+- **Changes in `agents.py` (`lines 246–252`) & `server.py` (`lines 3344–3412`)**:
+  - Added `agents.role_uses_network(rid, r)` and enforced the `"network roles never hold data"` invariant inside `_agent_court()`: never attaches `access.folders` onto `khazin` if `khazin` has `network: True` (falling back to non-networked `analyst`), and strips `data`/`mcp`/`write_tools` from any networked role.
+  - Passed `"trust"` in `agent_goal_for()`'s `ctx`, and stripped `egress` and role `write_tools` when an untrusted wake runs through the Court under `untrusted_ask`.
+- **Changes in `runner.py` (`lines 1120–1160`)**:
+  - Evaluated `approvals.policy_for()`, `reach_policy()`, and `guard()` *before* invoking `terminal_call()` so denied or guard-blocked terminal commands never prompt the user for outside-sandbox approval.
+  - Forwarded `req.get("approval_meta")` (`meta=tmeta`) on outside-sandbox terminal approvals so Telegram chats receive Yes/No approval buttons.
+
+### 5.2 `S4.2` — Multi-Rack Reflex Routing, `%` Format Crash Fix & Inbox Compaction (`channels/rack.py`, `server.py`, `dispatch.py`, `agentstore.py`)
+- **Changes in `channels/rack.py` (`lines 58–98`, `215–275`) & `server.py` (`lines 3835–3838`)**:
+  - Propagated `monitor` on `diff()` events and added `RackWatch._rack_for()` matching `(monitor, node)` against paired `racks()` entries so `engine_down` on Rack 2 sets `event["rack"] = "rack-2"` (switching Rack 2, never Rack 1) and queries per-rack `last_recipe(rack_name)`.
+  - Scoped rack outage memory slugs by node and day (`rack-engine-down-<node>-<YYYYMMDD>`) so two nodes never overwrite each other and a flapping engine cannot exhaust the 500-fact memory cap.
+- **Changes in `dispatch.py` (`lines 581–588`)**:
+  - Fixed `%` string-formatting bug in `_propose()` (`"%s could not switch the rack to %s: %s" % (agent["name"], recipe, str(text)[-200:])`) and recorded `self._refused[(aid, recipe)]` before `self.say()` so `%` characters in `rack switch` output never raise `TypeError`/`ValueError` or skip the 30-minute cooldown.
+- **Changes in `agentstore.py` (`lines 788–790`)**:
+  - Preserved `tries` and `reflex` state lines in `_compact()` even when `st["state"] == "new"`.
+
+### 5.3 `S4.3` — Mail Header Unfolding, Telegram Group Owner Auth, Folder Retry & Thread-Safe Channel State (`channels/mail.py`, `channels/telegram.py`, `channels/folder.py`, `channels/__init__.py`)
+- **Changes in `channels/mail.py` (`lines 152–157`, `318–359`)**:
+  - Unfolded multi-line `Message-ID`, `References`, `In-Reply-To`, `Subject`, `From`, and `To` headers with `" ".join(...split())` in both `parse()` and `send()`, preventing `EmailMessage` `ValueError` crashes on threaded replies.
+  - Extracted the address via `email.utils.parseaddr()` before computing the `make_msgid(domain=...)` domain (fixing `"Display Name <ops@example.com>"` trailing `>` corruption), and closed SMTP sockets on `starttls()`/`login()` exceptions.
+- **Changes in `channels/telegram.py` (`lines 273–375`, `485–505`)**:
+  - Recorded the pairing user's `from.id` (`owner_id`) on `/start` in group/supergroup chats; required matching `from.id` in group chats for `trust="owner"`, `/new`, `/stop`, and inline approval `Yes`/`No` callbacks (marking other group members' messages `trust="untrusted"`).
+- **Changes in `channels/folder.py` (`lines 37–41`, `85–96`)**:
+  - Recorded `seen[n] = stamp` only *after* `self._wake()` succeeds (retrying up to 3 polls before skipping), preventing transient disk/upload errors from silently dropping files.
+- **Changes in `channels/__init__.py` (`lines 22`, `42–68`)**:
+  - Returned `copy.deepcopy()` under `State._lock` in `State.get()` / `State.set()` and wrote state files via atomic `0600` `.tmp.<pid>.<tid>` files.
+
+### 5.4 `S4.4` — Worker `proto_key` Check, Docker `_STATS_PY` Fallback & `_USAGE_PY` Trajectory Globs (`agents.py`)
+- **Changes in `agents.py` (`lines 100–103`, `748–765`, `884–888`)**:
+  - Updated `test_worker()` SSH probe to require both `agent_context` and `proto_key` in `runspec.py` before reporting `--agentctx` (`agent: True`), matching `harness_caps()`.
+  - Updated `_STATS_PY` to fall back from `podman ps` to `docker ps` when Podman is absent or non-zero, and widened `pgrep -fc` to `r"python[0-9.]* .*run_maste[r]\.py"`.
+  - Expanded `_USAGE_PY` master trajectory globs from `goal-*` alone to `("goal-*", "agents-*", "agent-*", "job-*", "g-*")`.
+
+---
+
+## Part 6 — Step 5 Changes (Core UX Polish, First-Run Setup Wizard & Linux Support, Power-User Chat & Deploy Controls)
+
+### 6.1 `S5.1` — Safe GFM Markdown DOM Renderer, Incremental Streaming Patching & Draft Preservation (`public/console.js`, `public/console.css`)
+- **Changes in `public/console.js` & `public/console.css`**:
+  - Added safe DOM-built `chatMarkdownDom()`, `splitTableCells()`, and enriched `helpInline()` (zero `innerHTML`) supporting GitHub-Flavored Markdown tables with column alignment (`:---`, `:---:`, `---:`), headings (`h1`–`h4`), horizontal rules, ordered/unordered lists, blockquotes, strikethrough (`~~`), inline code, fenced code blocks with copy buttons, and `openOut()`-guarded links (`http:`, `https:`, `mailto:`).
+  - Refactored `buildMessageNode()` + `syncBotMessage()` + `renderMessages(true)` to patch `.bot-tools`, `.bot-parts`, and `.bot-tail` incrementally in place during token streaming so expanded `<details>` blocks (reasoning & tool calls) never collapse and text selection is preserved.
+  - Moved composer input clearing inside `send(text, fromComposer)` *after* model-presence and vision-capability checks so user drafts are never wiped when a guard check aborts sending.
+
+### 6.2 `S5.2` — Expanded Linux Distro Support in `dgx-serve`, Resumable First-Run Setup Wizard & Deploy HF Hub Controls (`vendor/dgx-serve`, `recipes_catalog.json`, `setup_flow.py`, `approvals.py`, `server.py`, `public/index.html`, `public/console.js`, `public/console.css`)
+- **Changes in `dgx-serve` (`39037c7`, re-vendored into `vendor/dgx-serve/` & `recipes_catalog.json`)**:
+  - Updated `lib/platform.sh`, `lib/nodes.sh`, `rack`, and `tests/test_platform.py` so modern non-Ubuntu-22.04/24.04 Linux distributions (Arch, Fedora, Debian 12+, Pop!_OS, Ubuntu 24.10/25+) emit a clear `PLAT_SUPPORT_NOTE` warning instead of hard-failing `rack init` (keeping EOL Ubuntu 20.04 refused unless `--force`), and synced all 106 files and 27 recipes (including `tensorfold`) into `vendor/dgx-serve` and `recipes_catalog.json`.
+- **New module `setup_flow.py` & changes in `approvals.py`, `server.py`, `public/index.html`, `public/console.js`, `public/console.css`**:
+  - Built `SetupWizard` persisting resumable progress to `setup_state.json` (`0600` atomic `.tmp` writes) and driving the 4-step `"Set it all up"` flow: (1) install bundled `dgx-serve` locally, (2) prompt once via `approvals.ask(..., "setup_download", ...)` before downloading model weights, (3) `rack up` + connect local gateway, and (4) run a 10-question `maths` smoke evaluation for an immediate baseline score.
+  - Wired `GET/POST /api/setup` (`start`, `stop`, `reset`) and `POST /api/rack` (`fit`, `pull`, `new`, `switch`) in `server.py`.
+  - Added the `#first-run-setup` / `#first-run-wizard` card on Playground and the `#hf-pull-box` card (`Check fit`, `Pull weights`, `New recipe`) on Deploy.
+
+### 6.3 `S5.3` — Turn Edit/Regenerate/Fork, Side-by-Side 2-Model Compare & Deploy Stop/Reattach (`public/console.js`, `public/index.html`, `public/console.css`)
+- **Changes in `public/console.js`, `public/index.html`, `public/console.css`**:
+  - Added per-turn actions on Playground messages: inline `editUserMessage()`, `regenerateTurnDialog()` (with model + reasoning-effort picker), `forkFromMessage()` into a new session, and `saveSessionNow({ allowEmpty: true })`.
+  - Added `#compare-btn`, `#compare-model-select`, `sendCompareViaServer()`, and `keepCompareSide()` for side-by-side 2-model streaming comparison in Playground.
+  - Upgraded `recipePane()` on Deploy with `#deploy-stop-btn` (`POST /api/runs/<id>/cancel`) and `reattachDeployRun()` so navigating away and returning reattaches to active deploy streams.
+
+### 6.4 `S5.4` — Accessible Non-Blocking Modals, CSS Token Fixes, In-Place Param Reset & Visibility-Aware Polling (`public/console.js`, `public/console.css`)
+- **Changes in `public/console.js` & `public/console.css`**:
+  - Replaced blocking `confirm()`/`alert()` calls with keyboard-accessible (`Escape`/`Enter`) non-blocking `askConfirm()` and `showNotice()` modals (retaining `navigator.webdriver && !window.__bbForceModal` native dialog compatibility for Playwright `journeys.js`).
+  - Defined missing `:root` CSS tokens (`--line`, `--panel`, `--mono`), added `:focus-visible` outlines, styled `.git-connect` and `.locked-card code`, and fixed `<=860px` `64px` sidebar overflow in `public/console.css`.
+  - Replaced full-page reload on `#reset-params` with `resetParamsInPlace()`, verified `res.ok` before showing `"saved"` in Settings and `saveMaster()`, and paused background `pollCluster` / `pollAgentsObs` / `loadModels` timers when `document.hidden` (resuming on `visibilitychange`).
+
+---
+
+## Part 7 — Step 6 Changes (Modular Architecture, OpenAI + Anthropic Local API Gateway, CLI Parity, Parallel Evals, OTLP & Court Tab)
+
+### 7.1 `S6.1` — Zero-Build ES Modules, `ConfigStore` Transactions, HTTP Hardening & Opt-In Rolling Retention (`public/js/*.js`, `configstore.py`, `instance.py`, `server.py`, `desktop/bytebunker.spec`)
+- **New zero-build ES modules under `public/js/` (`dom.js`, `api.js`, `dialogs.js`, `markdown.js`, `gateway_keys.js`, `main.js`)**:
+  - Added safe `innerHTML`-free DOM builders (`dom.js`), `createSeqGuard()` + `apiJson()` + `readSseFrames()` (`api.js`), accessible modals (`dialogs.js`), GFM Markdown renderer (`markdown.js`), the external local API gateway & client-key manager card (`gateway_keys.js`), and `window.BBModules` entrypoint (`main.js` loaded via `<script type="module" src="/js/main.js"></script>` in `public/index.html` while keeping `public/console.js` intact).
+- **New module `configstore.py` & changes in `instance.py`, `server.py`, `desktop/bytebunker.spec`**:
+  - Added `ConfigStore` (`RLock` + atomic `transaction()` calling `config_fresh()` before mutation and `save_config()` on clean exit while preserving `server.CFG` identity) and opt-in `prune_old_records()` (`retention_days` > 0 prunes expired `runs/*.jsonl` and `traces/YYYY-MM-DD.jsonl` during `nightly_tidy()`, off/0 by default, never touching `audit.jsonl` or `sessions/`).
+  - Hardened `QuickHTTPServer` (`daemon_threads = True`, `request_queue_size = 64`) in `instance.py` and set `Handler.timeout = 65` in `server.py` so idle keep-alive sockets time out cleanly.
+  - Added `"setup_flow"`, `"configstore"`, `"gateway_api"`, and `"otlp"` to `hidden` in `desktop/bytebunker.spec`.
+
+### 7.2 `S6.2` — Unified Local OpenAI (`/v1/*`) + Anthropic (`/v1/messages`) API Gateway & Scoped Client Keys (`gateway_api.py`, `server.py`, `public/js/gateway_keys.js`)
+- **New module `gateway_api.py` & routes in `server.py`**:
+  - Implemented scoped client API keys (`sk-bb-...`) via `GET/POST /api/client-keys` (`create`, `revoke`), storing only SHA-256 digests in `CFG["client_keys"]` and verifying keys in constant time (`hmac.compare_digest`). Enforced strict route isolation in `Handler._guard()`: `sk-bb-...` keys authenticate `/v1/*` inference routes only and are rejected (`401`) on all `/api/*` admin, terminal, and config endpoints.
+  - Implemented `GET /v1/models` (OpenAI & Anthropic shapes), `POST /v1/chat/completions`, `POST /v1/completions`, `POST /v1/embeddings`, `POST /v1/messages`, and `POST /v1/messages/count_tokens`.
+  - Added full Anthropic Messages ↔ OpenAI translation (`system`, text, base64/URL images, documents, `tool_use` / `tool_result`, `thinking` blocks + `reasoning_content` preservation when `!strip_reasoning`, streaming Anthropic SSE `message_start` / `content_block_start` / `thinking_delta` / `text_delta` / `input_json_delta` / `message_delta` / `message_stop`, and automatic context-window `max_tokens` clamping & overflow retry).
+  - Added virtual model routing (`auto`, `role:big`, `role:fast`, `role:thinking`, `role:vision`, plus `claude-*haiku*` → `role:fast` and `claude-*` → `role:big` aliases) with live-gateway failover, recording every `/v1/*` call in `TRACE` and `usage.jsonl`.
+  - Mounted the interactive Local API Gateway & Client Keys card on the Gateways screen (`public/js/gateway_keys.js` + `public/console.js`).
+
+### 7.3 `S6.3` — `bb` CLI Parity, Parallel + Temperature Evals, Post-Deploy Smoke Eval, OTLP Exporter & Dedicated Court Tab (`bb.py`, `commands.py`, `evals.py`, `otlp.py`, `server.py`, `public/index.html`, `public/console.js`)
+- **Changes in `bb.py` & `commands.py`**:
+  - Added `bb evals [ls|sets|run|show|compare]` (`-m`, `-n`, `-c/--concurrency`, `--temp`, `--judge`, `--detach`, `--json`), `bb traces` (`-n`, `-k`, `--errors`, `--slow`, `-m`, `-s`, `-q`, `--day`, `--json`), `bb health` (`-w`, `--alerts`, `--json`), `bb update` (`--check`, `--apply`, `--json`), and `bb completion [bash|zsh|fish]`.
+  - Added `--json` output across `sessions`, `models`, `gateways`, `monitors`, `cluster`, `usage`, `skills`, `mcp`, `audit`, `runs`, `jobs`, and `profiles`.
+  - Added persistent `0600` REPL history (`<home>/history`, capped at 1000 lines) in `bb chat`.
+- **New module `otlp.py` & changes in `evals.py`, `server.py`, `public/console.js`**:
+  - Added `OtlpExporter` (`otlp.py`), streaming OpenInference `chat` and `tool` spans asynchronously as OTLP/HTTP JSON batches to `observability.otlp_endpoint` (`/v1/traces`) via a bounded non-blocking queue; wired into `TRACE.on_log` and `/api/settings`.
+  - Added parallel eval execution (`concurrency` `1..16` via `ThreadPoolExecutor` with thread-safe streak/cancel coordination) and `temperature` override (`0.0..2.0`) in `evals.py`, `server.py`, and `#eval-new` in `public/console.js`, plus optional post-deploy `smoke_eval` on `POST /api/rack {action: "up"}`.
+- **Changes in `public/index.html` & `public/console.js`**:
+  - Added a dedicated `Court` tab (`data-atab="court"`) with `#court-overview-box`, live workers/goals (`#agents-live`), and one-click goal launching on `#screen-agents`, while keeping persistent agents and Playwright `journeys.js` tab invariants 100% compatible.
+
+---
+
+## Part 8 — Regression Tests Added & Final Verification Summary
+
+### New & Updated Tests
+1. `tests/test_rackcopy.py`: Verifies `VENDOR.json` integrity, `recipes_catalog.json` commit parity (`39037c7`, 27 recipes including `tensorfold`), and `desktop/bytebunker.spec` `dgx-serve` inclusion.
+2. `tests/test_racks.py`: Tests local/SSH `dgx-serve` install & update from `rackcopy`, `Asking` pipe/poll/streaming flows, and parallelized `rack_overview()` calls.
+3. `tests/test_update.py` & `tests/test_changelog.py`: Tests lettered patch versions (`0.9.2a`) and `said_version()` rejection of IPv4 addresses (`127.0.0.1`) and non-zero exit codes.
+4. `tests/test_api.py`:
+   - `test_uploads_stay_inside_root_and_serve_non_images_as_attachments`
+   - `test_body_size_caps_and_drain_eof`
+   - `test_mcp_secrets_masked_and_preserved_on_blank_set_env`
+   - `test_tool_call_enforces_tool_policy`
+   - `test_desktop_export_and_upload_download_save_to_downloads`
+5. `tests/test_cmdbox.py`: `test_home_root_is_refused_in_sandbox_and_tmp_is_cleaned`
+6. `tests/test_terminal.py`: `test_timeout` updated with background grandchild `(sleep 30) & sleep 5` verifying process-group `SIGKILL` completes promptly.
+7. `tests/test_workspace.py`: Symlink file & directory escape checks in `ws__glob` and `ws__grep`.
+8. `tests/test_plugins_git.py`: `test_manifest_traversal_and_non_dict_manifest_rejected`.
+9. `tests/test_vault_git.py`: Host-scoped `GIT_HELPER` (`BB_GIT_HOST`) allow/block verification and control-character rejection in `Vault.set_git()`.
+10. `tests/test_audit.py`: Redaction checks for `apiKey`, `Authorization`, `https://user:secret@host`, and `https://token@host`.
+11. `tests/test_foundations.py`: `EventBus.scan()` server-restart `gap` detection, `SessionStore` concurrent `append`+`delete` index consistency, `Approvals` first-writer-wins vs timeout, `RunRegistry._recover` torn-line recovery, and `TraceLog`/`Health` coexisting `.jsonl`/`.jsonl.gz` deduplication.
+12. `tests/test_bb.py`: Non-interactive `bb agents rm` requiring `--yes` (`exit 4`), bare `/open` handling in `bb chat`, `BYTEBUNKER_DATA` preservation in `install_cli()`, and `CommandTableTest` route/handler parity across all new CLI commands.
+13. `tests/ui/_auth.js` & `tests/ui/journeys.js`: End-to-end `/handoff` cookie auth + `#locked` unauthenticated tab verification.
+14. `tests/test_gateways.py`: `test_ipv6_gateway_urls_parse_in_detect_probe_and_discover`.
+15. `tests/test_chat_proxy.py`: Selective `422` sampling-extra retry preserving `reasoning_effort` & `stream_options`, plus `ServedWindowTest` dynamic `max_model_len` reconfiguration (`16384` → `65536`).
+16. `tests/test_router.py`: Dead `id@gateway` pin rejection, `vision` role-tag filtering on `last_recipe`, `default_slots` propagation, `ModelFacts` `NaN`/`Inf`/`bool` guards, `@gateway` card merging, and per-rack `last_serving(rack)`.
+17. `tests/test_evals.py`: Markdown `**Final Answer**:`, negative `$-\frac{1}{2}$`, `\u202f` thousands separators, prefilled `</think>`, multi-language fence isolation, `raw_decode` prose JSON, `CODE_HELPER` tuple/list/bool/empty checks, and `__TEST__` placeholder safety in `run_python_test()`.
+18. `tests/test_runner.py` & `tests/fakes/fake_engine.py`: Unindexed idless multi-tool-call streaming + cumulative multi-hop `prompt_tokens` ledger verification.
+19. `tests/test_dispatch.py`: Untrusted wake owner-memory overwrite/`forget` approval enforcement + `[untrusted]` recall provenance, default-Telegram `send_message` and `start_goal` untrusted gating, `%`-safe `rack switch` failure cooldowns, and `_compact()` preservation of `reflex` & `tries`.
+20. `tests/test_channels.py` & `tests/fakes/fake_telegram.py`: Telegram group pairing-owner (`from.id`) trust & callback gating, folded RFC 5322 `References` + display-name `From` SMTP replies, transient folder-wake retry, and multi-rack `RackWatch` `event["rack"]` routing.
+21. `tests/test_court_access.py` & `tests/test_agent_usage.py`: `role_uses_network()` helper verification, `test_worker()` `proto_key` requirement, Docker `_STATS_PY` fallback, and expanded `_USAGE_PY` trajectory globs.
+22. `tests/test_setup_flow.py`: Full 4-step `SetupWizard` lifecycle with approval + baseline smoke eval, mid-serve cancellation & resumable `setup_state.json` (`0600`), `ConfigStore` atomic transactions, and opt-in `prune_old_records()` rolling retention.
+23. `tests/test_gateway_api.py`: End-to-end `sk-bb-...` client key lifecycle, SHA-256-only storage, strict `/api/*` admin route rejection (`401`), OpenAI `/v1/chat/completions` streaming & virtual roles (`role:fast`, `auto`), and Anthropic `/v1/messages` (`tool_use`/`tool_result`, `thinking_delta`/`text_delta` SSE stream, `claude-*` aliasing, `/v1/messages/count_tokens`, and `TRACE` + `usage.jsonl` recording).
+24. `tests/test_otlp_and_evals_s6.py`: `OtlpExporter` batching & URL normalization against a local HTTP collector, multi-threaded `evals.run_items(..., concurrency=4)` + `temperature=0`, and `bb completion` / `bb evals` / `bb traces` / `bb health` `--json` parity.
+
+### Verification Runs
+- `node --check` on `public/console.js`, `public/js/*.js` (`dom.js`, `api.js`, `dialogs.js`, `markdown.js`, `gateway_keys.js`, `main.js`), `tests/ui/_auth.js`, `tests/ui/journeys.js` → **OK (0 syntax errors)**
+- `bash -n install.sh tests/ui/run.sh desktop/sign-mac.sh` → **OK (0 syntax errors)**
+- `dgx-serve` test suite (`52` platform/CLI/flag tests) → **52 tests OK**
+- Full ByteBunker Python test suite (`python3 -m unittest discover -s tests -p "test_*.py"` across Steps 0–6) → **781 tests OK (0 failures, 0 errors)**

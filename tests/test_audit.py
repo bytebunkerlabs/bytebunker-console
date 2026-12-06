@@ -56,6 +56,12 @@ class Chain(unittest.TestCase):
             self.assertNotIn(secret, raw)
         d = self.log.entries()[0]["detail"]
         self.assertEqual((d["api_key"], d["env"], d["needs_key"], d["name"]), ("***", {"PGURL": "***"}, True, "pg"))
+        self.log.record("tools", "git.clone", "repo", True, apiKey="sk-camel", Authorization="Bearer tok123",
+                        source="https://user:ghp_urlsecret@github.com/o/r.git",
+                        mirror="https://ghp_solo@github.com/o/r.git")
+        raw2 = "".join(self.lines())
+        for leaked in ("sk-camel", "tok123", "ghp_urlsecret", "ghp_solo"):
+            self.assertNotIn(leaked, raw2)
 
     def test_filters(self):
         self.log.record("access", "command.outside_sandbox", "s1", True, who="cli", command="brew install jq")

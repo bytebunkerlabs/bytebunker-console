@@ -37,6 +37,7 @@ class Folders:
     def __init__(self, deps):
         self.d = deps
         self._sizes = {}            # path -> size at the last look: a file still being written is left alone
+        self._failed = {}           # (key, name, stamp) -> consecutive delivery failures
         self.errors = {}
 
     def entries(self):
@@ -83,10 +84,15 @@ class Folders:
                     self._sizes[full] = size            # still arriving, perhaps: look again
                     continue
                 self._sizes.pop(full, None)
-                seen[n] = stamp
                 try:
                     self._wake(agent, w, full, n, size)
+                    seen[n] = stamp
+                    self._failed.pop((key, n, stamp), None)
                 except Exception as e:   # noqa: BLE001
+                    tries = self._failed[(key, n, stamp)] = self._failed.get((key, n, stamp), 0) + 1
+                    if tries >= 3:
+                        seen[n] = stamp
+                        self._failed.pop((key, n, stamp), None)
                     self.d.log("folder %s: %s: %s" % (path, n, e))
             st[key] = {"seen": {n: s for n, s in seen.items() if n in stamps}}
         live = set("%s:%s" % (a["id"], p) for a, _, p in entries)
