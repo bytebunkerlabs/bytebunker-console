@@ -154,14 +154,21 @@ class Workspace:
 
     def _glob(self, a):
         pattern = str(a.get("pattern") or "")
-        if not pattern or os.path.isabs(pattern) or ".." in pattern.split("/"):
+        norm = pattern.replace("\\", "/")
+        if not norm or os.path.isabs(pattern) or os.path.isabs(norm) or ".." in norm.split("/"):
             return "a pattern relative to the working folder, such as **/*.py", True
         hits = []
         for p in globmod.iglob(os.path.join(self.root, pattern), recursive=True):
+            rp = os.path.realpath(p)
+            try:
+                if os.path.commonpath([rp, self.root]) != self.root:
+                    continue
+            except ValueError:
+                continue
             rel = self._rel(p)
             if any(part in SKIP_DIRS for part in rel.split("/")[:-1]):
                 continue
-            hits.append(rel + ("/" if os.path.isdir(p) else ""))
+            hits.append(rel + ("/" if os.path.isdir(rp) else ""))
             if len(hits) >= MAX_ENTRIES:
                 break
         return ("\n".join(sorted(hits)) or "no files match %s" % pattern), False
@@ -179,14 +186,17 @@ class Workspace:
                 files.extend(os.path.join(d, n) for n in sorted(names) if fnmatch.fnmatch(n, only))
         for f in files:
             try:
-                if os.path.getsize(f) > 2_000_000:
+                rf = os.path.realpath(f)
+                if os.path.commonpath([rf, self.root]) != self.root:
                     continue
-                with open(f, encoding="utf-8") as fh:
+                if os.path.getsize(rf) > 2_000_000:
+                    continue
+                with open(rf, encoding="utf-8") as fh:
                     for i, line in enumerate(fh, 1):
                         if rx.search(line):
                             out.append("%s:%d: %s" % (self._rel(f), i, line.rstrip("\n")[:300]))
                             if len(out) >= MAX_MATCHES:
                                 return "\n".join(out) + "\n[first %d matches]" % MAX_MATCHES, False
-            except (UnicodeDecodeError, OSError):
-                continue                 # binary or unreadable
+            except (UnicodeDecodeError, OSError, ValueError):
+                continue                 # binary, unreadable or cross-drive symlink
         return ("\n".join(out) or "no matches for %s" % a.get("pattern")), False

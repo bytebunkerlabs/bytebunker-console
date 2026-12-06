@@ -60,35 +60,55 @@ JUDGE_SYSTEM = ("You are grading one answer. Read the question, what a passing a
 
 
 # ------------------------------------------------------------------ scoring --
-_FINAL = re.compile(r"final answer\s*[:：]\s*(.+)", re.IGNORECASE)
+_FINAL = re.compile(r"final answer[*_\s]*[:：][*_\s]*(.+)", re.IGNORECASE)
 _NUMBER = re.compile(r"-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?(?:/\d+)?")
-_FRAC = re.compile(r"\\[dt]?frac\s*\{\s*(-?[\d.]+)\s*\}\s*\{\s*(-?[\d.]+)\s*\}")
-_FENCE_CODE = re.compile(r"^[ \t]*```[ \t]*(?:python3?|py)?[ \t]*\r?\n(.*?)^[ \t]*```", re.DOTALL | re.MULTILINE | re.IGNORECASE)
-_FENCE_JSON = re.compile(r"^[ \t]*```[ \t]*(?:json)?[ \t]*\r?\n(.*?)^[ \t]*```", re.DOTALL | re.MULTILINE | re.IGNORECASE)
+_FRAC = re.compile(r"(-?)\s*\\[dt]?frac\s*\{\s*(-?[\d.]+)\s*\}\s*\{\s*(-?[\d.]+)\s*\}")
+_FENCE_BLOCK = re.compile(r"^[ \t]*```([^\r\n`]*)\r?\n(.*?)^[ \t]*```[ \t]*$", re.DOTALL | re.MULTILINE)
 _VERDICT = re.compile(r'"pass"\s*:\s*(true|false)\b', re.IGNORECASE)
 PATTERN_SECONDS = 5          # how long a test's own pattern may search one answer
 PATTERN_START = 60           # how long the app may take to start the process that tries it
 
 
+def _fenced_blocks(text):
+    """[(lang_tag_lower, body)] for every balanced ``` fence in text."""
+    out = []
+    for tag, body in _FENCE_BLOCK.findall((text or "").replace("\r\n", "\n")):
+        words = tag.strip().split()
+        out.append(((words[0].lower() if words else ""), body))
+    return out
+
+
 def strip_think(text):
     """An answer without the thinking it opens with (an engine that does not set thinking apart sends it
-    as <think>…</think> first). A <think> further in is the answer's own text and is left alone."""
+    as <think>…</think> first, or closes a <think> the chat template opened). A <think> further in is
+    the answer's own text and is left alone."""
     text = text or ""
     while True:
-        m = re.match(r"\s*<think>[\s\S]*?(</think>|\Z)", text)
+        m = re.match(r"(?i)\s*<think>[\s\S]*?(</think>|\Z)", text)
         if not m:
-            return text.strip()
+            break
         text = text[m.end():]
+    close = re.search(r"(?i)</think>", text)
+    if close and not re.search(r"(?i)<think>", text[:close.start()]):
+        text = text[close.end():]
+    return text.strip()
+
+
+def _frac_sub(m):
+    neg, top, bot = m.group(1), m.group(2), m.group(3)
+    if neg == "-":
+        top = top[1:] if top.startswith("-") else ("-" + top)
+    return " %s/%s " % (top, bot)
 
 
 def _plain(text):
     """Text with the dress numbers wear taken off: 1,234 and 1 234 are 1234, a Unicode minus is a minus,
     \\frac{1}{2} is 1/2, $ \\boxed{} ** and the like are gone."""
     t = str(text).replace("−", "-").replace("–", "-").replace("﹣", "-").replace("－", "-")
-    t = _FRAC.sub(lambda m: " %s/%s " % (m.group(1), m.group(2)), t)
+    t = _FRAC.sub(_frac_sub, t)
     t = re.sub(r"\\boxed|\\text|\\mathrm|\\[,!;]|\\|[*$`{}]", "", t)          # LaTeX's dress; a plain ; or , stays
     t = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", t)                       # 1,234,567
-    return re.sub(r"(?<=\d)[  ](?=\d{3}(?!\d))", "", t)       # 1 234 (a space, a no-break space, a narrow one)
+    return re.sub(r"(?<=\d)[ \u00a0\u202f](?=\d{3}(?!\d))", "", t)       # 1 234 (a space, a no-break space, a narrow one)
 
 
 def to_number(text):
@@ -275,22 +295,38 @@ def _loads(text):
     return json.loads(text, parse_constant=refuse)
 
 
+def _raw_decode(text, pos):
+    def refuse(c):
+        raise ValueError(c)
+    return json.JSONDecoder(parse_constant=refuse).raw_decode(text, pos)
+
+
 def find_json(text, anywhere=True):
     """The JSON value in an answer: the whole of it, or a fenced block; with anywhere, also the first object or
     list in the prose that parses. (found, value)."""
-    tries = [text.strip()] + [b.strip() for b in _FENCE_JSON.findall(text)]
-    if anywhere:
-        for start in (m.start() for m in re.finditer(r"[\[{]", text[:REPLY_LOOKED_AT])):
-            end = text.rfind("}" if text[start] == "{" else "]")
-            if end > start:
-                tries.append(text[start:end + 1])
-            if len(tries) > 12:
-                break
+    fenced = _fenced_blocks(text)
+    tries = ([text.strip()]
+             + [b.strip() for tag, b in fenced if tag in ("json", "jsonc")]
+             + [b.strip() for tag, b in fenced if not tag])
     for t in tries:
+        if not t:
+            continue
         try:
             return True, _loads(t)
         except ValueError:
             continue
+    if anywhere:
+        snippet = (text or "")[:REPLY_LOOKED_AT]
+        seen = 0
+        for m in re.finditer(r"[\[{]", snippet):
+            seen += 1
+            if seen > 64:
+                break
+            try:
+                val, _ = _raw_decode(snippet, m.start())
+                return True, val
+            except ValueError:
+                continue
     return False, None
 
 
@@ -339,15 +375,29 @@ CODE_HELPER = '''
 import math as _m
 
 def _floats(x):
-    return isinstance(x, float) or (isinstance(x, (list, tuple)) and all(isinstance(i, float) for i in x))
+    if isinstance(x, float):
+        return True
+    if isinstance(x, (list, tuple)) and len(x) > 0:
+        return any(_floats(i) for i in x) and all(
+            (not isinstance(i, bool) and isinstance(i, (int, float))) or _floats(i) for i in x)
+    return False
+
+def _same_boolness(out, exp):
+    if isinstance(out, bool) != isinstance(exp, bool):
+        return False
+    if type(out) is list and type(exp) is list and len(out) == len(exp):
+        return all(_same_boolness(o, e) for o, e in zip(out, exp))
+    if type(out) is tuple and type(exp) is tuple and len(out) == len(exp):
+        return all(_same_boolness(o, e) for o, e in zip(out, exp))
+    return True
 
 def _close(out, exp, atol, rtol=1e-07):
     if isinstance(exp, (list, tuple)):
-        assert isinstance(out, (list, tuple)) and len(out) == len(exp), "shapes differ"
+        assert type(out) is type(exp) and len(out) == len(exp), "shapes differ"
         for o, e in zip(out, exp):
             _close(o, e, atol, rtol)
         return
-    assert isinstance(out, (int, float)) and isinstance(exp, (int, float)), "not numbers"
+    assert not isinstance(out, bool) and not isinstance(exp, bool) and isinstance(out, (int, float)) and isinstance(exp, (int, float)), "not numbers"
     if _m.isnan(exp) or _m.isnan(out):
         assert _m.isnan(exp) and _m.isnan(out)
         return
@@ -357,6 +407,7 @@ def _close(out, exp, atol, rtol=1e-07):
     assert abs(out - exp) <= atol + rtol * abs(exp), "not close"
 
 def assertion(out, exp, atol):
+    assert _same_boolness(out, exp), "bool and number differ"
     if atol == 0 and _floats(exp):
         atol = 1e-6
     if out != exp and atol != 0:
@@ -549,10 +600,12 @@ except _BBFail as e:
 if not _bb_first.get("ready"):
     sys.stderr.write("\\nBBLOAD " + " ".join(str(_bb_first.get("error") or "the code did not load").split())[:300] + "\\n")
     sys.exit(3)
-try:
-    exec(compile(__PROMPT__, "prompt", "exec"), globals())      # what the task itself brings: imports, helpers
-except Exception:
-    pass
+for _bb_src in (__PROMPT__, __PROMPT__ + "\\n    pass\\n"):
+    try:
+        exec(compile(_bb_src, "prompt", "exec"), globals())      # what the task itself brings: imports, helpers
+        break
+    except Exception:
+        pass
 __HELPER__
 __TEST__
 check(_bb_candidate)
@@ -628,8 +681,11 @@ os._exit(0)
 def extract_code(reply, entry_point):
     """The last code block that defines the function; a reply that is only the function counts too."""
     name = re.compile(r"^\s*def\s+%s\b" % re.escape(entry_point), re.MULTILINE)
-    text = reply.replace("\r\n", "\n")
-    blocks = [b for b in _FENCE_CODE.findall(text) if name.search(b)]
+    text = (reply or "").replace("\r\n", "\n")
+    fenced = _fenced_blocks(text)
+    blocks = [b for tag, b in fenced if tag in ("", "python", "python3", "py") and name.search(b)]
+    if not blocks:
+        blocks = [b for _tag, b in fenced if name.search(b)]
     if blocks:
         last = blocks[-1]
         lead = min((len(l) - len(l.lstrip()) for l in last.splitlines() if l.strip()), default=0)
@@ -830,13 +886,14 @@ def run_python_test(item, code, timeout=CODE_TIMEOUT):
     try:
         os.mkdir(h_root)
         os.mkdir(c_root)
+        h_subs = {"__CODEC__": _CODEC, "__HELPER__": CODE_HELPER, "__LINE_MAX__": str(LINE_MAX),
+                  "__PROMPT__": repr(item.get("prompt") or ""), "__TEST__": item.get("test") or ""}
+        c_subs = {"__CODEC__": _CODEC, "__LINE_MAX__": str(LINE_MAX), "__ENTRY__": repr(str(item["entry_point"]))}
+        tok_re = re.compile(r"__(?:CODEC|HELPER|LINE_MAX|PROMPT|TEST|ENTRY)__")
         with open(os.path.join(h_root, "harness.py"), "w", encoding="utf-8") as f:
-            f.write(_HARNESS.replace("__CODEC__", _CODEC).replace("__HELPER__", CODE_HELPER).replace("__LINE_MAX__", str(LINE_MAX))
-                    .replace("__PROMPT__", repr((item.get("prompt") or "") + "\n    pass\n"))
-                    .replace("__TEST__", item.get("test") or ""))
+            f.write(tok_re.sub(lambda m: h_subs.get(m.group(0), m.group(0)), _HARNESS))
         with open(os.path.join(c_root, "child.py"), "w", encoding="utf-8") as f:
-            f.write(_CHILD.replace("__CODEC__", _CODEC).replace("__LINE_MAX__", str(LINE_MAX))
-                    .replace("__ENTRY__", repr(str(item["entry_point"]))))
+            f.write(tok_re.sub(lambda m: c_subs.get(m.group(0), m.group(0)), _CHILD))
         with open(os.path.join(c_root, "solution.py"), "w", encoding="utf-8") as f:
             f.write("%s\n%s\n" % (item.get("prompt") or "", code))
         env = {"PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
@@ -1266,10 +1323,17 @@ class Store:
     def new_run(self, meta, model, opts):
         """The record a run starts from: which set (and its hash), which model, how it is asked."""
         rid = "e-" + uuid.uuid4().hex[:10]
+        conc = max(1, min(16, int(opts.get("concurrency") or 1)))
         rec = {"id": rid, "set": meta["id"], "set_name": meta.get("name") or meta["id"], "hash": meta["hash"],
                "model": model, "started": round(time.time(), 3), "state": "running",
                "profile": opts.get("profile") or "", "judge": opts.get("judge") or "", "limit": opts.get("limit") or 0,
+               "concurrency": conc,
                "total": opts.get("total") or meta["n"], "source": opts.get("source") or "app"}
+        if opts.get("temperature") is not None and opts.get("temperature") != "":
+            try:
+                rec["temperature"] = max(0.0, min(2.0, float(opts["temperature"])))
+            except (TypeError, ValueError):
+                pass
         self.save_run(rec)
         return rec
 
@@ -1396,54 +1460,119 @@ def unscored(store, rec, items):
     return [it for it in items if it["id"] not in scored]
 
 
-def run_items(store, rec, meta, items, ask, judge=None, emit=lambda *a: None, cancelled=lambda: False):
+def run_items(store, rec, meta, items, ask, judge=None, emit=lambda *a: None, cancelled=lambda: False, concurrency=None):
     """Ask and score every test the run has no verdict for: first the ones never asked, then the ones asked
     before and not scored. ask(index, item) returns {"text"} with what it measured (ms, tokens, prompt_tokens,
-    tps, session, turn), or {"error"}. Returns "done", "stopped" (Stop: the answer in hand is not scored, so
-    nothing half-read is kept), or "error" when ENGINE_FAILS calls in a row failed among tests never asked
-    before, with rec["problem"] saying so: a run the engine could not answer is not a finished run with a score.
-    Tests that failed before and fail again do not end a run: they are those tests' trouble (a prompt too long
-    for the model, say), and the tests after them still get their turn."""
+    tps, session, turn), or {"error"}. Supports parallel execution (`concurrency` 1..16). Returns "done",
+    "stopped" (Stop: the answer in hand is not scored, so nothing half-read is kept), or "error" when
+    ENGINE_FAILS calls in a row failed among tests never asked before, with rec["problem"] saying so."""
+    import concurrent.futures
     rows = store.results(rec["id"])
     scored = {r["id"] for r in rows if r.get("ok") is not None}
     asked = {r["id"] for r in rows}
     index = {it["id"]: i for i, it in enumerate(items)}
     rec.pop("problem", None)
+    workers = max(1, min(16, int(concurrency if concurrency is not None else (rec.get("concurrency") or 1))))
+
     for fresh, group in ((True, [it for it in items if it["id"] not in asked]),
                          (False, [it for it in items if it["id"] in asked and it["id"] not in scored])):
-        streak = 0
-        for item in group:
+        if not group:
+            continue
+        if workers == 1:
+            streak = 0
+            for item in group:
+                i = index[item["id"]]
+                if cancelled():
+                    return "stopped"
+                emit("asking", {"id": item["id"], "index": i, "total": len(items)})
+                t0 = time.time()
+                got = ask(i, item) or {}
+                if cancelled():
+                    return "stopped"
+                if got.get("error"):
+                    v = {"ok": None, "why": "error", "note": str(got["error"])[:300], "engine": True}
+                else:
+                    emit("scoring", {"id": item["id"], "index": i, "total": len(items)})
+                    try:
+                        v = score(meta, item, got.get("text") or "", judge)
+                    except Exception as e:   # noqa: BLE001 - one test's failure to score is its own
+                        v = {"ok": None, "why": "error", "note": "scoring failed: %s" % str(e)[:200]}
+                    if cancelled():
+                        return "stopped"
+                streak = streak + 1 if v.get("engine") else 0
+                row = {"id": item["id"], "ok": v["ok"], "why": v["why"], "note": v.get("note") or "",
+                       "answer": strip_think(got.get("text") or "")[:ANSWER_KEPT], "ts": round(time.time(), 3),
+                       "ms": got.get("ms") if got.get("ms") is not None else int((time.time() - t0) * 1000)}
+                for k in ("tokens", "prompt_tokens", "tps", "session", "turn"):
+                    if got.get(k) is not None:
+                        row[k] = got[k]
+                store.append_result(rec["id"], row)
+                emit("scored", dict({"id": item["id"], "ok": v["ok"], "why": v["why"], "index": i, "total": len(items)},
+                                    **summarize(store.results(rec["id"]))))
+                if fresh and streak >= ENGINE_FAILS:
+                    rec["problem"] = "%d calls in a row failed, so the run stopped. The last: %s" % (streak, v["note"])
+                    return "error"
+            continue
+
+        # Parallel execution across `workers` threads
+        state_lock = threading.Lock()
+        streak = [0]
+        outcome = [None]   # "stopped" or "error"
+
+        def run_one(item):
             i = index[item["id"]]
-            if cancelled():
-                return "stopped"
-            emit("asking", {"id": item["id"], "index": i, "total": len(items)})
+            if cancelled() or outcome[0] is not None:
+                return
+            with state_lock:
+                emit("asking", {"id": item["id"], "index": i, "total": len(items)})
             t0 = time.time()
             got = ask(i, item) or {}
-            if cancelled():
-                return "stopped"
+            if cancelled() or outcome[0] is not None:
+                return
             if got.get("error"):
                 v = {"ok": None, "why": "error", "note": str(got["error"])[:300], "engine": True}
             else:
-                emit("scoring", {"id": item["id"], "index": i, "total": len(items)})
+                with state_lock:
+                    emit("scoring", {"id": item["id"], "index": i, "total": len(items)})
                 try:
                     v = score(meta, item, got.get("text") or "", judge)
-                except Exception as e:   # noqa: BLE001 - one test's failure to score is its own
+                except Exception as e:   # noqa: BLE001
                     v = {"ok": None, "why": "error", "note": "scoring failed: %s" % str(e)[:200]}
-                if cancelled():
-                    return "stopped"                # Stop while a judge was reading: its silence is not a verdict
-            streak = streak + 1 if v.get("engine") else 0
+                if cancelled() or outcome[0] is not None:
+                    return
             row = {"id": item["id"], "ok": v["ok"], "why": v["why"], "note": v.get("note") or "",
                    "answer": strip_think(got.get("text") or "")[:ANSWER_KEPT], "ts": round(time.time(), 3),
                    "ms": got.get("ms") if got.get("ms") is not None else int((time.time() - t0) * 1000)}
             for k in ("tokens", "prompt_tokens", "tps", "session", "turn"):
                 if got.get(k) is not None:
                     row[k] = got[k]
-            store.append_result(rec["id"], row)
-            emit("scored", dict({"id": item["id"], "ok": v["ok"], "why": v["why"], "index": i, "total": len(items)},
-                                **summarize(store.results(rec["id"]))))
-            if fresh and streak >= ENGINE_FAILS:
-                rec["problem"] = "%d calls in a row failed, so the run stopped. The last: %s" % (streak, v["note"])
-                return "error"
+            with state_lock:
+                if cancelled():
+                    outcome[0] = "stopped"
+                    return
+                if outcome[0] is not None:
+                    return
+                streak[0] = streak[0] + 1 if v.get("engine") else 0
+                store.append_result(rec["id"], row)
+                emit("scored", dict({"id": item["id"], "ok": v["ok"], "why": v["why"], "index": i, "total": len(items)},
+                                    **summarize(store.results(rec["id"]))))
+                if fresh and streak[0] >= ENGINE_FAILS:
+                    rec["problem"] = "%d calls in a row failed, so the run stopped. The last: %s" % (streak[0], v["note"])
+                    outcome[0] = "error"
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = [pool.submit(run_one, it) for it in group]
+            for fut in concurrent.futures.as_completed(futs):
+                fut.result()
+                if cancelled() and outcome[0] is None:
+                    outcome[0] = "stopped"
+                if outcome[0] is not None:
+                    for pending in futs:
+                        pending.cancel()
+        if cancelled() and outcome[0] is None:
+            outcome[0] = "stopped"
+        if outcome[0] is not None:
+            return outcome[0]
     return "done"
 
 

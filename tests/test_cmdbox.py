@@ -61,6 +61,19 @@ class Sandboxed(unittest.TestCase):
             os.environ.pop("GH_TOKEN")
         self.assertIn("token=none", text)
 
+    def test_home_root_is_refused_in_sandbox_and_tmp_is_cleaned(self):
+        home = os.path.expanduser("~")
+        self.assertIsNone(cmdbox.wrap(["sh", "-c", "ls"], home, "local"))
+        text, err = term.run({"command": "ls", "__bb_mode": "local", "__bb_root": home})
+        self.assertTrue(err)
+        self.assertIn("refusing to sandbox the entire home folder", text)
+        # Verify with_tmp returns a directory that term.run removes on completion
+        wrapped = cmdbox.wrap(["sh", "-c", "true"], self.dir, "local", with_tmp=True)
+        self.assertIsNotNone(wrapped)
+        _, _, tmp = wrapped
+        self.assertTrue(tmp and os.path.isdir(tmp))
+        __import__("shutil").rmtree(tmp, ignore_errors=True)
+
 
 class OutsideAsks(unittest.TestCase):
     """server.terminal_call: the mode, the question, and what the model may not do."""

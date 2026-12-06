@@ -29,7 +29,9 @@ import time
 
 CATEGORIES = ("access", "settings", "tools", "serving", "agents", "runs", "data")
 OPAQUE = ("env", "headers")          # values here are often credentials under any name
-SECRET = re.compile(r"(^|_)(key|api_key|token|password|passwd|secret|private)s?$", re.I)
+SECRET = re.compile(r"(^|[_-]|(?<=[a-z0-9])(?=[A-Z]))(key|api[_-]?key|token|password|passwd|secret|private|authorization|bearer|credential)s?$", re.I)
+_URL_USERPASS = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:)([^@\s/]+)(@)")
+_HTTP_TOKEN_URL = re.compile(r"(https?://)([^/\s:@]+)(@)")
 GENESIS = "0" * 64
 _who = threading.local()
 
@@ -58,8 +60,11 @@ def redact(v, depth=0):
         return out
     if isinstance(v, (list, tuple)):
         return [redact(x, depth + 1) for x in list(v)[:50]]
-    if isinstance(v, str) and len(v) > 2000:
-        return v[:2000] + "…"
+    if isinstance(v, str):
+        v = _URL_USERPASS.sub(r"\1***\3", v)
+        v = _HTTP_TOKEN_URL.sub(r"\1***\3", v)
+        if len(v) > 2000:
+            return v[:2000] + "…"
     return v
 
 

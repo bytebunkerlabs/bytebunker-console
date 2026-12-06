@@ -70,6 +70,22 @@ def _sb(p):
     return '"' + str(p).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def is_home_root(root):
+    """True when root resolves to the user's entire home folder (which would
+    expose ~/.ssh, keychains and cloud configs if mounted writable in a sandbox)."""
+    try:
+        rp = os.path.normcase(os.path.realpath(os.path.expanduser(str(root or ""))))
+        if rp == os.path.normcase(os.path.realpath(HOME)):
+            return True
+        if sys.platform == "win32":
+            up = os.environ.get("USERPROFILE")
+            if up and rp == os.path.normcase(os.path.realpath(up)):
+                return True
+    except OSError:
+        pass
+    return False
+
+
 def seatbelt_profile(root, tmp, web):
     real = os.path.realpath
     reads = ["/usr", "/bin", "/sbin", "/System", "/Library", "/Applications", "/opt", "/private/etc",
@@ -132,12 +148,15 @@ def wsl_path(p):
     return "/mnt/%s/%s" % (m.group(1).lower(), m.group(2).replace("\\", "/"))
 
 
-def wrap(argv, root, mode, env=None):
-    """argv run in this chat's mode, as (argv, env); None when this machine has no sandbox
-    (Windows without WSL2), which means the command may only run outside one, with your yes."""
+def wrap(argv, root, mode, env=None, with_tmp=False):
+    """argv run in this chat's mode, as (argv, env) — or (argv, env, tmp) when
+    with_tmp is True so the caller can remove tmp when done; None when this
+    machine has no sandbox or root is the entire home folder."""
     env = dict(env if env is not None else os.environ)
     if mode == "full":
-        return argv, env
+        return (argv, env, None) if with_tmp else (argv, env)
+    if is_home_root(root):
+        return None
     k = kind()
     web = mode == "web"
     if k is None:
@@ -146,10 +165,11 @@ def wrap(argv, root, mode, env=None):
         # the command itself is a shell line for Linux; root is a Windows folder
         line = argv[-1] if argv else ""
         r = wsl_path(root)
-        b = ("bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs \"$HOME\" --tmpfs /run/user "
+        b = ("bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs /mnt --tmpfs \"$HOME\" --tmpfs /run/user "
              "--unshare-all --die-with-parent %s--bind %s %s --chdir %s bash -lc %s") % (
             "--share-net " if web else "", _q(r), _q(r), _q(r), _q(line))
-        return ["wsl.exe", "-e", "bash", "-c", b], clean_env(env)
+        out = (["wsl.exe", "-e", "bash", "-c", b], clean_env(env))
+        return out + (None,) if with_tmp else out
     tmp = tempfile.mkdtemp(prefix="bb-cmd-")
     env = clean_env(env)
     env.update(TMPDIR=tmp, TMP=tmp, TEMP=tmp)
@@ -157,8 +177,10 @@ def wrap(argv, root, mode, env=None):
         prof = os.path.join(tmp, ".sandbox.sb")
         with open(prof, "w") as f:
             f.write(seatbelt_profile(root, tmp, web))
-        return ["sandbox-exec", "-f", prof] + list(argv), env
-    return bwrap_args(root, tmp, web) + list(argv), env
+        out = (["sandbox-exec", "-f", prof] + list(argv), env)
+        return out + (tmp,) if with_tmp else out
+    out = (bwrap_args(root, tmp, web) + list(argv), env)
+    return out + (tmp,) if with_tmp else out
 
 
 def _q(s):

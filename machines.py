@@ -53,7 +53,7 @@ if command -v "$NS" >/dev/null 2>&1; then
 fi
 echo "disk_kb=$(df -Pk "$HOME" 2>/dev/null | awk 'NR==2{print $4}')"
 for t in docker podman bwrap git python3 curl; do command -v "$t" >/dev/null 2>&1 && echo "has_$t=1"; done
-R=$(PATH="$HOME/.local/bin:$PATH" command -v rack 2>/dev/null)
+R=$(PATH="$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin" command -v rack 2>/dev/null)
 [ -n "$R" ] && echo "rack=$("$R" version 2>/dev/null | head -1)"
 S="$HOME/.local/state/dgx-serve/serving.json"
 [ -s "$S" ] && echo "serving=$(sed -n 's/.*"recipe": *"\([^"]*\)".*/\1/p' "$S" | head -1)"

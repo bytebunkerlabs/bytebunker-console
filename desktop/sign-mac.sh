@@ -25,7 +25,7 @@ fi
 
 cleanup() {
   if [ -n "${KC:-}" ]; then security delete-keychain "$KC" 2>/dev/null || true; fi
-  rm -f "${P12:-}" "${KEY:-}"
+  rm -f "${P12:-}" "${KEY:-}" "${Z:-}"
 }
 trap cleanup EXIT
 
@@ -89,7 +89,7 @@ case "$kind" in
         done
     codesign --force --timestamp --options runtime --entitlements "$ENT" --sign "$IDENTITY" "$target"
     codesign --verify --deep --strict --verbose=2 "$target"
-    Z="$(dirname "$target")/notarize-$$.zip"
+    Z="$TMP/notarize-$$.zip"
     ditto -c -k --keepParent "$target" "$Z"
     notarize "$Z"
     rm -f "$Z"

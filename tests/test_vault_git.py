@@ -69,6 +69,22 @@ class Unit(unittest.TestCase):
         # no token wired when none is held
         self.assertNotIn("GIT_CONFIG_COUNT", vaultmod.git_env(d, None, base={}))
 
+        # host-scoped helper answers matching host (with or without port) and ignores other hosts
+        scoped = vaultmod.git_env(d, {"token": "T0P/SE$CRET&x", "user": "u"}, base=dict(os.environ), host="github.com")
+        r_ok = subprocess.run(["git", "credential", "fill"], input="protocol=https\nhost=GitHub.com:443\n\n",
+                              capture_output=True, text=True, env=scoped, cwd=d, timeout=30)
+        self.assertIn("password=T0P/SE$CRET&x\n", r_ok.stdout)
+        # git credential fill invokes our !helper; if helper returns nothing for evil.example.com,
+        # git either fails with prompts disabled or leaves password unset
+        r_bad = subprocess.run(["git", "credential", "fill"], input="protocol=https\nhost=evil.example.com\n\n",
+                               capture_output=True, text=True, env=scoped, cwd=d, timeout=30)
+        self.assertNotIn("T0P/SE$CRET&x", r_bad.stdout)
+
+        # control characters in credentials are rejected
+        v = vaultmod.Vault(os.path.join(d, "v.json"))
+        with self.assertRaises(ValueError):
+            v.set_git("github.com", "tok\ninjected")
+
     def test_looks_like_auth(self):
         self.assertTrue(vaultmod.looks_like_auth("fatal: Authentication failed for 'https://..'"))
         self.assertTrue(vaultmod.looks_like_auth("could not read Username for 'https://github.com'"))

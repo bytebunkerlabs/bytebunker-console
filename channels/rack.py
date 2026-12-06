@@ -60,36 +60,38 @@ def diff(old, new, misses=None, disk_pct=DISK_PCT):
         if o is None:
             misses[name] = 0
             continue
+        mon = n.get("monitor") or o.get("monitor") or ""
+        mtag = {"monitor": mon} if mon else {}
         if o["ok"] and not n["ok"]:
-            events.append({"kind": "node_down", "node": name, "recipe": o["recipe"], "model": o["model"]})
+            events.append(dict({"kind": "node_down", "node": name, "recipe": o["recipe"], "model": o["model"]}, **mtag))
         elif not o["ok"] and n["ok"]:
-            events.append({"kind": "node_up", "node": name})
+            events.append(dict({"kind": "node_up", "node": name}, **mtag))
         if not n["ok"]:
             continue
         expects = bool(n["recipe"]) and not n["loading"]
         if n["engine"]:
             if misses.get(name, 0) >= 2:
-                events.append({"kind": "engine_up", "node": name, "recipe": n["recipe"], "model": n["model"]})
+                events.append(dict({"kind": "engine_up", "node": name, "recipe": n["recipe"], "model": n["model"]}, **mtag))
             misses[name] = 0
         elif expects:
             misses[name] = misses.get(name, 0) + 1
             if misses[name] == 2:
-                events.append({"kind": "engine_down", "node": name, "recipe": n["recipe"], "model": n["model"]})
+                events.append(dict({"kind": "engine_down", "node": name, "recipe": n["recipe"], "model": n["model"]}, **mtag))
         elif not n["recipe"] and not n["loading"]:
             misses[name] = 0                    # nothing is meant to serve here any more: not an outage
         # (loading, with no engine yet: an outage that is being mended keeps its count)
         if n["loading"] and (not o["loading"] or n["started_at"] != o["started_at"]):
-            events.append({"kind": "model_starting", "node": name, "recipe": n["loading_recipe"]})
+            events.append(dict({"kind": "model_starting", "node": name, "recipe": n["loading_recipe"]}, **mtag))
         if n["recipe"] and o["recipe"] and n["recipe"] != o["recipe"]:
-            events.append({"kind": "model_switched", "node": name, "recipe": n["recipe"], "was": o["recipe"], "model": n["model"]})
+            events.append(dict({"kind": "model_switched", "node": name, "recipe": n["recipe"], "was": o["recipe"], "model": n["model"]}, **mtag))
         for mount, pct in n["disks"].items():
             was = o["disks"].get(mount)
             if was is not None and was < disk_pct <= pct:
-                events.append({"kind": "disk_high", "node": name, "mount": mount, "pct": pct})
+                events.append(dict({"kind": "disk_high", "node": name, "mount": mount, "pct": pct}, **mtag))
     for e in events:
-        for k in ("node", "recipe", "model", "was", "mount", "rack"):
+        for k in ("node", "recipe", "model", "was", "mount", "rack", "monitor"):
             if e.get(k):
-                e[k] = name_of(e[k], k)         # what a monitor sends is a name, never a sentence
+                e[k] = name_of(e[k], "rack" if k == "monitor" else k)         # what a monitor sends is a name, never a sentence
     return events
 
 
@@ -212,28 +214,62 @@ class RackWatch:
         self.d.state.update(lambda d: d.update(picture=new, misses=self.misses, down_since=down_since))
         return POLL_S
 
+    def _rack_for(self, e):
+        if e.get("rack"):
+            return e["rack"]
+        racks_fn = getattr(self.d, "racks", None)
+        rlist = (racks_fn() if callable(racks_fn) else None) or []
+        if not rlist:
+            return None
+        mon = str(e.get("monitor") or "")
+        node = str(e.get("node") or "")
+        if mon:
+            hit = next((r for r in rlist if r.get("monitor") == mon or r.get("name") == mon), None)
+            if hit and hit.get("name"):
+                return name_of(hit["name"], "rack")
+        if node:
+            nshort = node.split(".")[0].lower()
+            hit = next((r for r in rlist if (r.get("name") or "").lower() == nshort
+                        or str(r.get("ssh") or "").split("@")[-1].split(".")[0].lower() == nshort), None)
+            if hit and hit.get("name"):
+                return name_of(hit["name"], "rack")
+        return None
+
     def _wake(self, agent, w, e, now, down_since):
         stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(now))
         text = words(e)
         node = e.get("node") or "rack"
+        slug_node = re.sub(r"[^a-z0-9-]+", "-", node.lower()).strip("-")[:24] or "rack"
+        day_tag = time.strftime("%Y%m%d", time.localtime(now))
         key = "%s:%s" % (agent["id"], node)
         if e["kind"] in ("engine_down", "node_down"):
             down_since[key] = now
-            self.d.remember(agent["id"], "%s %s" % (stamp, text), "rack-%s-%s" % (e["kind"].replace("_", "-"), time.strftime("%Y%m%d-%H%M", time.localtime(now))))
+            self.d.remember(agent["id"], "%s %s" % (stamp, text),
+                            "rack-%s-%s-%s" % (e["kind"].replace("_", "-"), slug_node, day_tag))
         elif e["kind"] in ("engine_up", "node_up") and down_since.get(key):
             mins = max(1, round((now - down_since.pop(key)) / 60.0))
             text += " It was down for %d min." % mins
-            self.d.remember(agent["id"], "%s %s" % (stamp, text), "rack-%s-%s" % (e["kind"].replace("_", "-"), time.strftime("%Y%m%d-%H%M", time.localtime(now))))
+            self.d.remember(agent["id"], "%s %s" % (stamp, text),
+                            "rack-%s-%s-%s" % (e["kind"].replace("_", "-"), slug_node, day_tag))
         ask = "The rack monitor reports: %s" % text
         if w.get("prompt"):
             ask += "\n\n" + w["prompt"]
         elif e["kind"] == "engine_down":
             ask += "\n\nLook at the rack (rack_status), say what is down, and bring it back if your rules allow it."
         # the recipe to bring back: the one the owner pinned on this wake, else the one that node was
-        # serving (two engines serve two recipes), else the last one this app saw served anywhere
-        known = getattr(self.d, "last_recipe", lambda: "")() or ""
+        # serving (two engines serve two recipes), else the last one this app saw served on that rack
+        rack_name = self._rack_for(e)
+        last_fn = getattr(self.d, "last_recipe", None)
+        known = ""
+        if callable(last_fn):
+            try:
+                known = last_fn(rack_name) or ""
+            except TypeError:
+                known = last_fn() or ""
         theirs = e.get("recipe") if _RECIPE.match(e.get("recipe") or "") else ""
         event = dict(e, at=round(now), recipe=w.get("recipe") or theirs or known or "")
+        if rack_name:
+            event["rack"] = rack_name
         self.d.wake(agent["id"], "rack", ask, trust="system", event=event,
                     dedupe="rack:%s:%s:%s:%d" % (e["kind"], node, e.get("mount") or "", int(now // 300)), dedupe_s=600,
                     title=text[:120])

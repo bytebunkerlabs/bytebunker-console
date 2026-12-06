@@ -40,6 +40,7 @@ class TraceLog:
         self.dir = os.path.join(root, "traces")
         os.makedirs(self.dir, exist_ok=True)
         self._lock = threading.Lock()
+        self._clock = threading.Lock()
         self._day = None
         self._fh = None
         self.on_log = None          # called with each event after it is written (the audit log listens)
@@ -58,14 +59,17 @@ class TraceLog:
         if kind == "tool" and not evt.get("id"):
             evt["id"] = self.new_id()       # a span's id, as a chat line has always carried one
         line = json.dumps(evt, ensure_ascii=False) + "\n"
-        day = time.strftime("%Y-%m-%d")
         rolled = False
         with self._lock:
-            if day != self._day:
+            day = time.strftime("%Y-%m-%d")
+            if day != self._day and (self._day is None or day > self._day):
                 if self._fh:
                     self._fh.close()
                 self._fh = open(os.path.join(self.dir, day + ".jsonl"), "a", encoding="utf-8")
                 rolled, self._day = self._day is not None, day
+            elif self._fh is None:
+                self._fh = open(os.path.join(self.dir, day + ".jsonl"), "a", encoding="utf-8")
+                self._day = day
             self._fh.write(line)
             self._fh.flush()
         if rolled:
@@ -87,21 +91,31 @@ class TraceLog:
     def compress_old(self):
         """gzip every day but today. Roughly 10x smaller: each tool hop resends
         the whole conversation, and that repeats beautifully."""
-        today = time.strftime("%Y-%m-%d")
-        for name in sorted(os.listdir(self.dir)):
-            if not name.endswith(".jsonl") or name[:-6] >= today:
-                continue
-            src = os.path.join(self.dir, name)
+        with self._clock:
+            today = time.strftime("%Y-%m-%d")
             try:
-                with open(src, "rb") as f, gzip.open(src + ".gz", "wb") as g:
-                    shutil.copyfileobj(f, g)
-                os.remove(src)
+                names = sorted(os.listdir(self.dir))
             except OSError:
-                pass
+                return
+            for name in names:
+                if not name.endswith(".jsonl") or name[:-6] >= today:
+                    continue
+                src = os.path.join(self.dir, name)
+                tmp = src + ".gz.tmp"
+                try:
+                    with open(src, "rb") as f, gzip.open(tmp, "wb") as g:
+                        shutil.copyfileobj(f, g)
+                    os.replace(tmp, src + ".gz")
+                    os.remove(src)
+                except OSError:
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
 
     # ---- reading ----
     def files(self, day_from=None, day_to=None):
-        out = []
+        by_day = OrderedDict()
         for name in sorted(os.listdir(self.dir)):
             day = name[:10]
             if not (name.endswith(".jsonl") or name.endswith(".jsonl.gz")):
@@ -110,8 +124,10 @@ class TraceLog:
                 continue
             if day_to and day > day_to:
                 continue
-            out.append(os.path.join(self.dir, name))
-        return out
+            # if .jsonl and .jsonl.gz briefly coexist during compression, prefer .jsonl and read the day once
+            if day not in by_day or name.endswith(".jsonl"):
+                by_day[day] = os.path.join(self.dir, name)
+        return list(by_day.values())
 
     def events(self, day_from=None, day_to=None):
         for path in self.files(day_from, day_to):

@@ -19,6 +19,7 @@ CHANNELS, where the dispatcher finds it.
 State that must survive a restart (a bot's update offset, a mailbox's last
 message, what a feed already showed) lives in data/channels/<name>.json.
 """
+import copy
 import json
 import os
 import threading
@@ -41,11 +42,12 @@ class State:
 
     def get(self, key, default=None):
         with self._lock:
-            return self.data.get(key, default)
+            v = self.data.get(key, default)
+            return copy.deepcopy(v) if isinstance(v, (dict, list)) else v
 
     def set(self, key, value):
         with self._lock:
-            self.data[key] = value
+            self.data[key] = copy.deepcopy(value) if isinstance(value, (dict, list)) else value
             self._save()
 
     def update(self, fn):
@@ -55,13 +57,17 @@ class State:
             self._save()
 
     def _save(self):
-        tmp = self.path + ".tmp"
+        tmp = "%s.tmp.%d.%d" % (self.path, os.getpid(), threading.get_ident())
         try:
-            with open(tmp, "w", encoding="utf-8") as f:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(self.data, f)
             os.replace(tmp, self.path)
         except OSError:
-            pass
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 class Ticker(threading.Thread):

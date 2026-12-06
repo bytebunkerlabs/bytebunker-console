@@ -19,6 +19,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -275,7 +276,10 @@ def detect_kind(url, owned_by=None):
                 return "litellm"
     except Exception:   # noqa: BLE001
         pass
-    p = int(url.split(":")[-1].split("/")[0]) if ":" in url.split("//")[-1] else 0
+    try:
+        p = urllib.parse.urlparse(url).port or 0
+    except ValueError:
+        p = 0
     return PORT_HINT.get(p, "openai-compatible")
 
 
@@ -334,7 +338,8 @@ def _open(host, port, timeout=0.5):
 
 
 def _probe_endpoint(host, port, key=None, scheme="http"):
-    url = ("%s://%s/v1" % (scheme, host)) if (scheme, port) == ("https", 443) else ("%s://%s:%d/v1" % (scheme, host, port))
+    netloc_host = ("[%s]" % host) if ":" in host and not host.startswith("[") else host
+    url = ("%s://%s/v1" % (scheme, netloc_host)) if (scheme, port) == ("https", 443) else ("%s://%s:%d/v1" % (scheme, netloc_host, port))
     try:
         data = get_json(url + "/models", key, timeout=3)
     except urllib.error.HTTPError as e:
@@ -359,11 +364,13 @@ def discover(cfg, extra_hosts=None, scan_lan=False, include_tailnet=True, ports=
     ports = ports or PORTS
     hosts = ["127.0.0.1"]
     for g in normalize(cfg):
-        h = g["url"].split("//")[-1].split("/")[0].split(":")[0]
-        if h not in hosts:
+        h = urllib.parse.urlparse(g["url"]).hostname or ""
+        if h and h not in hosts:
             hosts.append(h)
     for h in (extra_hosts or []):
         h = str(h).strip()
+        if h.startswith("[") and h.endswith("]"):
+            h = h[1:-1]
         if h and h not in hosts:
             hosts.append(h)
     ts_names = []

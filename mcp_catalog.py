@@ -165,7 +165,7 @@ CATALOG = [
         "id": "terminal", "name": "Terminal (built-in)", "status": "built-in",
         "description": "The console's own shell tool: runs commands in one working directory, cwd persists between calls.",
         "runtime": "python", "command": "python3", "args": ["mcp_terminal.py", "{root}"],
-        "params": [{"name": "root", "label": "working directory", "default": "~", "kind": "folder",
+        "params": [{"name": "root", "label": "working directory", "default_from": "workspace", "kind": "folder",
                     "help": "where the first command runs; cd moves it; created if missing"}],
         "env": [], "install": [], "single": True,
         "docs": "",
@@ -209,6 +209,9 @@ def param_default(p):
     """A parameter's default, worked out on this machine where it depends on it."""
     if p.get("default_from") == "timezone":
         return local_timezone()
+    if p.get("default_from") == "workspace":
+        import paths
+        return os.path.join(paths.home_dir(), "workspace")
     return p.get("default") or ""
 
 
@@ -248,7 +251,7 @@ def builtin_terminal(servers):
     """The name of the configured built-in terminal (on or off), or None."""
     for name, spec in (servers or {}).items():
         args = (spec or {}).get("args") or []
-        if args and os.path.basename(str(args[0])) == "mcp_terminal.py":
+        if any(os.path.basename(str(a)) == "mcp_terminal.py" for a in args):
             return name
     return None
 

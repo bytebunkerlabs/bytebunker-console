@@ -65,6 +65,7 @@ class RunRegistry:
         self.runs = {}
         self.order = []
         self.lock = threading.Lock()
+        self._ilock = threading.Lock()
         self._recover()
 
     # ------------------------------------------------------------ history
@@ -72,10 +73,19 @@ class RunRegistry:
         """Runs the previous server left running are marked interrupted."""
         if not self.index_path or not os.path.exists(self.index_path):
             return
+        rows = []
         try:
             with open(self.index_path, encoding="utf-8") as f:
-                rows = [json.loads(l) for l in f if l.strip()]
-        except (OSError, ValueError):
+                for line in f:
+                    if not line.strip():
+                        continue
+                    try:
+                        r = json.loads(line)
+                    except ValueError:
+                        continue               # a torn line on crash never loses the rest
+                    if isinstance(r, dict) and r.get("id"):
+                        rows.append(r)
+        except OSError:
             return
         latest = {}
         for r in rows:
@@ -94,9 +104,11 @@ class RunRegistry:
     def _write_index(self, summary):
         if not self.index_path:
             return
-        os.makedirs(os.path.dirname(self.index_path), exist_ok=True)
-        with open(self.index_path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(summary, ensure_ascii=False) + "\n")
+        line = json.dumps(summary, ensure_ascii=False) + "\n"
+        with self._ilock:
+            os.makedirs(os.path.dirname(self.index_path), exist_ok=True)
+            with open(self.index_path, "a", encoding="utf-8") as f:
+                f.write(line)
 
     def history(self, limit=100, kind=None):
         """Recent runs, including those from before this server started."""

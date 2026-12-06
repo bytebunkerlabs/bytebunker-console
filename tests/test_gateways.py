@@ -185,6 +185,28 @@ class DiscoverTest(unittest.TestCase):
         self.assertTrue(res["found"][-1]["configured"])
         self.assertEqual(res["hosts_probed"], 3)                     # localhost, the known host, one peer
 
+    def test_ipv6_gateway_urls_parse_in_detect_probe_and_discover(self):
+        real_json = gw.get_json
+        try:
+            gw.get_json = lambda url, key=None, timeout=6: (_ for _ in ()).throw(OSError("offline"))
+            self.assertEqual(gw.detect_kind("http://[::1]:8000/v1"), "vllm")
+            self.assertEqual(gw.detect_kind("http://[::1]/v1"), "openai-compatible")
+            gw.get_json = lambda url, key=None, timeout=6: {"data": [{"id": "ipv6-m", "owned_by": "vllm"}]}
+            p = self.saved[1]("::1", 8000, None, "http")
+            self.assertEqual(p["url"], "http://[::1]:8000/v1")
+        finally:
+            gw.get_json = real_json
+        gw.tailscale_peers = lambda with_names=False: ([], []) if with_names else []
+        seen_hosts = []
+        gw._open = lambda h, port, timeout=0.5: (seen_hosts.append(h), (h, port) == ("::1", 8000))[1]
+        gw._probe_endpoint = lambda h, port, key=None, scheme="http": {
+            "url": "http://[%s]:%d/v1" % (h, port) if ":" in h else "http://%s:%d/v1" % (h, port),
+            "host": h, "port": port, "needs_key": False, "models": ["ipv6-m"], "kind": "vllm"}
+        res = gw.discover({"gateways": [{"name": "v6", "url": "http://[::1]:8000/v1"}]}, extra_hosts=["[fe80::1]"])
+        self.assertIn("::1", seen_hosts)
+        self.assertIn("fe80::1", seen_hosts)
+        self.assertTrue(any(f["url"] == "http://[::1]:8000/v1" and f["configured"] for f in res["found"]))
+
 
 if __name__ == "__main__":
     unittest.main()

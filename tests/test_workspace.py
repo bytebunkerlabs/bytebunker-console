@@ -51,6 +51,14 @@ class WorkspaceTest(unittest.TestCase):
             self.assertTrue(err, (name, args, text))
         with open(target) as f:
             self.assertEqual(f.read(), "keep out")
+        if hasattr(os, "symlink") and sys.platform != "win32":
+            os.symlink(target, os.path.join(self.root, "leak.txt"))
+            os.symlink(self.outside, os.path.join(self.root, "leakdir"))
+            g_out, _ = self.ws.call("ws__glob", {"pattern": "**/*"})
+            self.assertNotIn("leak.txt", g_out)
+            self.assertNotIn("secret.txt", g_out)
+            grep_out, _ = self.ws.call("ws__grep", {"pattern": "keep out"})
+            self.assertEqual(grep_out, "no matches for keep out")
 
     def test_list_glob_grep(self):
         os.makedirs(os.path.join(self.root, "pkg"))

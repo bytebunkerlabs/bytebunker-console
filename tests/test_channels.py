@@ -392,6 +392,35 @@ class TelegramTest(Base):
             self.ch.check("1:bad")
         self.assertEqual(self.ch.check(TOKEN)["username"], "rack_test_bot")
 
+    def test_group_chat_records_pairing_owner_and_treats_other_members_as_untrusted(self):
+        # /start in an unbound group records sam's from.id as the group's owner
+        self.tg.message(-500, "/start", sender="sam", kind="group", title="Ops Room")
+        self.assertTrue(self.tg.wait_sent(1))
+        self.store.save({"id": "ops", "channels": [{"kind": "telegram", "chat": "42"}, {"kind": "telegram", "chat": "-500"}]})
+        self.tg.message(-500, "owner ask", sender="sam", kind="group")
+        self.tg.message(-500, "member ask", sender="mallory", kind="group")
+        self.assertTrue(self.until(lambda: len(self.asks) >= 2))
+        self.assertEqual((self.asks[0]["from"], self.asks[0]["trust"]), ("sam", "owner"))
+        self.assertEqual((self.asks[1]["from"], self.asks[1]["trust"]), ("mallory", "untrusted"))
+        # mallory cannot /stop or press approval Yes in the group; sam can
+        self.tg.message(-500, "/stop", sender="mallory", kind="group")
+        self.assertTrue(self.until(lambda: any("Only Ops's owner" in (t or "") for t in self.tg.texts(-500))))
+        run = types.SimpleNamespace(id="agent-grp", cancelled=False)
+        got = []
+        t = threading.Thread(target=lambda: got.append(self.approvals.ask(
+            run, "rack_switch", {"recipe": "glm"},
+            meta={"agent": "ops", "cls": "rack", "reply": {"kind": "telegram", "chat": "-500"}, "title": "Switch?"})), daemon=True)
+        t.start()
+        self.assertTrue(self.until(lambda: any(s.get("reply_markup") and s.get("chat_id") == -500 for s in self.tg.sent)))
+        btn_msg = [s for s in self.tg.sent if s.get("reply_markup") and s.get("chat_id") == -500][-1]
+        cb = btn_msg["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+        self.tg.press(-500, btn_msg["message_id"], cb, sender="mallory", kind="group")
+        self.assertTrue(self.until(lambda: "Only this agent's owner can answer this." in self.tg.answers))
+        self.assertEqual(got, [])
+        self.tg.press(-500, btn_msg["message_id"], cb, sender="sam", kind="group")
+        t.join(5)
+        self.assertEqual(got, ["allow"])
+
 
 def raw_mail(sender, subject, body, mid="<m1@example.com>", html=False):
     kind = "text/html" if html else "text/plain"
@@ -611,6 +640,20 @@ class MailTest(Base):
         self.store.save({"id": "ops", "wake": [{"kind": "mail", "from": ["you@example.com"], "account": "work"}]})
         self.mail.poll()
         self.assertIn("no mail account named 'work'", self.mail.errors["work"])
+
+    def test_folded_references_and_display_name_from_send_cleanly(self):
+        self.mail.d.accounts = lambda: {"default": {"host": "imap.example.com", "user": "ops@example.com",
+                                                    "smtp_host": "smtp.example.com", "from": "ByteBunker Ops <ops@example.com>"}}
+        folded = (b"From: you@example.com\r\nTo: ops@example.com\r\nSubject: Thread\r\nMessage-ID: <m9@example.com>\r\n"
+                  b"References: <m1@example.com>\r\n\t<m2@example.com>\r\n <m3@example.com>\r\n\r\nBody")
+        m = mailmod.parse(folded)
+        self.assertNotIn("\n", m["references"])
+        self.assertNotIn("\r", m["references"])
+        self.mail.send({"to": "you@example.com", "subject": "Thread", "message_id": m["id"],
+                        "references": "<m1@example.com>\r\n\t<m2@example.com>"}, "Reply text.", agent={"name": "Ops"})
+        sent = self.sent[-1]
+        self.assertTrue(sent["Message-ID"].endswith("@example.com>"), sent["Message-ID"])
+        self.assertEqual(sent["References"], "<m1@example.com> <m2@example.com>")
 
 
 RSS = """<?xml version="1.0"?><rss version="2.0"><channel><title>vLLM releases</title>
@@ -900,6 +943,30 @@ class FolderTest(Base):
                       text.split("<data", 1)[1].rsplit("</data>", 1)[0])
         self.assertEqual(w["title"], name)                                  # the owner still sees its own name in the app
 
+    def test_transient_wake_failure_retries_dropped_file_on_next_poll(self):
+        self.f.poll()
+        with open(os.path.join(self.drop, "retry.txt"), "w", encoding="utf-8") as f:
+            f.write("important")
+        self.f.poll()
+        fails = [1]
+        real_wake = self.f.d.wake
+
+        def flaky(aid, src, text, **kw):
+            if fails:
+                fails.pop()
+                raise OSError("disk momentarily full")
+            return real_wake(aid, src, text, **kw)
+        self.f.d.wake = flaky
+        try:
+            self.f.poll()
+            self.assertEqual(self.wakes, [])
+            self.f.poll()
+            self.f.poll()
+            self.assertEqual(len(self.wakes), 1)
+            self.assertIn("retry.txt", self.wakes[0]["data"])
+        finally:
+            self.f.d.wake = real_wake
+
 
 def node(name="spark-1", ok=True, recipe="glm", engine=True, loading=False, disk=60, started=0):
     return {"name": name, "ok": ok, "serving": {"recipe": recipe, "gateway_name": recipe + "-model"} if recipe else None,
@@ -1134,6 +1201,25 @@ class RackTest(Base):
         self.w.poll(t + 30)
         self.w.poll(t + 60)
         self.assertEqual((self.wakes, self.w.error), ([], "timed out"))
+
+    def test_multi_rack_event_names_its_paired_rack_not_the_first_rack(self):
+        self.store.save({"id": "ops", "wake": [{"kind": "rack", "events": ["engine_down"]}]})
+        self.w.d.racks = lambda: [{"name": "rack-1", "monitor": "mon-a", "ssh": "spark-1"},
+                                  {"name": "rack-2", "monitor": "mon-b", "ssh": "box-9"}]
+        self.w.d.last_recipe = lambda rack=None: {"rack-1": "glm", "rack-2": "qwen-coder"}.get(rack, "glm")
+        a = dict(node("spark-1", recipe="glm"), monitor="mon-a")
+        b = dict(node("box-9", recipe="qwen-coder"), monitor="mon-b")
+        self.cluster = {"nodes": [a, b], "monitors": [{"name": "mon-a", "ok": True}, {"name": "mon-b", "ok": True}]}
+        t = time.time()
+        self.w.poll(t)
+        b_down = dict(node("box-9", recipe="qwen-coder", engine=False), monitor="mon-b")
+        self.cluster = {"nodes": [a, b_down], "monitors": [{"name": "mon-a", "ok": True}, {"name": "mon-b", "ok": True}]}
+        self.w.poll(t + 30)
+        self.w.poll(t + 60)
+        self.assertEqual(len(self.wakes), 1)
+        ev = self.wakes[0]["event"]
+        self.assertEqual((ev["node"], ev["rack"], ev["recipe"]), ("box-9", "rack-2", "qwen-coder"))
+        self.assertIn("box-9", self.remembered[-1][2])
 
 
 if __name__ == "__main__":

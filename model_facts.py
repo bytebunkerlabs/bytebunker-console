@@ -15,6 +15,7 @@ speed measured on real turns, how often its requests fail, when it was last
 live, and whatever a person set by hand (tier, tools, vision, thinking).
 """
 import json
+import math
 import os
 import threading
 import time
@@ -33,17 +34,37 @@ class ModelFacts:
         except (OSError, ValueError):
             pass
 
-    def ctx(self, model):
-        v = (self.facts.get(model) or {}).get("ctx")
-        return v if isinstance(v, int) and v > 0 else None
-
-    def learn_ctx(self, model, window):
-        if not model or not isinstance(window, int) or window <= 0:
-            return
+    def ctx(self, model, served_ctx=None):
         with self._lock:
-            if self.ctx(model) == window:
+            rec = self.facts.get(model)
+            if not isinstance(rec, dict):
+                return None
+            v = rec.get("ctx")
+            if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
+                return None
+            if not isinstance(served_ctx, bool) and isinstance(served_ctx, int) and served_ctx > 0:
+                at_learn = rec.get("served_ctx")
+                # if the engine was restarted with a different window (or a smaller one than learned), drop the stale figure
+                if (isinstance(at_learn, int) and not isinstance(at_learn, bool) and at_learn != served_ctx) or v > served_ctx:
+                    for k in ("ctx", "served_ctx", "learned"):
+                        rec.pop(k, None)
+                    self._save()
+                    return None
+            return v
+
+    def learn_ctx(self, model, window, served_ctx=None):
+        if not model or isinstance(window, bool) or not isinstance(window, int) or window <= 0:
+            return
+        sc = served_ctx if (not isinstance(served_ctx, bool) and isinstance(served_ctx, int) and served_ctx > 0) else None
+        with self._lock:
+            rec = self.facts.setdefault(model, {})
+            if rec.get("ctx") == window and rec.get("served_ctx") == sc:
                 return
-            self.facts.setdefault(model, {}).update(ctx=window, learned=round(time.time(), 3))
+            rec.update(ctx=window, learned=round(time.time(), 3))
+            if sc is not None:
+                rec["served_ctx"] = sc
+            else:
+                rec.pop("served_ctx", None)
             self._save()
 
     def caps(self, model, caps):
@@ -58,8 +79,13 @@ class ModelFacts:
         """What is known about this model beyond the capability table: measured
         speed and failures, when it was last live, and anything set by hand."""
         base = (model or "").rsplit("@", 1)[0]
-        c = (self.facts.get(model) or self.facts.get(base) or {}).get("card")
-        return dict(c) if isinstance(c, dict) else {}
+        with self._lock:
+            bc = (self.facts.get(base) or {}).get("card")
+            mc = (self.facts.get(model) or {}).get("card") if model != base else None
+            out = dict(bc) if isinstance(bc, dict) else {}
+            if isinstance(mc, dict):
+                out.update(mc)
+            return out
 
     def set_card(self, model, fields):
         """A person's word on a model (the Agents screen): it wins over every guess. A
@@ -83,12 +109,13 @@ class ModelFacts:
 
     def learn_speed(self, model, tok_s):
         """A measured decode speed, folded into a running average."""
-        if not model or not isinstance(tok_s, (int, float)) or tok_s <= 0 or tok_s > 5000:
+        if not model or isinstance(tok_s, bool) or not isinstance(tok_s, (int, float)) or not math.isfinite(tok_s) or tok_s <= 0 or tok_s > 5000:
             return
         with self._lock:
             c = self.facts.setdefault(model, {}).setdefault("card", {})
             old = c.get("tok_s")
-            c["tok_s"] = round(float(tok_s) if not isinstance(old, (int, float)) else old * 0.8 + float(tok_s) * 0.2, 2)
+            has_old = not isinstance(old, bool) and isinstance(old, (int, float)) and math.isfinite(old)
+            c["tok_s"] = round(float(tok_s) if not has_old else old * 0.8 + float(tok_s) * 0.2, 2)
             c["samples"] = int(c.get("samples") or 0) + 1
             if c["samples"] <= 5 or c["samples"] % 10 == 0:       # the first few at once, then now and then
                 self._save()
@@ -102,9 +129,11 @@ class ModelFacts:
             if not c:
                 return          # a name nothing here ever served (a typo, another gateway's model): no card is made of it
             old = c.get("fail_rate")
+            has_old = not isinstance(old, bool) and isinstance(old, (int, float)) and math.isfinite(old)
             x = 0.0 if ok else 1.0
-            new = round(x if not isinstance(old, (int, float)) else old * 0.9 + x * 0.1, 4)
-            changed = (new >= 0.01) != ((old or 0) >= 0.01) or abs(new - (old or 0)) >= 0.05
+            new = round(x if not has_old else old * 0.9 + x * 0.1, 4)
+            old_v = old if has_old else 0.0
+            changed = (new >= 0.01) != (old_v >= 0.01) or abs(new - old_v) >= 0.05
             c["fail_rate"] = new
             if changed:
                 self._save()
@@ -129,23 +158,54 @@ class ModelFacts:
         if not recipe:
             return
         now = now if now is not None else time.time()
+        rec = {"recipe": str(recipe), "names": sorted(set(n for n in names or [] if n)), "rack": rack}
+        rkey = "@serving:" + str(rack) if rack else None
         with self._lock:
-            cur = self.facts.get("@serving") or {}
-            rec = {"recipe": str(recipe), "names": sorted(set(n for n in names or [] if n)), "rack": rack}
-            if {k: cur.get(k) for k in rec} == rec and now - float(cur.get("at") or 0) < 600:
+            cur = self.facts.get(rkey or "@serving") or {}
+            gcur = self.facts.get("@serving") or {}
+            same_rack = {k: cur.get(k) for k in rec} == rec and now - float(cur.get("at") or 0) < 600
+            same_glob = {k: gcur.get(k) for k in rec} == rec and now - float(gcur.get("at") or 0) < 600
+            if same_rack and same_glob:
                 return
-            self.facts["@serving"] = dict(rec, at=round(now, 1))
+            stamped = dict(rec, at=round(now, 1))
+            self.facts["@serving"] = stamped
+            if rkey:
+                self.facts[rkey] = dict(stamped)
             self._save()
 
-    def last_serving(self):
-        d = self.facts.get("@serving")
-        return dict(d) if isinstance(d, dict) and d.get("recipe") else {}
+    def last_serving(self, rack=None):
+        with self._lock:
+            if rack:
+                d = self.facts.get("@serving:" + str(rack))
+                if isinstance(d, dict) and d.get("recipe"):
+                    return dict(d)
+                g = self.facts.get("@serving")
+                if isinstance(g, dict) and g.get("recipe") and g.get("rack") == rack:
+                    return dict(g)
+                return {}
+            d = self.facts.get("@serving")
+            return dict(d) if isinstance(d, dict) and d.get("recipe") else {}
+
+    def all_last_serving(self):
+        with self._lock:
+            out = {}
+            for k, v in self.facts.items():
+                if k.startswith("@serving:") and isinstance(v, dict) and v.get("recipe"):
+                    out[k.split(":", 1)[1]] = dict(v)
+            g = self.facts.get("@serving")
+            if isinstance(g, dict) and g.get("recipe") and g.get("rack") and g["rack"] not in out:
+                out[str(g["rack"])] = dict(g)
+            return out
 
     def _save(self):
-        tmp = self.path + ".tmp"
+        tmp = "%s.tmp.%d.%d" % (self.path, os.getpid(), threading.get_ident())
         try:
-            with open(tmp, "w", encoding="utf-8") as f:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(self.facts, f, indent=1)
             os.replace(tmp, self.path)
         except OSError:
-            pass
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass

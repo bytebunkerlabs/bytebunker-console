@@ -71,6 +71,7 @@ def words(ap):
         "hand_to": lambda: "%s: %s" % (one("agent"), body("text")),
         "start_goal": lambda: body("goal"),
         "schedule_job": lambda: "%s, %s\n%s" % (one("name"), one("schedule"), body("prompt")),
+        "setup_download": lambda: "Download %s and serve %s on this computer" % (one("size") or "weights", one("recipe")),
     }
     if tool in own:
         return own[tool]()
@@ -106,10 +107,14 @@ class Approvals:
         try:
             while not rec["event"].wait(0.25):
                 if run.cancelled:
-                    rec["decision"], rec["by"] = "deny", "cancelled"
+                    with self.lock:
+                        if rec["decision"] is None:
+                            rec["decision"], rec["by"] = "deny", "cancelled"
                     break
                 if time.time() >= deadline:
-                    rec["decision"], rec["by"] = "deny", "timeout"
+                    with self.lock:
+                        if rec["decision"] is None:
+                            rec["decision"], rec["by"] = "deny", "timeout"
                     break
         finally:
             with self.lock:

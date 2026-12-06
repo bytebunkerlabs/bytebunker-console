@@ -66,6 +66,12 @@ class CourtAccess(unittest.TestCase):
             self.assertEqual(sorted(run["access"]["mcp_servers"]), ["pg"], written)
         self.assertEqual((agents.server_names(None), agents.server_names(5)), ([], []))
 
+    def test_role_uses_network_helper(self):
+        self.assertFalse(agents.role_uses_network("khazin", {}))
+        self.assertTrue(agents.role_uses_network("khazin", {"network": True}))
+        self.assertTrue(agents.role_uses_network("researcher", {}))
+        self.assertFalse(agents.role_uses_network("researcher", {"network": False}))
+
 
 if __name__ == "__main__":
     unittest.main()

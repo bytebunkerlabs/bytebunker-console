@@ -262,11 +262,6 @@ def _recipe_for(need, live, wanted=None):
     """A recipe a rack could serve that would fit: the one that served the
     wanted model last, else one whose roles say it does this kind of work."""
     recipes = [r for r in live.get("recipes") or [] if r.get("name") and r.get("fits") is not False]
-    last = live.get("last_recipe") or {}
-    if last.get("recipe") and (not wanted or wanted in (last.get("names") or [])):
-        hit = next((r for r in recipes if r["name"] == last["recipe"] and (not last.get("rack") or r.get("rack") in (None, last.get("rack")))), None)
-        if hit or not recipes:
-            return {"recipe": last["recipe"], "rack": last.get("rack"), "why": "it served %s last" % (wanted or "here")}
     tags = set()
     if need.get("tier") == "big":
         tags.add("big")
@@ -276,6 +271,24 @@ def _recipe_for(need, live, wanted=None):
         tags.add("vision")
     if need.get("speed") == "fast" and need.get("tier") != "big":
         tags.add("fast")
+    candidates = []
+    if isinstance(live.get("last_recipe"), dict) and live["last_recipe"].get("recipe"):
+        candidates.append(live["last_recipe"])
+    for lr in (live.get("last_recipes") or {}).values():
+        if isinstance(lr, dict) and lr.get("recipe") and lr not in candidates:
+            candidates.append(lr)
+    want_base = wanted.rsplit("@", 1)[0] if wanted else None
+    for last in candidates:
+        names = last.get("names") or []
+        if wanted and wanted not in names and want_base not in names:
+            continue
+        hit = next((r for r in recipes if r["name"] == last["recipe"]
+                    and (not last.get("rack") or r.get("rack") in (None, last.get("rack")))), None)
+        if hit and (not tags or tags <= set(hit.get("roles") or [])):
+            return {"recipe": last["recipe"], "rack": hit.get("rack") or last.get("rack"),
+                    "why": "it served %s last" % (wanted or "here")}
+        if not recipes and not need.get("vision"):
+            return {"recipe": last["recipe"], "rack": last.get("rack"), "why": "it served %s last" % (wanted or "here")}
     for r in recipes:
         roles = set(r.get("roles") or [])
         if tags and tags <= roles:
@@ -306,8 +319,19 @@ def choose(role, need, cards, live, pin=None, order=None):
     usable = [c for c in pool if not hard_misses(c, need)]
     wanted = None
     if pin:
-        base = pin.rsplit("@", 1)[0]
-        if pin in live_ids or base in live_ids:
+        base, gw = pin.rsplit("@", 1) if "@" in pin else (pin, None)
+        known_gws = live.get("gateways")
+        if pin in live_ids:
+            pin_live = True
+        elif gw and known_gws is not None and gw in known_gws:
+            pin_live = any(m.get("served", True) is not False and m.get("gateway") == gw
+                           and m.get("id") in (pin, base) for m in (live.get("models") or []))
+        elif gw and any(m.get("gateway") == gw for m in (live.get("models") or [])):
+            pin_live = any(m.get("served", True) is not False and m.get("gateway") == gw
+                           and m.get("id") in (pin, base) for m in (live.get("models") or []))
+        else:
+            pin_live = base in live_ids
+        if pin_live:
             c = cards.get(pin) or cards.get(base) or card(pin)
             return {"model": pin, "why": "set by hand", "card": c, "misses": []}
         wanted = pin
@@ -351,7 +375,7 @@ def choose(role, need, cards, live, pin=None, order=None):
             "why": lacking + (" (%s is not served)" % wanted if wanted else "")}
 
 
-def route(roles, needs=None, cards=None, live=None, shape="chat", order=None, pins=None, slots=None):
+def route(roles, needs=None, cards=None, live=None, shape="chat", order=None, pins=None, slots=None, default_slots=4):
     """Fill the roles of one run. Returns the plan:
 
       ok        every role has a model
@@ -387,7 +411,8 @@ def route(roles, needs=None, cards=None, live=None, shape="chat", order=None, pi
                     and soft_misses(cards[i], need) == got.get("misses", [])
                     and wish_misses(cards[i], need) == got.get("wishes", [])]      # its equals: as quick as the pick
             fits.sort(key=lambda c: _rank(role, c, need, live), reverse=True)
-            pool = [{"model": c["model"], "slots": int((slots or {}).get(c["model"]) or 4)} for c in fits]
+            def_s = int(default_slots or 4)
+            pool = [{"model": c["model"], "slots": int((slots or {}).get(c["model"]) or def_s)} for c in fits]
             if len(pool) > 1:
                 entry["pool"] = pool
         plan["roles"][role] = entry

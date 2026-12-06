@@ -881,6 +881,29 @@ class ABoundOnOneReply(_Base):
         self.assertLess(self.sent(1)["max_tokens"], 16384 - 13403)
         self.assertEqual(self.of(evts, "notice"), [])
 
+    def test_unindexed_idless_multi_tool_calls_and_cumulative_hop_prompt_tokens(self):
+        # two tool calls without index or id in one delta, followed by a second hop: both run, and prompt_tokens sums both hops
+        self.eng.script([
+            {"raw_sse": [
+                'data: {"choices":[{"delta":{"tool_calls":[{"function":{"name":"fake__echo","arguments":"{\\"text\\":\\"one\\"}"}},'
+                '{"function":{"name":"fake__echo","arguments":"{\\"text\\":\\"two\\"}"}}]}}]}\n\n',
+                'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":50,"completion_tokens":12}}\n\n',
+                'data: [DONE]\n\n',
+            ]},
+            {"content": "both echoed", "usage": {"prompt_tokens": 90, "completion_tokens": 6}},
+        ])
+        r, evts = self.turn("echo twice", yes=True)
+        done = self.of(evts, "done")[0]["message"]
+        self.assertEqual(done["content"], "both echoed")
+        self.assertEqual([t["result"] for t in done["toolUse"]], ["echo:one", "echo:two"])
+        ids = [tc["id"] for tc in done["hops"][0]["tool_calls"]]
+        self.assertEqual(len(set(ids)), 2)
+        self.assertTrue(all(ids))
+        with open(os.path.join(self.data, "usage.jsonl")) as f:
+            rows = [json.loads(x) for x in f if json.loads(x).get("session") == r["session"]]
+        self.assertEqual(rows[-1]["prompt_tokens"], 140)      # 50 + 90 across both hops
+        self.assertEqual(rows[-1]["completion_tokens"], 18)
+
 
 class Circles(unittest.TestCase):
     """runner.circling, runner.in_think and runner.think_less by themselves."""
@@ -1068,3 +1091,4 @@ class MaxTokensRule(unittest.TestCase):
         for bad in ("0", "-5", "lots"):
             with self.assertRaises(argparse.ArgumentTypeError):
                 bb.max_tokens_arg(bad)
+

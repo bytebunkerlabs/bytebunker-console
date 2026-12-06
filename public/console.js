@@ -23,6 +23,97 @@
     const cmd = document.createElement("code"); cmd.textContent = "bb open";
     card.append(h, p, cmd); box.appendChild(card); document.body.appendChild(box);
   }
+  function askConfirm(message, opts) {
+    opts = opts || {};
+    if (typeof navigator !== "undefined" && navigator.webdriver && !window.__bbForceModal) {
+      return Promise.resolve(window.confirm(message));
+    }
+    return new Promise((resolve) => {
+      const prev = document.getElementById("bb-confirm-dialog");
+      if (prev) prev.remove();
+      const wrap = document.createElement("div");
+      wrap.id = "bb-confirm-dialog";
+      wrap.className = "palette-wrap";
+      wrap.setAttribute("role", "dialog");
+      wrap.setAttribute("aria-modal", "true");
+      const box = document.createElement("div");
+      box.className = "palette update-box";
+      box.style.maxWidth = "460px";
+      const h = document.createElement("h2");
+      h.textContent = opts.title || "Confirm";
+      const body = document.createElement("div");
+      body.className = "hint";
+      body.style.cssText = "white-space:pre-wrap;line-height:1.55;color:var(--fg);margin-top:4px";
+      body.textContent = String(message || "");
+      const row = document.createElement("div");
+      row.className = "update-actions";
+      const cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.className = "ghost-btn";
+      cancel.textContent = opts.cancelLabel || "Cancel";
+      const ok = document.createElement("button");
+      ok.type = "button";
+      ok.className = opts.danger ? "ghost-btn danger" : "solid-btn";
+      ok.textContent = opts.okLabel || "Continue";
+      let done = false;
+      const finish = (ans) => {
+        if (done) return;
+        done = true;
+        document.removeEventListener("keydown", onKey);
+        wrap.remove();
+        resolve(!!ans);
+      };
+      const onKey = (ev) => {
+        if (ev.key === "Escape") { ev.preventDefault(); finish(false); }
+      };
+      document.addEventListener("keydown", onKey);
+      wrap.onclick = (ev) => { if (ev.target === wrap) finish(false); };
+      cancel.onclick = () => finish(false);
+      ok.onclick = () => finish(true);
+      row.append(cancel, ok);
+      box.append(h, body, row);
+      wrap.appendChild(box);
+      document.body.appendChild(wrap);
+      ok.focus();
+    });
+  }
+  function showNotice(message, opts) {
+    opts = opts || {};
+    const prev = document.getElementById("bb-notice-dialog");
+    if (prev) prev.remove();
+    const wrap = document.createElement("div");
+    wrap.id = "bb-notice-dialog";
+    wrap.className = "palette-wrap";
+    wrap.setAttribute("role", "alertdialog");
+    wrap.setAttribute("aria-modal", "true");
+    const box = document.createElement("div");
+    box.className = "palette update-box";
+    box.style.maxWidth = "460px";
+    const h = document.createElement("h2");
+    h.textContent = opts.title || "Notice";
+    const body = document.createElement("div");
+    body.className = "hint";
+    body.style.cssText = "white-space:pre-wrap;line-height:1.55;color:var(--fg);margin-top:4px";
+    body.textContent = String(message || "");
+    const row = document.createElement("div");
+    row.className = "update-actions";
+    const ok = document.createElement("button");
+    ok.type = "button";
+    ok.className = "solid-btn";
+    ok.textContent = opts.okLabel || "OK";
+    const close = () => { document.removeEventListener("keydown", onKey); wrap.remove(); };
+    const onKey = (ev) => { if (ev.key === "Escape" || ev.key === "Enter") { ev.preventDefault(); close(); } };
+    document.addEventListener("keydown", onKey);
+    wrap.onclick = (ev) => { if (ev.target === wrap) close(); };
+    ok.onclick = close;
+    row.appendChild(ok);
+    box.append(h, body, row);
+    wrap.appendChild(box);
+    document.body.appendChild(wrap);
+    ok.focus();
+  }
+  window.__bbAskConfirm = askConfirm;
+  window.__bbShowNotice = showNotice;
   // Effort as a person thinks of it; each model gets its own nearest level
   // (effortFor). Default sends nothing. Messages saved before 0.3 carry an
   // index into the old scale instead (OLD_EFFORT_LABEL).
@@ -200,7 +291,31 @@
     $("compress-switch").classList.toggle("on", P.autoCompress);
   };
   $("tools-switch").onclick = () => { state.toolsOn = !state.toolsOn; $("tools-switch").classList.toggle("on", state.toolsOn); };
-  $("reset-params").onclick = () => location.reload();
+  function resetParamsInPlace() {
+    Object.assign(P, {
+      temp: 0.7, topP: 0.95, topK: 40, rep: 1.05, maxTok: 0,
+      seed: 0, effort: 0, json: false, stops: "", sys: "",
+      autoCompress: true, maxHops: 40,
+    });
+    state.toolsOn = true;
+    $("temp").value = "0.7"; $("temp-val").textContent = "0.70";
+    $("topp").value = "0.95"; $("topp-val").textContent = "0.95";
+    $("topk").value = "40"; $("topk-val").textContent = "40";
+    $("rep").value = "1.05"; $("rep-val").textContent = "1.05";
+    $("maxtok").value = String(MAX_STOPS.length); maxLabel();
+    $("effort").value = "0"; $("effort-val").textContent = EFFORT_LABEL[0];
+    $("maxhops").value = "40"; $("maxhops-val").textContent = "40";
+    $("seed").value = "";
+    $("stops").value = "";
+    $("sys").value = ""; $("sys-len").textContent = "0 chars";
+    $("json-switch").classList.remove("on");
+    $("compress-switch").classList.add("on");
+    $("tools-switch").classList.add("on");
+    const sum = $("adv-params") && $("adv-params").querySelector("summary");
+    if (sum) sum.textContent = "Advanced: sampling and output";
+    if ($("panel-code").style.display === "flex") $("code-snippet").textContent = snippet();
+  }
+  $("reset-params").onclick = resetParamsInPlace;
   // Advanced stays folded unless opened; its title says when something in it differs from the defaults
   (() => {
     const adv = $("adv-params"), sum = adv.querySelector("summary");
@@ -378,6 +493,11 @@
     return b;
   }
 
+  function thinkLabel(m, text) {
+    return (m.effort != null ? "Reasoning · " + effortLabel(m.effort) : "Reasoning") +
+      " · " + (text.length > 1000 ? (text.length / 1000).toFixed(1) + "k" : text.length) + " chars";
+  }
+
   function buildThink(m, text) {
     // A <details>, because thinking is context, not content: open while the
     // turn streams (watching the model work is the point), auto-collapsed on
@@ -385,28 +505,229 @@
     // streaming rebuilds don't fight them.
     const d = document.createElement("details");
     d.className = "part-think";
+    d.dataset.partKind = "think";
     d.open = !!m.thinkOpen;
+    d._copyText = text;
     const sum = document.createElement("summary");
     const lab = document.createElement("span");
     lab.className = "label";
     // provenance is stamped on the message at send time — the label must
     // not follow the slider after the fact
-    lab.textContent =
-      (m.effort != null ? "Reasoning · " + effortLabel(m.effort) : "Reasoning") +
-      " · " + (text.length > 1000 ? (text.length / 1000).toFixed(1) + "k" : text.length) + " chars";
+    lab.textContent = thinkLabel(m, text);
     sum.appendChild(lab);
-    sum.appendChild(copyBtn(() => text));
+    sum.appendChild(copyBtn(() => d._copyText));
     const body = document.createElement("div");
     body.className = "body";
     body.textContent = text;
     d.appendChild(sum); d.appendChild(body);
-    d.addEventListener("toggle", () => { m.thinkOpen = d.open; });
+    d.addEventListener("toggle", () => { d._userToggled = true; m.thinkOpen = d.open; });
     return d;
+  }
+
+  function buildCodePart(m, p) {
+    const d = document.createElement("div");
+    d.className = "part-code";
+    d.dataset.partKind = "code";
+    d.dataset.codeLang = p.lang;
+    d._rawText = p.text;
+    const h = document.createElement("div");
+    h.className = "head";
+    const lang = document.createElement("span");
+    lang.textContent = p.lang;
+    const right = document.createElement("span");
+    right.className = "head-right";
+    const model = document.createElement("span");
+    model.className = "code-model";
+    model.textContent = m.model || "";
+    right.appendChild(model);
+    right.appendChild(copyBtn(() => d._rawText));
+    h.appendChild(lang); h.appendChild(right);
+    const pre = document.createElement("pre");
+    pre.textContent = p.text;
+    d.appendChild(h); d.appendChild(pre);
+    return d;
+  }
+
+  function buildTextPart(text) {
+    const d = document.createElement("div");
+    d.className = "part-text";
+    d.dataset.partKind = "text";
+    d._rawText = text;
+    d.appendChild(chatMarkdownDom(text));
+    return d;
+  }
+
+  function syncBotMessage(bot, m) {
+    const toolsBox = bot._toolsBox, partsBox = bot._partsBox, tailBox = bot._tailBox;
+    // 1. Tool activity drawer — preserve user toggle and expanded <pre> rows
+    const toolsSig = (m.toolUse && m.toolUse.length)
+      ? JSON.stringify(m.toolUse.map((t) => [t.name, t.args, t.result, !!t.error]))
+      : "";
+    if (bot._toolsSig !== toolsSig) {
+      bot._toolsSig = toolsSig;
+      const prevDet = toolsBox.querySelector("details.msg-activity");
+      const prevOpen = prevDet ? prevDet.open : null;
+      const prevToggled = !!(prevDet && prevDet._userToggled);
+      const openRows = new Set();
+      toolsBox.querySelectorAll("pre[data-row-idx]").forEach((p) => {
+        if (!p.hidden) openRows.add(+p.dataset.rowIdx);
+      });
+      toolsBox.textContent = "";
+      if (m.toolUse && m.toolUse.length) {
+        const d = document.createElement("details"); d.className = "msg-activity";
+        const running = m.toolUse.some((t) => t.result === "running\u2026");
+        const errs = m.toolUse.filter((t) => t.error).length;
+        d.open = prevToggled ? !!prevOpen : (running || !!prevOpen);
+        d._userToggled = prevToggled;
+        d.addEventListener("toggle", () => { d._userToggled = true; });
+        const sum = document.createElement("summary");
+        const sn = document.createElement("span"); sn.className = "n";
+        sn.textContent = m.toolUse.length + (m.toolUse.length === 1 ? " tool call" : " tool calls");
+        const sw = document.createElement("span"); sw.className = "what";
+        const names = [...new Set(m.toolUse.map((t) => t.name.replace(/^[^_]+__/, "")))];
+        sw.textContent = (running ? "running \u00b7 " : "") + names.slice(0, 4).join(", ") + (names.length > 4 ? " +" + (names.length - 4) : "") + (errs ? " \u00b7 " + errs + " failed" : "");
+        sum.append(sn, sw);
+        d.appendChild(sum);
+        m.toolUse.forEach((t, idx) => {
+          const r = document.createElement("div"); r.className = "row";
+          const tn = document.createElement("span"); tn.className = "tn mono"; tn.textContent = t.name;
+          const ta = document.createElement("span"); ta.className = "ta mono"; ta.textContent = oneLine(t.args, 140);
+          const ts = document.createElement("span"); ts.className = "ts" + (t.error ? " err" : "");
+          ts.textContent = t.result === "running\u2026" ? "running\u2026" : (t.error ? "error" : "ok");
+          const btn = document.createElement("button"); btn.className = "more"; btn.type = "button"; btn.textContent = "details";
+          r.append(tn, ta, ts, btn);
+          const pre = document.createElement("pre");
+          pre.dataset.rowIdx = String(idx);
+          pre.hidden = !openRows.has(idx);
+          pre.textContent = "arguments\n" + prettyJson(t.args) + "\n\nresult\n" + String(t.result).slice(0, 6000);
+          btn.onclick = () => { pre.hidden = !pre.hidden; };
+          d.appendChild(r); d.appendChild(pre);
+        });
+        toolsBox.appendChild(d);
+      }
+    }
+    // 2. Streaming content parts — patch in place so completed blocks & selection survive
+    const parts = parseParts(m);
+    while (partsBox.children.length > parts.length) partsBox.lastElementChild.remove();
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      const cur = partsBox.children[i] || null;
+      if (p.kind === "think") {
+        if (cur && cur.dataset.partKind === "think") {
+          if (cur._copyText !== p.text) {
+            cur._copyText = p.text;
+            cur.querySelector(".label").textContent = thinkLabel(m, p.text);
+            cur.querySelector(".body").textContent = p.text;
+          }
+          if (!cur._userToggled && cur.open !== !!m.thinkOpen) cur.open = !!m.thinkOpen;
+        } else {
+          const next = buildThink(m, p.text);
+          if (cur) partsBox.replaceChild(next, cur); else partsBox.appendChild(next);
+        }
+      } else if (p.kind === "code") {
+        if (cur && cur.dataset.partKind === "code" && cur.dataset.codeLang === p.lang) {
+          if (cur._rawText !== p.text) {
+            cur._rawText = p.text;
+            cur.querySelector("pre").textContent = p.text;
+          }
+          const cm = cur.querySelector(".code-model");
+          if (cm && cm.textContent !== (m.model || "")) cm.textContent = m.model || "";
+        } else {
+          const next = buildCodePart(m, p);
+          if (cur) partsBox.replaceChild(next, cur); else partsBox.appendChild(next);
+        }
+      } else {
+        if (cur && cur.dataset.partKind === "text") {
+          if (cur._rawText !== p.text) {
+            cur._rawText = p.text;
+            cur.textContent = "";
+            cur.appendChild(chatMarkdownDom(p.text));
+          }
+        } else {
+          const next = buildTextPart(p.text);
+          if (cur) partsBox.replaceChild(next, cur); else partsBox.appendChild(next);
+        }
+      }
+    }
+    // 3. Notice, error, live status, and provenance/rating meta
+    const tailSig = JSON.stringify([m.notice || "", m.error || "", m.status || null, m.meta || "", m.rating || 0, m.turn || "", !!(m.content || "").trim()]);
+    if (bot._tailSig !== tailSig) {
+      bot._tailSig = tailSig;
+      tailBox.textContent = "";
+      if (m.notice) {
+        const n = document.createElement("div");
+        n.className = "msg-note";
+        n.textContent = m.notice;
+        tailBox.appendChild(n);
+      }
+      if (m.error) {
+        const e = document.createElement("div");
+        e.className = "msg-err";
+        e.textContent = m.error;
+        const fix = helpFor(m.error);
+        if (fix) {
+          const a = document.createElement("button"); a.type = "button"; a.className = "linky"; a.textContent = " How to fix \u2192";
+          a.onclick = () => openHelp(fix);
+          e.appendChild(a);
+        }
+        tailBox.appendChild(e);
+      }
+      if (m.status) {
+        const s = document.createElement("div");
+        s.className = "msg-status" + (m.status.slow ? " slow" : "");
+        const dot = document.createElement("span"); dot.className = "dot";
+        const stx = document.createElement("span"); stx.className = "txt"; stx.textContent = m.status.text;
+        s.append(dot, stx);
+        tailBox.appendChild(s);
+      }
+      if (m.meta || m.turn) {
+        const mt = document.createElement("div");
+        mt.className = "msg-meta mono";
+        if (m.meta) {
+          const txt = document.createElement("span");
+          txt.textContent = m.meta;
+          mt.appendChild(txt);
+        }
+        if ((m.content || "").trim()) {
+          mt.appendChild(copyBtn(() => m.content || ""));
+        }
+        if (m.turn && !m._compareChild) {
+          for (const [val, label] of [[1, "good"], [-1, "bad"]]) {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "rate-btn" + (val < 0 ? " bad" : "") + (m.rating === val ? " did" : "");
+            b.textContent = label;
+            b.title = val > 0 ? "Mark this answer as good" : "Mark this answer as bad";
+            b.onclick = () => rate(m, m.rating === val ? 0 : val);
+            mt.appendChild(b);
+          }
+          if ((m.content || "").trim()) {
+            const t = document.createElement("button");
+            t.type = "button"; t.className = "rate-btn save-test"; t.textContent = "test";
+            t.title = "Save this question and answer as a test, to measure other models with";
+            t.onclick = () => saveAsTest(m);
+            mt.appendChild(t);
+          }
+          const rg = document.createElement("button");
+          rg.type = "button"; rg.className = "rate-btn"; rg.textContent = "retry";
+          rg.title = "Regenerate this answer (pick model or reasoning effort)";
+          rg.onclick = () => regenerateTurnDialog(m);
+          mt.appendChild(rg);
+          const fk = document.createElement("button");
+          fk.type = "button"; fk.className = "rate-btn"; fk.textContent = "fork";
+          fk.title = "Fork a new chat starting from this point";
+          fk.onclick = () => forkFromMessage(m);
+          mt.appendChild(fk);
+        }
+        tailBox.appendChild(mt);
+      }
+    }
   }
 
   function buildMessageNode(m) {
     const wrap = document.createElement("div");
     wrap.className = "msg";
+    wrap._msgRef = m;
     if (m.kind === "summary-ack") {
       // the model sees this turn; the reader has the card above it
       wrap.hidden = true;
@@ -422,9 +743,9 @@
       sum.appendChild(lab);
       if (m.archive) {
         const a = document.createElement("a");
-        a.href = "/api/archive/" + m.archive + ".md";
-        a.target = "_blank"; a.rel = "noopener";
+        a.href = "#";
         a.textContent = "originals · " + m.archive + ".md";
+        a.onclick = (ev) => { ev.preventDefault(); ev.stopPropagation(); previewArchive(m.archive); };
         sum.appendChild(a);
       }
       sum.appendChild(copyBtn(() => m.content));
@@ -444,11 +765,11 @@
         for (const a of m.attachments) {
           if (a.kind === "image" && (a.url || a.dataURL)) {
             const img = document.createElement("img"); img.src = a.url || a.dataURL; img.alt = a.name; img.title = a.name;
-            img.onclick = () => openOut(a.url || a.dataURL); img.style.cursor = "zoom-in";
+            img.onclick = () => previewImage(a.url || a.dataURL, a.name); img.style.cursor = "zoom-in";
             row.appendChild(img);
           } else {
             const f = document.createElement(a.url ? "a" : "span"); f.className = "f";
-            if (a.url) { f.href = a.url; f.target = "_blank"; f.rel = "noopener"; }
+            if (a.url) { f.href = "#"; f.onclick = (ev) => { ev.preventDefault(); downloadApi(a.url, a.name); }; }
             f.textContent = "\ud83d\udcc4 " + a.name + (a.size ? " \u00b7 " + fmtBytes(a.size) : "");
             row.appendChild(f);
           }
@@ -460,123 +781,60 @@
         b.textContent = m.content;
         u.appendChild(b);
       }
+      const uacts = document.createElement("div");
+      uacts.className = "user-acts mono";
+      if ((m.content || "").trim()) uacts.appendChild(copyBtn(() => m.content || ""));
+      const ed = document.createElement("button");
+      ed.type = "button"; ed.className = "rate-btn"; ed.textContent = "edit";
+      ed.title = "Edit this message and resend from here";
+      ed.onclick = () => editUserMessage(u, m);
+      const fk = document.createElement("button");
+      fk.type = "button"; fk.className = "rate-btn"; fk.textContent = "fork";
+      fk.title = "Fork chat up to here";
+      fk.onclick = () => forkFromMessage(m);
+      uacts.append(ed, fk);
+      u.appendChild(uacts);
       wrap.appendChild(u);
+      return wrap;
+    }
+    if (m.kind === "compare" && Array.isArray(m.sides)) {
+      wrap.classList.add("msg-compare-wrap");
+      const grid = document.createElement("div");
+      grid.className = "msg-compare";
+      m.sides.forEach((side, sidx) => {
+        side._compareChild = true;
+        const col = document.createElement("div");
+        col.className = "compare-col";
+        const head = document.createElement("div");
+        head.className = "compare-head mono";
+        const mb = document.createElement("b");
+        mb.textContent = side.model || ("Model " + (sidx + 1));
+        const keep = document.createElement("button");
+        keep.type = "button"; keep.className = "ghost-btn"; keep.style.padding = "2px 8px"; keep.style.fontSize = "11px";
+        keep.textContent = "Keep this answer";
+        keep.disabled = !!state.streaming;
+        keep.onclick = () => keepCompareSide(m, sidx);
+        head.append(mb, keep);
+        const bot = document.createElement("div");
+        bot.className = "msg-bot";
+        bot._toolsBox = document.createElement("div"); bot._toolsBox.className = "bot-tools";
+        bot._partsBox = document.createElement("div"); bot._partsBox.className = "bot-parts";
+        bot._tailBox = document.createElement("div"); bot._tailBox.className = "bot-tail";
+        bot.append(bot._toolsBox, bot._partsBox, bot._tailBox);
+        syncBotMessage(bot, side);
+        col.append(head, bot);
+        grid.appendChild(col);
+      });
+      wrap.appendChild(grid);
       return wrap;
     }
     const bot = document.createElement("div");
     bot.className = "msg-bot";
-    // What the turn did, folded into one line above the answer: the answer
-    // is what you came for; the tool traffic is a click away (and all of it
-    // is on the Activity tab).
-    if (m.toolUse && m.toolUse.length) {
-      const d = document.createElement("details"); d.className = "msg-activity";
-      const running = m.toolUse.some((t) => t.result === "running\u2026");
-      const errs = m.toolUse.filter((t) => t.error).length;
-      if (running) d.open = true;
-      const sum = document.createElement("summary");
-      sum.innerHTML = '<span class="n"></span><span class="what"></span>';
-      sum.querySelector(".n").textContent = m.toolUse.length + (m.toolUse.length === 1 ? " tool call" : " tool calls");
-      const names = [...new Set(m.toolUse.map((t) => t.name.replace(/^[^_]+__/, "")))];
-      sum.querySelector(".what").textContent = (running ? "running \u00b7 " : "") + names.slice(0, 4).join(", ") + (names.length > 4 ? " +" + (names.length - 4) : "") + (errs ? " \u00b7 " + errs + " failed" : "");
-      d.appendChild(sum);
-      for (const t of m.toolUse) {
-        const r = document.createElement("div"); r.className = "row";
-        r.innerHTML = '<span class="tn mono"></span><span class="ta mono"></span><span class="ts"></span><button class="more" type="button">details</button>';
-        r.querySelector(".tn").textContent = t.name;
-        r.querySelector(".ta").textContent = oneLine(t.args, 140);
-        const ts = r.querySelector(".ts"); ts.textContent = t.result === "running\u2026" ? "running\u2026" : (t.error ? "error" : "ok"); if (t.error) ts.classList.add("err");
-        const pre = document.createElement("pre"); pre.hidden = true;
-        pre.textContent = "arguments\n" + prettyJson(t.args) + "\n\nresult\n" + String(t.result).slice(0, 6000);
-        r.querySelector(".more").onclick = () => { pre.hidden = !pre.hidden; };
-        d.appendChild(r); d.appendChild(pre);
-      }
-      bot.appendChild(d);
-    }
-    for (const p of parseParts(m)) {
-      if (p.kind === "think") {
-        const d = document.createElement("div");
-        bot.appendChild(buildThink(m, p.text));
-      } else if (p.kind === "code") {
-        const d = document.createElement("div");
-        d.className = "part-code";
-        const h = document.createElement("div");
-        h.className = "head";
-        const lang = document.createElement("span");
-        lang.textContent = p.lang;
-        const right = document.createElement("span");
-        right.className = "head-right";
-        const model = document.createElement("span");
-        model.textContent = m.model || "";
-        right.appendChild(model);
-        right.appendChild(copyBtn(() => p.text));
-        h.appendChild(lang); h.appendChild(right);
-        const pre = document.createElement("pre");
-        pre.textContent = p.text;
-        d.appendChild(h); d.appendChild(pre);
-        bot.appendChild(d);
-      } else {
-        const d = document.createElement("div");
-        d.className = "part-text";
-        d.textContent = p.text;
-        bot.appendChild(d);
-      }
-    }
-    if (m.notice) {
-      const n = document.createElement("div");
-      n.className = "msg-note";
-      n.textContent = m.notice;
-      bot.appendChild(n);
-    }
-    if (m.error) {
-      const e = document.createElement("div");
-      e.className = "msg-err";
-      e.textContent = m.error;
-      const fix = helpFor(m.error);
-      if (fix) {
-        const a = document.createElement("button"); a.type = "button"; a.className = "linky"; a.textContent = " How to fix \u2192";
-        a.onclick = () => openHelp(fix);
-        e.appendChild(a);
-      }
-      bot.appendChild(e);
-    }
-    // Live status while a turn is in flight. Without this an empty bubble is
-    // indistinguishable from a dead connection — prefill on a long prompt
-    // emits no deltas for many seconds, so nothing would repaint at all.
-    if (m.status) {
-      const s = document.createElement("div");
-      s.className = "msg-status" + (m.status.slow ? " slow" : "");
-      s.innerHTML = '<span class="dot"></span><span class="txt"></span>';
-      s.querySelector(".txt").textContent = m.status.text;
-      bot.appendChild(s);
-    }
-    if (m.meta) {
-      const mt = document.createElement("div");
-      mt.className = "msg-meta mono";
-      const txt = document.createElement("span");
-      txt.textContent = m.meta;
-      mt.appendChild(txt);
-      // Good / bad: written to the trace log next to the exact request, so
-      // the export can hand back only the turns you'd train on.
-      if (m.turn) {
-        for (const [val, label] of [[1, "good"], [-1, "bad"]]) {
-          const b = document.createElement("button");
-          b.type = "button";
-          b.className = "rate-btn" + (val < 0 ? " bad" : "") + (m.rating === val ? " did" : "");
-          b.textContent = label;
-          b.title = val > 0 ? "Mark this answer as good" : "Mark this answer as bad";
-          b.onclick = () => rate(m, m.rating === val ? 0 : val);
-          mt.appendChild(b);
-        }
-        if ((m.content || "").trim()) {
-          const t = document.createElement("button");
-          t.type = "button"; t.className = "rate-btn save-test"; t.textContent = "test";
-          t.title = "Save this question and answer as a test, to measure other models with";
-          t.onclick = () => saveAsTest(m);
-          mt.appendChild(t);
-        }
-      }
-      bot.appendChild(mt);
-    }
+    bot._toolsBox = document.createElement("div"); bot._toolsBox.className = "bot-tools";
+    bot._partsBox = document.createElement("div"); bot._partsBox.className = "bot-parts";
+    bot._tailBox = document.createElement("div"); bot._tailBox.className = "bot-tail";
+    bot.append(bot._toolsBox, bot._partsBox, bot._tailBox);
+    syncBotMessage(bot, m);
     wrap.appendChild(bot);
     return wrap;
   }
@@ -612,8 +870,23 @@
     if (state.chatView === "files") renderFilesView();
     if (lastOnly && box.lastElementChild && state.messages.length &&
         box.childElementCount === state.messages.length) {
-      box.replaceChild(buildMessageNode(state.messages[state.messages.length - 1]),
-                       box.lastElementChild);
+      const lastMsg = state.messages[state.messages.length - 1];
+      if (lastMsg.kind === "compare" && box.lastElementChild._msgRef === lastMsg) {
+        const bots = box.lastElementChild.querySelectorAll(".compare-col > .msg-bot");
+        if (bots.length === (lastMsg.sides || []).length) {
+          lastMsg.sides.forEach((s, idx) => syncBotMessage(bots[idx], s));
+          box.lastElementChild.querySelectorAll(".compare-head button").forEach((b) => { b.disabled = !!state.streaming; });
+        } else {
+          box.replaceChild(buildMessageNode(lastMsg), box.lastElementChild);
+        }
+      } else {
+        const botNode = box.lastElementChild.querySelector(":scope > .msg-bot");
+        if (botNode && botNode._partsBox && box.lastElementChild._msgRef === lastMsg) {
+          syncBotMessage(botNode, lastMsg);
+        } else {
+          box.replaceChild(buildMessageNode(lastMsg), box.lastElementChild);
+        }
+      }
     } else {
       box.textContent = "";
       for (const m of state.messages) box.appendChild(buildMessageNode(m));
@@ -1048,20 +1321,31 @@
                     Math.min(Math.floor(win * 0.8), win - reserve - 4096));
   }
 
-  async function send(text) {
+  async function send(text, fromComposer) {
     const atts = (state.attachments || []).slice();
     if ((!text || !text.trim()) && !atts.length) return;
-    if (state.streaming || !state.model) return;
+    if (state.streaming) return;
+    if (!state.model) {
+      servingLine("no model selected \u2014 pick or serve a model first");
+      const ms = $("model-select");
+      if (ms && !ms.disabled) ms.focus();
+      return;
+    }
     text = (text || "").trim();
     if (atts.some((a) => a.kind === "image") && !capsFor(state.model).vision) {
-      if (!confirm("The selected model is not marked as accepting images. Send anyway?")) return;
+      if (!(await askConfirm("The selected model is not marked as accepting images. Send anyway?", { okLabel: "Send anyway" }))) return;
     }
+    if (fromComposer) { $("input").value = ""; autosizeInput(); }
     const at = /^@([a-z][a-z0-9-]{0,31})\s+([\s\S]+)$/.exec(text);
     if (at && (state.pa.list || []).some((x) => x.id === at[1])) {
       // an agent by name: it answers here, with its own memory, rules and models
       if (!state.session) state.session = "s-" + Date.now().toString(36);
       $("input").value = ""; autosizeInput();
       await askAgentInChat(at[1], at[2], text);
+      return;
+    }
+    if (serverRunner() && state.compareOn && state.compareModel && state.compareModel !== state.model && !/^\/compress\b/i.test(text)) {
+      await sendCompareViaServer(text, atts);
       return;
     }
     if (serverRunner()) { await sendViaServer(text, atts); return; }
@@ -1262,7 +1546,183 @@
   function stopTurn() {
     if (state.turnRun) {
       fetch("/api/runs/" + encodeURIComponent(state.turnRun) + "/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => {});
-    } else if (state.abort) state.abort.abort();
+    }
+    if (state.compareRun) {
+      fetch("/api/runs/" + encodeURIComponent(state.compareRun) + "/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => {});
+    }
+    if (!state.turnRun && !state.compareRun && state.abort) state.abort.abort();
+  }
+  async function editUserMessage(uNode, m) {
+    if (state.streaming) return;
+    const idx = state.messages.indexOf(m);
+    if (idx < 0 || uNode.querySelector("textarea")) return;
+    const prevText = m.content || "";
+    const ta = document.createElement("textarea");
+    ta.className = "text-input";
+    ta.rows = Math.min(8, Math.max(2, prevText.split("\n").length));
+    ta.style.cssText = "width:min(560px,80vw);white-space:pre-wrap;line-height:1.5";
+    ta.value = prevText;
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;gap:8px;justify-content:flex-end;margin-top:6px";
+    const cancel = document.createElement("button");
+    cancel.type = "button"; cancel.className = "ghost-btn"; cancel.textContent = "Cancel";
+    const goBtn = document.createElement("button");
+    goBtn.type = "button"; goBtn.className = "solid-btn"; goBtn.textContent = "Save & send";
+    row.append(cancel, goBtn);
+    uNode.textContent = "";
+    uNode.append(ta, row);
+    ta.focus();
+    cancel.onclick = () => renderMessages();
+    goBtn.onclick = async () => {
+      const nextText = ta.value.trim();
+      if (!nextText && !(m.attachments || []).length) return;
+      state.messages = state.messages.slice(0, idx);
+      state.attachments = (m.attachments || []).slice();
+      await saveSessionNow({ allowEmpty: true });
+      renderMessages();
+      await send(nextText, false);
+    };
+  }
+  function regenerateTurnDialog(botMsg) {
+    if (state.streaming) return;
+    const bIdx = state.messages.indexOf(botMsg);
+    if (bIdx < 0) return;
+    let uIdx = bIdx - 1;
+    while (uIdx >= 0 && state.messages[uIdx].role !== "user") uIdx--;
+    if (uIdx < 0) return;
+    const uMsg = state.messages[uIdx];
+    const prev = document.getElementById("regen-dialog");
+    if (prev) prev.remove();
+    const wrap = document.createElement("div"); wrap.id = "regen-dialog"; wrap.className = "palette-wrap";
+    const box = document.createElement("div"); box.className = "palette update-box"; box.style.maxWidth = "420px";
+    const h = document.createElement("h2"); h.textContent = "Regenerate turn";
+    const msel = document.createElement("select"); msel.className = "text-input";
+    for (const id of state.models) {
+      const o = document.createElement("option"); o.value = id; o.textContent = id; msel.appendChild(o);
+    }
+    msel.value = (botMsg.model && state.models.includes(botMsg.model)) ? botMsg.model : (state.model || "");
+    const esel = document.createElement("select"); esel.className = "text-input";
+    EFFORT_LABEL.forEach((lbl, idx) => {
+      const o = document.createElement("option"); o.value = String(idx); o.textContent = lbl; esel.appendChild(o);
+    });
+    esel.value = String(P.effort || 0);
+    const acts = document.createElement("div"); acts.className = "update-actions";
+    const cancel = document.createElement("button"); cancel.type = "button"; cancel.className = "ghost-btn"; cancel.textContent = "Cancel";
+    const ok = document.createElement("button"); ok.type = "button"; ok.className = "solid-btn"; ok.textContent = "Regenerate";
+    const close = () => wrap.remove();
+    cancel.onclick = close;
+    wrap.onclick = (e) => { if (e.target === wrap) close(); };
+    ok.onclick = async () => {
+      close();
+      if (msel.value) { state.model = msel.value; $("model-select").value = msel.value; servingLine(); }
+      P.effort = +esel.value;
+      $("effort").value = String(P.effort);
+      $("effort-val").textContent = EFFORT_LABEL[P.effort];
+      state.messages = state.messages.slice(0, uIdx);
+      state.attachments = (uMsg.attachments || []).slice();
+      await saveSessionNow({ allowEmpty: true });
+      renderMessages();
+      await send(uMsg.content || "", false);
+    };
+    acts.append(cancel, ok);
+    box.append(h, formRow("model", msel), formRow("reasoning effort", esel), acts);
+    wrap.appendChild(box); document.body.appendChild(wrap);
+    ok.focus();
+  }
+  async function forkFromMessage(msg) {
+    if (state.streaming) return;
+    const idx = state.messages.indexOf(msg);
+    if (idx < 0) return;
+    state.messages = state.messages.slice(0, idx + 1).map((x) => JSON.parse(JSON.stringify(x)));
+    state.session = "s-" + Date.now().toString(36) + "-fork";
+    await saveSessionNow({ allowEmpty: false });
+    renderMessages();
+    appBanner((t) => { t.textContent = "Forked into a new chat session from that turn."; }, null);
+  }
+  function historyForCompare(list) {
+    const out = [];
+    for (const m of list) {
+      if (m.kind === "summary-ack") out.push({ role: "assistant", content: m.content || "" });
+      else if (m.role === "user") out.push({ role: "user", content: m.content || "" });
+      else if (m.kind === "compare" && Array.isArray(m.sides) && m.sides[0]) out.push({ role: "assistant", content: m.sides[0].content || "" });
+      else if (m.role === "bot" || m.role === "assistant") out.push({ role: "assistant", content: m.content || "" });
+    }
+    return out;
+  }
+  async function sendCompareViaServer(text, atts) {
+    if (!state.session) state.session = "s-" + Date.now().toString(36);
+    state.attachments = []; renderAttachChips(); autosizeInput();
+    const prior = historyForCompare(state.messages);
+    const modelA = state.model, modelB = state.compareModel;
+    const userMsg = { role: "user", content: text, attachments: atts };
+    const sideA = { role: "bot", content: "", reasoning: "", meta: "", model: modelA, effort: ABSTRACT_EFFORT[P.effort], thinkOpen: true, _compareChild: true };
+    const sideB = { role: "bot", content: "", reasoning: "", meta: "", model: modelB, effort: ABSTRACT_EFFORT[P.effort], thinkOpen: true, _compareChild: true };
+    const cmpMsg = { role: "bot", kind: "compare", content: "", model: modelA + " vs " + modelB, sides: [sideA, sideB] };
+    state.messages.push(userMsg, cmpMsg);
+    state.streaming = true;
+    $("send-btn").classList.add("stop");
+    renderMessages();
+
+    const startSide = async (modelId, slotKey, botObj) => {
+      const req = Object.assign(turnRequest(text, atts), { model: modelId, ephemeral: true, history: prior });
+      const sid = "cmp-" + Date.now().toString(36) + "-" + slotKey;
+      const res = await fetch("/api/sessions/" + encodeURIComponent(sid) + "/turns", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(req),
+      });
+      const r = await res.json();
+      if (!res.ok || r.error) throw new Error(r.error || ("HTTP " + res.status));
+      if (slotKey === "a") state.turnRun = r.run; else state.compareRun = r.run;
+      return new Promise((resolve) => {
+        let settled = false;
+        let raf = 0;
+        const queue = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; renderMessages(true); }); };
+        const es = followRun(r.run, (e) => {
+          if (settled) return;
+          const d = e.data || {};
+          if (e.type === "turn") botObj.turn = d.turn;
+          else if (e.type === "status") botObj.status = d && d.text ? { text: d.text, slow: d.slow } : null;
+          else if (e.type === "delta") { if (d.reasoning) botObj.reasoning = (botObj.reasoning || "") + d.reasoning; if (d.content) botObj.content = (botObj.content || "") + d.content; }
+          else if (e.type === "notice" || e.type === "compress") botObj.notice = d.text;
+          else if (e.type === "tool_call") botObj.toolUse = (botObj.toolUse || []).concat([{ name: d.name, args: d.args || "{}", result: "running\u2026", error: false }]);
+          else if (e.type === "tool_result") {
+            const t = (botObj.toolUse || []).slice().reverse().find((x) => x.result === "running\u2026" && x.name === d.name);
+            if (t) { t.result = d.content || ""; t.error = !!d.is_error; }
+          }
+          else if (e.type === "hop") botObj.content = "";
+          else if (e.type === "done") { Object.assign(botObj, d.message || {}); botObj.status = null; botObj.thinkOpen = false; }
+          else if (e.type === "finished") {
+            settled = true;
+            try { es.close(); } catch (x) {}
+            botObj.status = null;
+            if (d.state === "error" && !botObj.error && d.error) botObj.error = d.error;
+            resolve();
+            return;
+          } else return;
+          queue();
+        }, () => { if (!settled) { settled = true; botObj.status = null; resolve(); } });
+      });
+    };
+
+    await Promise.all([
+      startSide(modelA, "a", sideA).catch((e) => { sideA.error = e.message; }),
+      startSide(modelB, "b", sideB).catch((e) => { sideB.error = e.message; }),
+    ]);
+    state.streaming = false;
+    state.turnRun = null;
+    state.compareRun = null;
+    $("send-btn").classList.remove("stop");
+    cmpMsg.content = sideA.content || sideB.content || "";
+    renderMessages();
+    await saveSessionNow({ allowEmpty: false });
+  }
+  async function keepCompareSide(cmpMsg, sidx) {
+    const idx = state.messages.indexOf(cmpMsg);
+    if (idx < 0 || !cmpMsg.sides || !cmpMsg.sides[sidx]) return;
+    const chosen = Object.assign({}, cmpMsg.sides[sidx]);
+    delete chosen._compareChild;
+    state.messages[idx] = chosen;
+    await saveSessionNow({ allowEmpty: false });
+    renderMessages();
   }
   function turnRequest(text, atts) {
     const params = { temperature: P.temp, top_p: P.topP, top_k: P.topK, repetition_penalty: P.rep, max_tokens: P.maxTok || "auto" };
@@ -1300,14 +1760,23 @@
   // Draw one server-side turn into bot (or, attaching to a turn already
   // going, into a bot made when its "turn" event arrives), then reload the
   // session as the server saved it.
+  function closeTurnStream() {
+    if (state.turnStream) {
+      try { state.turnStream.close(); } catch (e) {}
+      state.turnStream = null;
+    }
+  }
   function followTurn(rid, bot) {
     return new Promise((resolve) => {
+      closeTurnStream();
+      let settled = false;
       state.streaming = true; state.turnRun = rid;
       $("send-btn").classList.add("stop");
       renderMessages();
       let raf = 0;
       const queue = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; renderMessages(true); }); };
       const es = followRun(rid, (e) => {
+        if (settled) return;
         const d = e.data || {};
         if (e.type === "turn" && !bot) {
           state.messages.push(Object.assign({}, d.user || { role: "user", content: "" }),
@@ -1328,8 +1797,16 @@
         }
         else if (e.type === "hop") bot.content = "";
         else if (e.type === "approval") bot.status = { text: "waiting: " + d.tool + " asks before it runs", slow: false };
-        else if (e.type === "done") { Object.assign(bot, d.message || {}); bot.status = null; }
+        else if (e.type === "done") {
+          Object.assign(bot, d.message || {});
+          bot.status = null;
+          if (d.usage && d.usage.prompt_tokens) {
+            state.ctxUsed = (d.usage.prompt_tokens || 0) + (d.usage.completion_tokens || 0);
+          }
+        }
         else if (e.type === "finished") {
+          settled = true;
+          closeTurnStream();
           bot.status = null;
           if (d.state === "error" && !bot.error && d.error) bot.error = d.error;
           state.streaming = false; state.turnRun = null;
@@ -1339,6 +1816,30 @@
         }
         else return;
         queue();
+      }, async (why) => {
+        if (settled) return;
+        if (why === "locked") {
+          settled = true; closeTurnStream();
+          if (bot) bot.status = null;
+          state.streaming = false; state.turnRun = null;
+          $("send-btn").classList.remove("stop");
+          renderMessages(); resolve();
+          return;
+        }
+        try {
+          const rr = await fetch("/api/runs?kind=chat&limit=20");
+          if (rr.ok) {
+            const rd = await rr.json();
+            const still = (rd.runs || []).find((x) => x.id === rid && (x.state === "running" || x.state === "queued"));
+            if (!still && !settled) {
+              settled = true; closeTurnStream();
+              if (bot) bot.status = null;
+              state.streaming = false; state.turnRun = null;
+              $("send-btn").classList.remove("stop");
+              await reloadSession(); servingLine(); resolve();
+            }
+          }
+        } catch (err) {}
       });
       state.turnStream = es;
     });
@@ -1487,12 +1988,12 @@
 
   $("send-btn").onclick = () => {
     if (state.streaming) { stopTurn(); return; }
-    const el = $("input"); const v = el.value; el.value = ""; send(v);
+    send($("input").value, true);
   };
   $("input").onkeydown = (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      if (!state.streaming) { const v = e.target.value; e.target.value = ""; send(v); }
+      if (!state.streaming) send(e.target.value, true);
     }
   };
   // the box grows with what you type, up to the CSS max-height, then scrolls
@@ -1538,7 +2039,7 @@
   }
   async function addFiles(files) {
     for (const file of files) {
-      if (file.size > 25 * 1024 * 1024) { alert(file.name + " is larger than 25 MB"); continue; }
+      if (file.size > 25 * 1024 * 1024) { showNotice(file.name + " is larger than 25 MB"); continue; }
       const a = { kind: kindOf(file), name: file.name || ("pasted-" + Date.now() + ".png"), size: file.size, mime: file.type, status: "reading" };
       state.attachments.push(a); renderAttachChips();
       try {
@@ -1641,7 +2142,11 @@
       else { const k = document.createElement("span"); k.className = "k"; k.textContent = f.kind === "written" ? "written" : f.kind; d.appendChild(k); }
       const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = f.name; d.appendChild(nm);
       const pth = document.createElement("span"); pth.className = "pth"; pth.textContent = (f.path || "") + (f.size ? "  \u00b7  " + fmtBytes(f.size) : "") + (f.from && f.from !== "attached" ? "  \u00b7  by " + f.from : ""); pth.title = f.path || ""; d.appendChild(pth);
-      if (f.url) { const a = document.createElement("a"); a.href = f.url; a.target = "_blank"; a.rel = "noopener"; a.textContent = "open"; d.appendChild(a); }
+      if (f.url) {
+        const a = document.createElement("a"); a.href = "#"; a.textContent = "open";
+        a.onclick = (ev) => { ev.preventDefault(); if (f.img) previewImage(f.url, f.name); else downloadApi(f.url, f.name); };
+        d.appendChild(a);
+      }
       box.appendChild(d);
     }
   }
@@ -1659,6 +2164,9 @@
   // drop the transcript and forget the id, so the next save mints a fresh one.
   function newChat() {
     if (state.streaming) stopTurn();
+    closeTurnStream();
+    state.streaming = false; state.turnRun = null;
+    $("send-btn").classList.remove("stop");
     state.messages = [];
     state.session = null;
     setAccess("local");                       // a new chat starts sandboxed, always
@@ -1675,25 +2183,39 @@
     if (el) el.focus();
   }
 
-  function saveSession() {
-    if (!state.messages.length) return;
+  function saveSessionPayload() {
     if (!state.session) state.session = "s-" + Date.now().toString(36);
     const first = state.messages.find((m) => m.role === "user" && ((m.content || "").trim() || (m.attachments || []).length));
     const toks = state.messages.reduce((a, m) => a + (m.content || "").length, 0);
+    return {
+      id: state.session,
+      title: first ? ((first.content || "").trim() || ("\ud83d\udcc4 " + (first.attachments || []).map((a) => a.name).join(", "))).slice(0, 80) : "untitled",
+      model: state.model,
+      turns: state.messages.length,
+      chars: toks,
+      activeSkills: state.activeSkills,
+      project: state.project || null,
+      access: state.access || "local",
+      updated: Date.now(),
+      messages: state.messages.map(serializeMsg),
+    };
+  }
+  async function saveSessionNow(opts) {
+    opts = opts || {};
+    if (!state.messages.length && !opts.allowEmpty) return;
+    if (!state.session) return;
+    try {
+      await fetch("/api/sessions", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(saveSessionPayload()),
+      });
+    } catch (e) {}
+  }
+  function saveSession() {
+    if (!state.messages.length) return;
     fetch("/api/sessions", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        id: state.session,
-        title: first ? ((first.content || "").trim() || ("\ud83d\udcc4 " + (first.attachments || []).map((a) => a.name).join(", "))).slice(0, 80) : "untitled",
-        model: state.model,
-        turns: state.messages.length,
-        chars: toks,
-        activeSkills: state.activeSkills,
-        project: state.project || null,
-        access: state.access || "local",
-        updated: Date.now(),
-        messages: state.messages.map(serializeMsg),
-      }),
+      body: JSON.stringify(saveSessionPayload()),
     }).catch(() => {});
   }
 
@@ -1707,7 +2229,10 @@
                 error: m.error || "", toolUse: m.toolUse || [],
                 tool_calls: m.tool_calls || null, toolResults: m.toolResults || [],
                 hops: m.hops || null };
-    if (m.kind) { o.kind = m.kind; o.archive = m.archive || ""; o.count = m.count || 0; }
+    if (m.kind) {
+      o.kind = m.kind; o.archive = m.archive || ""; o.count = m.count || 0;
+      if (m.kind === "compare" && Array.isArray(m.sides)) o.sides = m.sides.map(serializeMsg);
+    }
     if (m.turn) o.turn = m.turn;
     if (m.stamp) o.stamp = m.stamp;       // when an agent's ask was made: the model reads it with the ask
     if (m.traces) o.traces = m.traces;
@@ -1818,7 +2343,7 @@
       tname.ondblclick = rename;
       r.querySelector(".del").onclick = async (ev) => {
         ev.stopPropagation();
-        if (!confirm("Delete this session?")) return;
+        if (!(await askConfirm("Delete this session?", { danger: true, okLabel: "Delete" }))) return;
         await fetch("/api/sessions?id=" + encodeURIComponent(s.id), { method: "DELETE" })
           .catch(() => {});
         if (s.id === state.session) newChat();
@@ -1847,6 +2372,12 @@
       es.addEventListener(t, (e) => { let evt; try { evt = JSON.parse(e.data); } catch (x) { return; } fire(t, evt); });
     }
     es.addEventListener("reset", () => { for (const t of topics) fire(t, { type: "reset" }); });
+    es.onerror = async () => {
+      try {
+        const r = await fetch("/api/config");
+        if (r.status === 401 || document.getElementById("locked")) { es.close(); live.es = null; }
+      } catch (e) {}
+    };
   }
   onLive("jobs", () => { if (state.screen === "jobs") renderJobs(true); });
   onLive("sessions", (e) => {
@@ -1934,6 +2465,7 @@
     if (!state.model && state.models.length) state.model = state.models[0];
     if (state.model) sel.value = state.model;
     else if (state.starting.length) sel.selectedIndex = 0;
+    syncComparePicker();
     refreshStarting();
     const gwCount = Object.keys(state.gatewayStatus || {}).length;
     const startingNow = startingLine();
@@ -1968,6 +2500,32 @@
     }
     stopButtons(lm);
     modelScores(lm);
+  }
+
+  function syncComparePicker() {
+    const csel = $("compare-model-select"), cbtn = $("compare-btn");
+    if (!csel || !cbtn) return;
+    csel.textContent = "";
+    for (const id of state.models) {
+      const o = document.createElement("option");
+      o.value = id; o.textContent = "vs " + id;
+      csel.appendChild(o);
+    }
+    if (!state.compareModel || !state.models.includes(state.compareModel)) {
+      state.compareModel = state.models.find((id) => id !== state.model) || state.models[0] || "";
+    }
+    if (state.compareModel) csel.value = state.compareModel;
+    csel.hidden = !state.compareOn || !state.models.length;
+    cbtn.classList.toggle("on", !!state.compareOn);
+  }
+  if ($("compare-btn")) {
+    $("compare-btn").onclick = () => {
+      state.compareOn = !state.compareOn;
+      syncComparePicker();
+    };
+  }
+  if ($("compare-model-select")) {
+    $("compare-model-select").onchange = (e) => { state.compareModel = e.target.value; };
   }
 
   // beside each model, its newest score on each test set it was run on: a click opens that run
@@ -2015,7 +2573,7 @@
       b.title = "Stop the model dgx-serve runs on " + where;
       const out = document.createElement("small"); out.className = "mono stop-note"; out.style.cssText = "flex-basis:100%;color:var(--faint)"; out.hidden = true;
       b.onclick = async () => {
-        if (!confirm("Stop serving " + id + " on " + where + "?" + (r.local ? "" : " On a cluster this stops it on every node.") + " Chats using it stop answering until you serve a model again from Deploy.")) return;
+        if (!(await askConfirm("Stop serving " + id + " on " + where + "?" + (r.local ? "" : " On a cluster this stops it on every node.") + " Chats using it stop answering until you serve a model again from Deploy.", { danger: true, okLabel: "Stop serving" }))) return;
         b.disabled = true; b.textContent = "Stopping\u2026"; out.hidden = false; out.textContent = "";
         let exit = null;
         try {
@@ -2165,12 +2723,12 @@
   }
 
   async function deleteSkill(name) {
-    if (!confirm("Delete skill \"" + name + "\" from this app and the agent worker?")) return;
+    if (!(await askConfirm("Delete skill \"" + name + "\" from this app and the agent worker?", { danger: true, okLabel: "Delete" }))) return;
     try {
       const r = await fetch("/api/skills", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "delete", name }) });
       const d = await r.json();
-      if (d.error) alert(d.error);
-    } catch (e) { alert("delete failed: " + e.message); }
+      if (d.error) showNotice(d.error);
+    } catch (e) { showNotice("delete failed: " + e.message); }
     renderSkills();
   }
 
@@ -2307,7 +2865,10 @@
         try { probe = await (await fetch("/api/git", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "probe", url }) })).json(); } catch (e) {}
         addBtn.disabled = false; note.textContent = "";
         if (probe.needs_auth) {
-          connMsg.innerHTML = "<b>" + (probe.host || "This host") + "</b> needs sign-in to read this repository.";
+          connMsg.textContent = "";
+          const hostB = document.createElement("b");
+          hostB.textContent = probe.host || "This host";
+          connMsg.append(hostB, " needs sign-in to read this repository.");
           conn.hidden = false; tok.focus(); return;
         }
       }
@@ -2339,20 +2900,20 @@
   }
 
   async function removePlugin(name) {
-    if (!confirm("Remove plugin \"" + name + "\" (deletes its folder in the app's plugins folder)?")) return;
+    if (!(await askConfirm("Remove plugin \"" + name + "\" (deletes its folder in the app's plugins folder)?", { danger: true, okLabel: "Remove" }))) return;
     try {
       const r = await fetch("/api/plugins", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "remove", name }) });
-      const d = await r.json(); if (d.error) alert(d.error);
-    } catch (e) { alert("remove failed: " + e.message); }
+      const d = await r.json(); if (d.error) showNotice(d.error);
+    } catch (e) { showNotice("remove failed: " + e.message); }
     await renderPlugins(); await loadSkills();
   }
 
   async function disconnectHost(host) {
-    if (!confirm("Disconnect " + host + "? Private repos from it will stop syncing until you reconnect.")) return;
+    if (!(await askConfirm("Disconnect " + host + "? Private repos from it will stop syncing until you reconnect.", { danger: true, okLabel: "Disconnect" }))) return;
     try {
       const r = await fetch("/api/git", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "disconnect", host }) });
-      const d = await r.json(); if (d.error) alert(d.error);
-    } catch (e) { alert("disconnect failed: " + e.message); }
+      const d = await r.json(); if (d.error) showNotice(d.error);
+    } catch (e) { showNotice("disconnect failed: " + e.message); }
     await renderPlugins();
   }
 
@@ -2440,8 +3001,8 @@
         body: JSON.stringify({ action: "sync", name }),
       });
       const d = await r.json();
-      if (!r.ok) { alert(d.error || "sync failed"); btn.disabled = false; btn.textContent = was; return; }
-    } catch (e) { alert("sync failed: " + e); }
+      if (!r.ok) { showNotice(d.error || "sync failed"); btn.disabled = false; btn.textContent = was; return; }
+    } catch (e) { showNotice("sync failed: " + e); }
     await renderPlugins();
     await loadSkills();
     loadTools();
@@ -2512,7 +3073,7 @@
     line(where, "folder", d.home_dir || ""); line(where, "config", d.config_path || ""); line(where, "traces, usage, sessions", d.data_dir || ""); line(where, "attachments", d.uploads_dir || "");
     const wrow = document.createElement("div"); wrow.style.cssText = "display:flex;gap:10px;flex-wrap:wrap";
     if (api && api.open_folder) { const b = document.createElement("button"); b.type = "button"; b.className = "ghost-btn"; b.textContent = "Open folder"; b.onclick = () => api.open_folder(d.home_dir); wrow.appendChild(b); }
-    const ex = document.createElement("button"); ex.type = "button"; ex.className = "ghost-btn"; ex.textContent = "Export everything (JSONL)"; ex.onclick = () => openOut("/api/export"); wrow.appendChild(ex);
+    const ex = document.createElement("button"); ex.type = "button"; ex.className = "ghost-btn"; ex.textContent = "Export everything (JSONL)"; ex.onclick = () => downloadApi("/api/export", "bytebunker-train.jsonl"); wrow.appendChild(ex);
     where.appendChild(wrow);
     // name
     const who = card("Name", "shown in the sidebar and stamped on exports");
@@ -2527,7 +3088,15 @@
     const save = document.createElement("button"); save.type = "button"; save.className = "solid-btn"; save.textContent = "Save";
     const note = document.createElement("span"); note.className = "hint";
     save.onclick = async () => {
-      try { await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ user: user.value, host: host.value, rates: { input: parseFloat(rin.value), output: parseFloat(rout.value) } }) }); note.textContent = "saved"; await refreshConfig(); $("who-user").textContent = state.cfg.identity.user || "local"; $("who-host").textContent = state.cfg.identity.host || ""; } catch (e) { note.textContent = e.message; }
+      try {
+        const res = await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ user: user.value, host: host.value, rates: { input: parseFloat(rin.value), output: parseFloat(rout.value) } }) });
+        const j = await res.json().catch(() => ({}));
+        if (!res.ok || j.error) throw new Error(j.error || ("HTTP " + res.status));
+        note.textContent = "saved";
+        await refreshConfig();
+        $("who-user").textContent = state.cfg.identity.user || "local";
+        $("who-host").textContent = state.cfg.identity.host || "";
+      } catch (e) { note.textContent = e.message; }
     };
     srow.appendChild(save); srow.appendChild(note); rt.appendChild(srow);
     // roles: what each kind of work runs on; role:fast anywhere a model goes
@@ -2593,10 +3162,10 @@
       const mk = (label, fn) => { const x = document.createElement("button"); x.type = "button"; x.className = "linky"; x.textContent = label; x.onclick = fn; row.appendChild(x); };
       const slot = document.createElement("div");
       mk("edit", () => { slot.textContent = ""; slot.appendChild(profForm(n, p)); });
-      if (n !== pd.default) mk("make default", async () => { try { await profPost({ action: "default", name: n }); renderSettings(); } catch (e) { alert(e.message); } });
+      if (n !== pd.default) mk("make default", async () => { try { await profPost({ action: "default", name: n }); renderSettings(); } catch (e) { showNotice(e.message); } });
       if (p.saved) mk(p.builtin ? "reset" : "delete", async () => {
-        if (!confirm(p.builtin ? "Put " + n + " back as it shipped?" : "Delete profile " + n + "?")) return;
-        try { await profPost({ action: "delete", name: n }); renderSettings(); } catch (e) { alert(e.message); }
+        if (!(await askConfirm(p.builtin ? "Put " + n + " back as it shipped?" : "Delete profile " + n + "?", { danger: !p.builtin, okLabel: p.builtin ? "Reset" : "Delete" }))) return;
+        try { await profPost({ action: "delete", name: n }); renderSettings(); } catch (e) { showNotice(e.message); }
       });
       pc.appendChild(row); pc.appendChild(slot);
     }
@@ -2860,10 +3429,102 @@
 
   /* ---------------- gateways ---------------- */
   function openOut(u) {
-    const abs = new URL(u, location.href).href;
+    let parsed;
+    try { parsed = new URL(u, location.href); } catch (e) { return; }
+    if (!["https:", "http:", "mailto:"].includes(parsed.protocol)) return;
+    const abs = parsed.href;
     const api = window.pywebview && window.pywebview.api;
     if (api && api.open_external) return api.open_external(abs);
-    window.open(abs, "_blank");
+    window.open(abs, "_blank", "noopener,noreferrer");
+  }
+  async function downloadApi(path, fallbackName) {
+    const isDesktop = !!(window.pywebview && window.pywebview.api);
+    try {
+      if (isDesktop && path.startsWith("/api/export")) {
+        const u = new URL(path, location.href);
+        const body = {};
+        u.searchParams.forEach((v, k) => { body[k] = v; });
+        const r = await fetch("/api/export", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        const d = await r.json();
+        if (!r.ok || d.error) throw new Error(d.error || ("HTTP " + r.status));
+        appBanner((t) => { t.textContent = "Saved " + (d.examples === 1 ? "1 example" : d.examples + " examples") + " to " + d.path; }, null);
+        return;
+      }
+      if (isDesktop && path.startsWith("/api/uploads/")) {
+        const r = await fetch("/api/upload", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "download", url: path }) });
+        const d = await r.json();
+        if (!r.ok || d.error) throw new Error(d.error || ("HTTP " + r.status));
+        appBanner((t) => { t.textContent = "Saved to " + d.path; }, null);
+        return;
+      }
+      const r = await fetch(path);
+      if (!r.ok) {
+        let msg = "HTTP " + r.status;
+        try { const d = await r.json(); if (d && d.error) msg = d.error; } catch (e) {}
+        throw new Error(msg);
+      }
+      let fname = fallbackName || "download";
+      const cd = r.headers.get("Content-Disposition") || "";
+      const m = /filename="([^"]+)"/.exec(cd);
+      if (m && m[1]) fname = m[1];
+      const blob = await r.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = fname;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (e) {
+      showNotice("Could not download: " + e.message);
+    }
+  }
+  function previewImage(src, name) {
+    if ($("preview-dialog")) $("preview-dialog").remove();
+    const wrap = document.createElement("div"); wrap.id = "preview-dialog"; wrap.className = "palette-wrap";
+    const box = document.createElement("div"); box.className = "palette update-box";
+    box.style.cssText = "max-width:min(92vw,1080px);width:auto;display:flex;flex-direction:column;gap:10px";
+    const onKey = (ev) => { if (ev.key === "Escape") close(); };
+    const close = () => { document.removeEventListener("keydown", onKey); wrap.remove(); };
+    document.addEventListener("keydown", onKey);
+    wrap.onclick = (e) => { if (e.target === wrap) close(); };
+    const head = document.createElement("div"); head.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:12px";
+    const title = document.createElement("b"); title.className = "mono"; title.style.fontSize = "13px"; title.textContent = name || "Image preview";
+    const acts = document.createElement("div"); acts.style.cssText = "display:flex;gap:8px;align-items:center";
+    if (src && src.startsWith("/api/uploads/")) {
+      const dl = document.createElement("button"); dl.type = "button"; dl.className = "ghost-btn"; dl.textContent = "Save";
+      dl.onclick = () => downloadApi(src, name || "image");
+      acts.appendChild(dl);
+    }
+    const cls = document.createElement("button"); cls.type = "button"; cls.className = "ghost-btn"; cls.textContent = "Close"; cls.onclick = close;
+    acts.appendChild(cls); head.append(title, acts);
+    const img = document.createElement("img"); img.src = src; img.alt = name || "";
+    img.style.cssText = "max-width:100%;max-height:76vh;object-fit:contain;border-radius:6px;align-self:center";
+    box.append(head, img); wrap.appendChild(box); document.body.appendChild(wrap);
+  }
+  async function previewArchive(archiveId) {
+    if ($("preview-dialog")) $("preview-dialog").remove();
+    const wrap = document.createElement("div"); wrap.id = "preview-dialog"; wrap.className = "palette-wrap";
+    const box = document.createElement("div"); box.className = "palette update-box";
+    box.style.cssText = "max-width:min(92vw,860px);width:860px;display:flex;flex-direction:column;gap:10px";
+    const onKey = (ev) => { if (ev.key === "Escape") close(); };
+    const close = () => { document.removeEventListener("keydown", onKey); wrap.remove(); };
+    document.addEventListener("keydown", onKey);
+    wrap.onclick = (e) => { if (e.target === wrap) close(); };
+    const head = document.createElement("div"); head.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:12px";
+    const title = document.createElement("b"); title.className = "mono"; title.style.fontSize = "13px"; title.textContent = "Archive · " + archiveId + ".md";
+    const pre = document.createElement("pre"); pre.className = "skill-body";
+    pre.style.cssText = "max-height:72vh;overflow:auto;white-space:pre-wrap;margin:0";
+    pre.textContent = "Loading…";
+    const acts = document.createElement("div"); acts.style.cssText = "display:flex;gap:8px;align-items:center";
+    acts.appendChild(copyBtn(() => pre.textContent));
+    const cls = document.createElement("button"); cls.type = "button"; cls.className = "ghost-btn"; cls.textContent = "Close"; cls.onclick = close;
+    acts.appendChild(cls); head.append(title, acts);
+    box.append(head, pre); wrap.appendChild(box); document.body.appendChild(wrap);
+    try {
+      const r = await fetch("/api/archive/" + encodeURIComponent(archiveId) + ".md");
+      pre.textContent = r.ok ? await r.text() : ("Could not load archive (HTTP " + r.status + ").");
+    } catch (e) {
+      pre.textContent = "Could not load archive: " + e.message;
+    }
   }
   function gatewayEditor(g) {
     const pane = $("gateways-detail"); pane.textContent = "";
@@ -2909,7 +3570,190 @@
     const none = !((state.cfg && state.cfg.gateways) || []).length;
     $("first-run").hidden = !none;
     $("starter-chips").hidden = none;
+    if (none && !state._checkedSetupRun) {
+      state._checkedSetupRun = true;
+      fetch("/api/setup").then((r) => r.json()).then((d) => {
+        const w = d && d.wizard;
+        if (w && (w.run || w.state === "stopped" || w.state === "error")) openFirstRunSetup();
+      }).catch(() => {});
+    }
   }
+  async function openFirstRunSetup() {
+    const host = $("first-run-wizard");
+    if (!host) return;
+    host.hidden = false;
+    host.textContent = "Checking this computer\u2026";
+    let w = {};
+    try {
+      const d = await (await fetch("/api/setup?wizard=1")).json();
+      w = d.wizard || {};
+    } catch (e) {
+      host.textContent = "Could not inspect this computer: " + e.message;
+      return;
+    }
+    host.textContent = "";
+    const here = w.here || {};
+    const title = document.createElement("div");
+    title.style.cssText = "display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap";
+    const tb = document.createElement("b");
+    tb.style.fontSize = "13.5px";
+    tb.textContent = "Set up ByteBunker on this computer";
+    const hw = document.createElement("span");
+    hw.className = "hint mono";
+    hw.textContent = here.description || "this computer";
+    title.append(tb, hw);
+    host.appendChild(title);
+    if (here.platform === "unsupported") {
+      const why = document.createElement("div");
+      why.className = "hint";
+      why.textContent = (here.why_not || "This computer has no supported GPU for dgx-serve.") + " You can still pair a remote GPU machine on Deploy or connect an engine on Gateways.";
+      const depBtn = document.createElement("button");
+      depBtn.type = "button"; depBtn.className = "ghost-btn"; depBtn.textContent = "Open Deploy (remote machines)";
+      depBtn.onclick = () => go("recipes");
+      host.append(why, depBtn);
+      return;
+    }
+    const pickRow = document.createElement("div");
+    pickRow.style.cssText = "display:flex;gap:8px;align-items:center;flex-wrap:wrap";
+    const pickLab = document.createElement("span");
+    pickLab.className = "hint";
+    pickLab.textContent = "Model:";
+    const sel = document.createElement("select");
+    sel.className = "text-input";
+    sel.id = "setup-recipe-select";
+    sel.style.cssText = "flex:1;min-width:200px";
+    const recs = w.recipes || [];
+    for (const r of recs) {
+      const o = document.createElement("option");
+      o.value = r.name;
+      const sz = r.weights_gb ? r.weights_gb.toFixed(1) + " GB" : "size ?";
+      const fit = r.fits === true ? "fits" : r.fits === false ? "too big" : "check fit";
+      o.textContent = r.name + "  \u00b7  " + sz + "  \u00b7  " + fit;
+      o.disabled = r.fits === false;
+      sel.appendChild(o);
+    }
+    if (w.recipe && recs.some((r) => r.name === w.recipe)) sel.value = w.recipe;
+    pickRow.append(pickLab, sel);
+    host.appendChild(pickRow);
+
+    const stepList = document.createElement("ol");
+    stepList.className = "setup-steps";
+    const stepNodes = {};
+    for (const s of (w.steps || [])) {
+      const li = document.createElement("li");
+      const mk = document.createElement("span"); mk.className = "mk";
+      const tx = document.createElement("span"); tx.textContent = s.title;
+      const dt = document.createElement("span"); dt.className = "dt";
+      li.append(mk, tx, dt);
+      stepNodes[s.id] = { mk, dt };
+      stepList.appendChild(li);
+    }
+    const syncStep = (id, status, detail) => {
+      const n = stepNodes[id];
+      if (!n) return;
+      n.mk.textContent = status === "done" ? "\u2713" : status === "running" ? "\u25cf" : status === "failed" ? "\u2717" : "\u25cb";
+      n.mk.style.color = status === "done" ? "var(--ok)" : status === "running" ? "var(--accent)" : status === "failed" ? "var(--err)" : "var(--faint)";
+      n.dt.textContent = detail ? "\u00b7 " + detail : "";
+    };
+    (w.steps || []).forEach((s) => syncStep(s.id, s.status, s.detail));
+    host.appendChild(stepList);
+
+    const acts = document.createElement("div");
+    acts.style.cssText = "display:flex;gap:8px;align-items:center;flex-wrap:wrap";
+    const runBtn = document.createElement("button");
+    runBtn.type = "button"; runBtn.className = "solid-btn"; runBtn.id = "setup-go-btn";
+    runBtn.textContent = (w.state === "stopped" || w.state === "error") ? "Resume setup" : "Set it all up";
+    const stopBtn = document.createElement("button");
+    stopBtn.type = "button"; stopBtn.className = "ghost-btn danger"; stopBtn.textContent = "Stop"; stopBtn.hidden = true;
+    const otherBtn = document.createElement("button");
+    otherBtn.type = "button"; otherBtn.className = "ghost-btn"; otherBtn.textContent = "Find my other machines";
+    otherBtn.onclick = () => go("recipes");
+    const statusNote = document.createElement("span");
+    statusNote.className = "hint";
+    if (w.error) statusNote.textContent = w.error;
+    acts.append(runBtn, stopBtn, otherBtn, statusNote);
+    host.appendChild(acts);
+
+    const logDet = document.createElement("details");
+    const logSum = document.createElement("summary"); logSum.className = "hint"; logSum.style.cursor = "pointer"; logSum.textContent = "Setup log";
+    const logPre = document.createElement("pre"); logPre.className = "skill-body"; logPre.style.cssText = "max-height:180px;overflow:auto;white-space:pre-wrap;margin-top:6px";
+    logDet.append(logSum, logPre);
+    logDet.hidden = true;
+    host.appendChild(logDet);
+
+    let activeRun = w.run || null;
+    stopBtn.onclick = () => {
+      if (activeRun) fetch("/api/runs/" + encodeURIComponent(activeRun) + "/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => {});
+    };
+
+    const handleFrame = async (o) => {
+      if (o.run) { activeRun = o.run; stopBtn.hidden = false; runBtn.disabled = true; sel.disabled = true; }
+      if (o.step) syncStep(o.step, o.status, o.detail);
+      if (o.line != null) { logDet.hidden = false; logPre.textContent += o.line + "\n"; logPre.scrollTop = logPre.scrollHeight; }
+      if (o.error) { statusNote.textContent = o.error; logDet.hidden = false; logPre.textContent += "error: " + o.error + "\n"; }
+      if (o.setup_done) {
+        const ev = o.setup_done.eval;
+        const sc = ev && ev.total ? " \u00b7 maths check " + ev.passed + "/" + ev.total : "";
+        await afterGatewayChange();
+        appBanner((t) => {
+          t.appendChild(document.createTextNode("Ready: serving " + o.setup_done.model + sc + ". "));
+          const mLink = document.createElement("button"); mLink.type = "button"; mLink.className = "linky"; mLink.textContent = "Find my other machines";
+          mLink.onclick = () => go("recipes");
+          t.appendChild(mLink);
+        }, null);
+      }
+      if (o.phase === "done") {
+        stopBtn.hidden = true; runBtn.disabled = false; sel.disabled = false; activeRun = null;
+        if (o.exit !== 0) runBtn.textContent = "Resume setup";
+      }
+    };
+
+    if (activeRun) {
+      logDet.hidden = false; stopBtn.hidden = false; runBtn.disabled = true; sel.disabled = true;
+      attachDataFrames(activeRun, handleFrame);
+    }
+
+    runBtn.onclick = async () => {
+      const chosenName = sel.value || w.recipe || "";
+      const chosenObj = recs.find((r) => r.name === chosenName) || {};
+      let approved = w.approved_recipe === chosenName && !!chosenName;
+      if (!approved && chosenName) {
+        const sz = chosenObj.weights_gb ? chosenObj.weights_gb.toFixed(1) + " GB" : "its model weights";
+        const ok = await askConfirm(
+          "Download " + sz + " and serve " + chosenName + " on this computer?\n\nByteBunker will install dgx-serve if needed, serve " + chosenName + ", connect it to the Playground, and run 10 quick maths tests.",
+          { title: "Download & serve " + chosenName, okLabel: "Download & serve" }
+        );
+        if (!ok) return;
+        approved = true;
+      }
+      runBtn.disabled = true; sel.disabled = true; statusNote.textContent = "starting\u2026";
+      try {
+        await postFrames("/api/setup", { action: "auto", recipe: chosenName, approved }, handleFrame);
+      } catch (e) {
+        statusNote.textContent = e.message;
+        stopBtn.hidden = true; runBtn.disabled = false; sel.disabled = false;
+      }
+    };
+  }
+  async function attachDataFrames(rid, onObj) {
+    try {
+      const resp = await fetch("/api/runs/" + encodeURIComponent(rid) + "/events?format=data");
+      if (!resp.ok) return;
+      const reader = resp.body.getReader(); const dec = new TextDecoder(); let buf = "";
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const parts = buf.split("\n"); buf = parts.pop();
+        for (const ln of parts) {
+          if (!ln.startsWith("data:")) continue;
+          let o; try { o = JSON.parse(ln.slice(5).trim()); } catch (e) { continue; }
+          await onObj(o);
+        }
+      }
+    } catch (e) {}
+  }
+  if ($("first-run-setup")) $("first-run-setup").onclick = openFirstRunSetup;
   $("first-run-find").onclick = () => { state.autoDiscover = true; go("gateways"); };
   $("first-run-add").onclick = () => { state.focusAddGateway = true; go("gateways"); };
   async function afterGatewayChange() { await refreshConfig(); await loadModels(); }
@@ -2937,9 +3781,9 @@
       const lv = document.createElement("div"); lv.className = "mono gw-live"; lv.dataset.gw = g.name; lv.style.cssText = "font-size:11.5px;color:var(--muted)"; card.appendChild(lv);
       const acts = document.createElement("div"); acts.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;align-items:center";
       const mk = (label, cls, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = cls; b.textContent = label; b.onclick = fn; acts.appendChild(b); };
-      mk(g.enabled ? "Disable" : "Enable", "ghost-btn", async () => { try { await gwPost({ action: "toggle", name: g.name }); } catch (e) { alert(e.message); } renderGateways(); afterGatewayChange(); });
+      mk(g.enabled ? "Disable" : "Enable", "ghost-btn", async () => { try { await gwPost({ action: "toggle", name: g.name }); } catch (e) { showNotice(e.message); } renderGateways(); afterGatewayChange(); });
       mk("Edit", "ghost-btn", () => gatewayEditor(g));
-      mk("Remove", "ghost-btn danger", async () => { if (!confirm("Remove gateway " + g.name + "?")) return; try { await gwPost({ action: "remove", name: g.name }); } catch (e) { alert(e.message); } renderGateways(); afterGatewayChange(); });
+      mk("Remove", "ghost-btn danger", async () => { if (!(await askConfirm("Remove gateway " + g.name + "?", { danger: true, okLabel: "Remove" }))) return; try { await gwPost({ action: "remove", name: g.name }); } catch (e) { showNotice(e.message); } renderGateways(); afterGatewayChange(); });
       card.appendChild(acts); left.appendChild(card);
     }
     // two buttons; each opens its form (the add form is open while there is no gateway yet)
@@ -3002,6 +3846,8 @@
       } catch (e) { dnote.textContent = e.message; }
       dbtn.disabled = false;
     };
+    const clientKeysHost = document.createElement("div"); clientKeysHost.id = "client-keys-card"; left.appendChild(clientKeysHost);
+    if (window.BBModules && window.BBModules.gatewayKeys) window.BBModules.gatewayKeys.mount(clientKeysHost);
     if (state.autoDiscover) { state.autoDiscover = false; dbtn.click(); }
     pollGatewayLive();
     clearInterval(state.gwLiveTimer);
@@ -3120,11 +3966,11 @@
       last.textContent = j.last ? ("last " + fmtWhen(j.last.ts) + " \u00b7 " + (j.last.ok ? "ok" : "failed") + " \u00b7 " + Math.round((j.last.ms || 0) / 1000) + " s" + (j.last.tokens ? " \u00b7 " + j.last.tokens + " tok" : "") + " \u00b7 " + (j.runs || 0) + " runs") : "never run";
       const acts = document.createElement("div"); acts.style.cssText = "display:flex;gap:8px;flex-wrap:wrap";
       const mk = (label, cls, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = cls; b.textContent = label; b.onclick = (e) => { e.stopPropagation(); fn(); }; acts.appendChild(b); };
-      const post = async (payload) => { try { const r = await fetch("/api/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }); const x = await r.json(); if (x.error) alert(x.error); } catch (e) { alert(e.message); } renderJobs(true); };
+      const post = async (payload) => { try { const r = await fetch("/api/jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }); const x = await r.json(); if (x.error) showNotice(x.error); } catch (e) { showNotice(e.message); } renderJobs(true); };
       mk("Run now", "solid-btn", () => post({ action: "run_now", id: j.id }));
       mk(j.enabled ? "Pause" : "Resume", "ghost-btn", () => post({ action: "toggle", id: j.id }));
       mk("Edit", "ghost-btn", () => { jobsDetail = "edit"; const pane = $("jobs-detail"); pane.textContent = ""; pane.appendChild(jobForm(j)); });
-      mk("Delete", "ghost-btn danger", () => { if (confirm("Delete job \"" + j.name + "\" and its history?")) post({ action: "delete", id: j.id }); });
+      mk("Delete", "ghost-btn danger", async () => { if (await askConfirm("Delete job \"" + j.name + "\" and its history?", { danger: true, okLabel: "Delete" })) post({ action: "delete", id: j.id }); });
       card.appendChild(head); card.appendChild(desc);
       // a job that was filed switched off says why (an agent filed it while working on a mail, a feed or a file)
       if (!j.enabled && j.reason) { const why = document.createElement("div"); why.className = "hint job-why"; why.textContent = j.reason; card.appendChild(why); }
@@ -3176,22 +4022,95 @@
   // help:id opens a guide, #screen opens a screen.
   const help = { guides: null, open: false };
   function myOS() { const p = (state.cfg && state.cfg.platform) || navigator.platform || ""; return /darwin|mac/i.test(p) ? "mac" : /win/i.test(p) ? "windows" : "linux"; }
-  function helpInline(text, el) {
-    const re = /`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\(([^)\s]+)\)|\*([^*\s][^*]*)\*/g;
+  function helpInline(text, el, chatOnly) {
+    const re = /`([^`]+)`|\*\*([^*]+)\*\*|__([^_]+)__|~~([^~]+)~~|\[([^\]]+)\]\(([^)\s]+)\)|\*([^*\s][^*]*)\*/g;
     let last = 0, m;
     while ((m = re.exec(text))) {
       if (m.index > last) el.appendChild(document.createTextNode(text.slice(last, m.index)));
       if (m[1] !== undefined) { const c = document.createElement("code"); c.textContent = m[1]; el.appendChild(c); }
-      else if (m[2] !== undefined) { const b = document.createElement("b"); b.textContent = m[2]; el.appendChild(b); }
-      else if (m[3] !== undefined) {
-        const a = document.createElement("a"); a.textContent = m[3]; const href = m[4];
-        a.onclick = (e) => { e.preventDefault(); if (href.startsWith("help:")) openHelp(href.slice(5)); else if (href.startsWith("#")) { go(href.slice(1)); } else openOut(href); };
+      else if (m[2] !== undefined || m[3] !== undefined) { const b = document.createElement("b"); b.textContent = m[2] !== undefined ? m[2] : m[3]; el.appendChild(b); }
+      else if (m[4] !== undefined) { const s = document.createElement("del"); s.textContent = m[4]; el.appendChild(s); }
+      else if (m[5] !== undefined) {
+        const a = document.createElement("a"); a.textContent = m[5]; const href = m[6];
+        a.href = "#";
+        a.onclick = (e) => {
+          e.preventDefault();
+          if (!chatOnly && href.startsWith("help:")) openHelp(href.slice(5));
+          else if (!chatOnly && href.startsWith("#")) go(href.slice(1));
+          else openOut(href);
+        };
         el.appendChild(a);
-      } else if (m[5] !== undefined) { const i = document.createElement("i"); i.textContent = m[5]; el.appendChild(i); }
+      } else if (m[7] !== undefined) { const i = document.createElement("i"); i.textContent = m[7]; el.appendChild(i); }
       last = re.lastIndex;
     }
     if (last < text.length) el.appendChild(document.createTextNode(text.slice(last)));
     return el;
+  }
+  function splitTableCells(row) {
+    const trimmed = row.trim().replace(/^\||\|$/g, "");
+    const cells = [];
+    let cur = "";
+    for (let k = 0; k < trimmed.length; k++) {
+      if (trimmed[k] === "\\" && trimmed[k + 1] === "|") { cur += "|"; k++; }
+      else if (trimmed[k] === "|") { cells.push(cur.trim()); cur = ""; }
+      else cur += trimmed[k];
+    }
+    cells.push(cur.trim());
+    return cells;
+  }
+  function chatMarkdownDom(md) {
+    const root = document.createElement("div"); root.className = "help-doc md-chat";
+    const lines = String(md || "").replace(/\r\n/g, "\n").split("\n");
+    const isHr = (l) => /^\s*(?:[-]{3,}|[*]{3,}|[_]{3,})\s*$/.test(l);
+    const isTable = (idx) => idx + 1 < lines.length && /^\|.*\|/.test(lines[idx].trim()) && /^[\s|:-]+$/.test(lines[idx + 1]) && lines[idx + 1].includes("-");
+    const isBlock = (l, idx) => !l.trim() || isHr(l) || /^(#{1,4} |\s*[-*+] |\s*\d+\. |> ?)/.test(l) || isTable(idx);
+    let i = 0;
+    while (i < lines.length) {
+      const l = lines[i];
+      if (!l.trim()) { i++; continue; }
+      if (isHr(l)) { root.appendChild(document.createElement("hr")); i++; continue; }
+      const h = /^(#{1,4}) (.*)$/.exec(l);
+      if (h) { const el = document.createElement("h" + h[1].length); helpInline(h[2], el, true); root.appendChild(el); i++; continue; }
+      if (isTable(i)) {
+        const rows = [];
+        while (i < lines.length && /^\s*\|/.test(lines[i])) rows.push(lines[i++]);
+        const aligns = splitTableCells(rows[1] || "").map((c) => /^:-+:$/.test(c) ? "center" : /^-+:$/.test(c) ? "right" : "left");
+        const wrap = document.createElement("div"); wrap.className = "md-table-wrap";
+        const t = document.createElement("table");
+        rows.forEach((r, n) => {
+          if (n === 1) return;
+          const tr = document.createElement("tr");
+          splitTableCells(r).forEach((c, ci) => {
+            const cell = document.createElement(n === 0 ? "th" : "td");
+            if (aligns[ci] && aligns[ci] !== "left") cell.style.textAlign = aligns[ci];
+            tr.appendChild(helpInline(c, cell, true));
+          });
+          t.appendChild(tr);
+        });
+        wrap.appendChild(t); root.appendChild(wrap); continue;
+      }
+      if (/^\s*([-*+]|\d+\.) /.test(l)) {
+        const ordered = /^\s*\d+\. /.test(l);
+        const list = document.createElement(ordered ? "ol" : "ul");
+        while (i < lines.length && /^\s*([-*+]|\d+\.) /.test(lines[i])) {
+          let item = lines[i].replace(/^\s*([-*+]|\d+\.) /, ""); i++;
+          while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !/^\s*([-*+]|\d+\.) /.test(lines[i])) item += "\n" + lines[i++].trim();
+          list.appendChild(helpInline(item, document.createElement("li"), true));
+        }
+        root.appendChild(list); continue;
+      }
+      if (/^> ?/.test(l)) {
+        const body = [];
+        while (i < lines.length && /^> ?/.test(lines[i])) body.push(lines[i++].replace(/^> ?/, ""));
+        const c = document.createElement("div"); c.className = "callout";
+        c.style.whiteSpace = "pre-wrap";
+        helpInline(body.join("\n"), c, true); root.appendChild(c); continue;
+      }
+      const para = [l]; i++;
+      while (i < lines.length && !isBlock(lines[i], i)) para.push(lines[i++]);
+      root.appendChild(helpInline(para.join("\n"), document.createElement("p"), true));
+    }
+    return root;
   }
   function helpDom(md) {
     const root = document.createElement("div"); root.className = "help-doc";
@@ -3361,11 +4280,18 @@
   /* ---------------- runs, followed live ---------------- */
   // A run's events from its start, then live, until it finishes. EventSource
   // reconnects by itself, so it is closed on "finished" or it would replay.
-  function followRun(rid, on) {
+  function followRun(rid, on, onError) {
     const es = new EventSource("/api/runs/" + encodeURIComponent(rid) + "/events");
     const handle = (e) => { let evt; try { evt = JSON.parse(e.data); } catch (x) { return; } on(evt); if (evt.topic === "runs" && evt.type === "finished") es.close(); };
     es.addEventListener("output", handle);
     es.addEventListener("runs", handle);
+    es.onerror = async () => {
+      try {
+        const r = await fetch("/api/config");
+        if (r.status === 401 || document.getElementById("locked")) { es.close(); if (onError) onError("locked"); return; }
+      } catch (e) {}
+      if (onError) onError("error");
+    };
     return es;
   }
   // a run drawn as text: the answer as it streams, tools and notes as lines
@@ -3460,7 +4386,7 @@
       const resp = await fetch("/api/terminal", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(opts) });
       r = await resp.json();
       if (!resp.ok || r.error) throw new Error(r.error || ("HTTP " + resp.status));
-    } catch (e) { alert("Could not open a terminal: " + e.message); return; }
+    } catch (e) { showNotice("Could not open a terminal: " + e.message); return; }
     if (r.opened) { if (note) note.textContent = "opened in your terminal"; return; }
     // a server reached from a browser cannot open a window here: the command, to run where it runs
     const body = $("help-body"); body.textContent = "";
@@ -3473,7 +4399,10 @@
     // the list is summaries; the messages come with the one session
     let full = null;
     try { const res = await fetch("/api/sessions?id=" + encodeURIComponent(sid)); if (res.ok) full = await res.json(); } catch (e) {}
-    if (!full) { alert("This session could not be opened: the server did not return it."); return false; }
+    if (!full) { showNotice("This session could not be opened: the server did not return it."); return false; }
+    closeTurnStream();
+    state.streaming = false; state.turnRun = null;
+    $("send-btn").classList.remove("stop");
     state.session = sid;
     state.messages = (full.messages || []).map((m) => ({ ...m }));
     state.ctxUsed = null;
@@ -3504,7 +4433,7 @@
   }
   $("access-select").onchange = async () => {
     const want = $("access-select").value;
-    if (want === "full" && !confirm("Full access for this chat?\n\nIts terminal commands run as you, with no sandbox: every file, your keys, the network. Only this chat; a new chat starts sandboxed again.")) {
+    if (want === "full" && !(await askConfirm("Full access for this chat?\n\nIts terminal commands run as you, with no sandbox: every file, your keys, the network. Only this chat; a new chat starts sandboxed again.", { danger: true, okLabel: "Allow full access" }))) {
       $("access-select").value = state.access; return;
     }
     setAccess(want);
@@ -3555,7 +4484,7 @@
     mk("Chats", "ghost-btn", async () => { list.hidden = !list.hidden; if (!list.hidden) await fillProjectChats(p, list); });
     mk("Edit", "ghost-btn", () => projectForm(formHost, p));
     mk("Delete", "ghost-btn danger", async () => {
-      if (!confirm("Delete the project “" + p.name + "”? Its chats stay, without a project, and its folder is not touched.")) return;
+      if (!(await askConfirm("Delete the project “" + p.name + "”? Its chats stay, without a project, and its folder is not touched.", { danger: true, okLabel: "Delete" }))) return;
       await fetch("/api/projects", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "delete", id: p.id }) }).catch(() => {});
       if (state.project === p.id) setProject("");
       renderProjects();
@@ -3696,7 +4625,7 @@
       const mk = (label, cls, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = cls; b.textContent = label; b.onclick = (e) => { e.stopPropagation(); fn(); }; acts.appendChild(b); };
       mk("Run", "solid-btn", () => { wfSelected = n; wfDetail = "run"; showWorkflowRun(n, w); });
       mk("Edit", "ghost-btn", () => { wfSelected = n; wfDetail = "edit"; const pane = $("workflows-detail"); pane.textContent = ""; pane.appendChild(workflowForm(n, w)); });
-      mk("Delete", "ghost-btn danger", async () => { if (!confirm("Delete workflow " + n + "? Jobs that run it will fail until you pick another.")) return; try { await wfPost({ action: "delete", name: n }); } catch (e) { alert(e.message); } renderWorkflows(); });
+      mk("Delete", "ghost-btn danger", async () => { if (!(await askConfirm("Delete workflow " + n + "? Jobs that run it will fail until you pick another.", { danger: true, okLabel: "Delete" }))) return; try { await wfPost({ action: "delete", name: n }); } catch (e) { showNotice(e.message); } renderWorkflows(); });
       card.appendChild(head); card.appendChild(desc); card.appendChild(acts);
       card.onclick = () => { wfSelected = n; wfDetail = "run"; showWorkflowRun(n, w); };
       left.appendChild(card);
@@ -3733,20 +4662,11 @@
           if (e.topic === "runs" && e.type === "finished") {
             go.disabled = false;
             note.textContent = e.data.state === "done" ? "done" : e.data.state;
-            if (x.session) { const open = document.createElement("button"); open.type = "button"; open.className = "linky"; open.textContent = " open the session"; open.onclick = () => openSessionById(x.session); note.appendChild(open); }
+            if (x.session) { const open = document.createElement("button"); open.type = "button"; open.className = "linky"; open.textContent = " open the session"; open.onclick = () => openSession(x.session); note.appendChild(open); }
           }
         });
       } catch (e) { note.textContent = e.message; go.disabled = false; }
     };
-  }
-  async function openSessionById(id) {
-    let full = null;
-    try { const res = await fetch("/api/sessions?id=" + encodeURIComponent(id)); if (res.ok) full = await res.json(); } catch (e) {}
-    if (!full) return;
-    state.session = id; state.messages = (full.messages || []).map((m) => ({ ...m })); state.ctxUsed = null; state.calib = null;
-    setActiveSkills(full.activeSkills || []);
-    if (full.model && state.models.includes(full.model)) { state.model = full.model; $("model-select").value = full.model; servingLine(); }
-    go("playground"); renderMessages();
   }
 
   /* ---------------- MCP screen ---------------- */
@@ -3806,24 +4726,48 @@
       const acts = row.querySelector(".acts");
       const mk = (label, cls, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = cls; b.textContent = label; b.onclick = fn; acts.appendChild(b); };
       mk("Tools", "ghost-btn", () => showServerTools(name));
-      mk(on ? "Disable" : "Enable", "ghost-btn", async () => { try { await mcpPost({ action: "toggle", name }); } catch (e) { alert(e.message); } renderMcp(); loadTools(); });
-      mk("Restart", "ghost-btn", async () => { try { await mcpPost({ action: "restart", name }); } catch (e) { alert(e.message); } renderMcp(); loadTools(); });
+      mk(on ? "Disable" : "Enable", "ghost-btn", async () => { try { await mcpPost({ action: "toggle", name }); } catch (e) { showNotice(e.message); } renderMcp(); loadTools(); });
+      mk("Restart", "ghost-btn", async () => { try { await mcpPost({ action: "restart", name }); } catch (e) { showNotice(e.message); } renderMcp(); loadTools(); });
       const envKeys = Object.keys(cfg.env || {});
+      const hasSecretSet = new Set(cfg.has_env || []);
       mk("Env" + (envKeys.length ? " (" + envKeys.length + ")" : ""), "ghost-btn", () => {
         const pane = mcpPane(name + " \u00b7 environment");
-        const hint = document.createElement("div"); hint.className = "hint"; hint.textContent = "Values are stored in this app's settings and passed only to this server's process. Empty a value to remove it."; pane.appendChild(hint);
+        const hint = document.createElement("div"); hint.className = "hint"; hint.textContent = "Values are stored in this app's settings and passed only to this server's process. Leave a stored secret blank to keep it, or tick clear to remove it."; pane.appendChild(hint);
         const form = document.createElement("div"); form.style.cssText = "display:flex;flex-direction:column;gap:8px;margin-top:8px";
-        const inputs = {};
-        const addRow = (k, v) => { const i = inputEl("value"); i.value = v || ""; if (/token|key|secret|password/i.test(k)) i.type = "password"; inputs[k] = i; form.appendChild(formRow(k, i)); };
+        const inputs = {}, clears = {};
+        const addRow = (k, v) => {
+          const isSecret = hasSecretSet.has(k) || /token|key|secret|password|auth|bearer|credential/i.test(k);
+          const stored = hasSecretSet.has(k);
+          const i = inputEl(stored ? "a secret is set \u2014 leave blank to keep, or type to replace" : "value");
+          i.value = stored ? "" : (v || "");
+          if (isSecret) i.type = "password";
+          inputs[k] = i;
+          if (stored) {
+            const wrap = document.createElement("div"); wrap.style.cssText = "display:flex;gap:8px;align-items:center";
+            i.style.flex = "1"; wrap.appendChild(i);
+            const lbl = document.createElement("label"); lbl.className = "hint"; lbl.style.cssText = "display:flex;gap:4px;align-items:center;white-space:nowrap;cursor:pointer";
+            const cb = document.createElement("input"); cb.type = "checkbox"; clears[k] = cb;
+            lbl.append(cb, "clear"); wrap.appendChild(lbl);
+            form.appendChild(formRow(k, wrap));
+          } else {
+            form.appendChild(formRow(k, i));
+          }
+        };
         envKeys.forEach((k) => addRow(k, cfg.env[k]));
         const nk = inputEl("NEW_VARIABLE"); const nv = inputEl("value"); form.appendChild(formRow("add a variable", nk)); form.appendChild(formRow("its value", nv));
         const save = document.createElement("button"); save.type = "button"; save.className = "solid-btn"; save.textContent = "Save and restart";
         const note = document.createElement("span"); note.className = "hint";
-        save.onclick = async () => { const env = {}; for (const k in inputs) env[k] = inputs[k].value; if (nk.value.trim()) env[nk.value.trim()] = nv.value; try { await mcpPost({ action: "set_env", name, env }); note.textContent = "saved"; renderMcp(); loadTools(); } catch (e) { note.textContent = e.message; } };
+        save.onclick = async () => {
+          const env = {}, clear = [];
+          for (const k in inputs) env[k] = inputs[k].value;
+          for (const k in clears) { if (clears[k].checked) clear.push(k); }
+          if (nk.value.trim()) env[nk.value.trim()] = nv.value;
+          try { await mcpPost({ action: "set_env", name, env, clear }); note.textContent = "saved"; renderMcp(); loadTools(); } catch (e) { note.textContent = e.message; }
+        };
         const row2 = document.createElement("div"); row2.style.cssText = "display:flex;gap:10px;align-items:center"; row2.appendChild(save); row2.appendChild(note);
         form.appendChild(row2); pane.appendChild(form);
       });
-      mk("Remove", "ghost-btn danger", async () => { if (!confirm("Remove MCP server \"" + name + "\"?")) return; try { await mcpPost({ action: "remove", name }); } catch (e) { alert(e.message); } renderMcp(); loadTools(); });
+      mk("Remove", "ghost-btn danger", async () => { if (!(await askConfirm("Remove MCP server \"" + name + "\"?", { danger: true, okLabel: "Remove" }))) return; try { await mcpPost({ action: "remove", name }); } catch (e) { showNotice(e.message); } renderMcp(); loadTools(); });
       cfgCard.appendChild(row);
     }
     left.appendChild(cfgCard);
@@ -3909,11 +4853,36 @@
   }
 
   /* ---------------- Deploy: serve a model with dgx-serve ---------------- */
+  let activeDeployRunId = null;
   async function renderRecipes() {
     const left = $("recipes-left"); left.textContent = "";
     $("recipes-sub").textContent = "this computer, or any machine you add";
     left.appendChild(await machinesCard());
     left.appendChild(await rackCard());
+    reattachDeployRun();
+  }
+  async function reattachDeployRun() {
+    if (activeDeployRunId) return;
+    try {
+      const d = await (await fetch("/api/runs?limit=20")).json();
+      const live = (d.runs || []).find((r) => (r.state === "running" || r.state === "queued") && ["rack", "deploy", "install", "update"].includes(r.kind));
+      if (!live || activeDeployRunId) return;
+      const pane = recipePane(live.title || ("Running \u00b7 " + live.kind));
+      pane._setRun(live.id);
+      const out = preBlock(pane, "output (re-attached)", "");
+      const append = (t) => { out.textContent += t + "\n"; out.scrollTop = out.scrollHeight; };
+      await attachDataFrames(live.id, (o) => {
+        if (o.run) pane._setRun(o.run);
+        if (o.line != null) append(o.line);
+        else if (o.error) append("error: " + o.error);
+        else if (o.phase === "done") {
+          append("\u2014 finished: " + (o.killed ? o.killed : "exit " + o.exit) + " \u2014");
+          pane._clearRun();
+          loadModels();
+          if (state.screen === "recipes") setTimeout(renderRecipes, 1200);
+        }
+      });
+    } catch (e) {}
   }
 
   // POST that answers with data: frames (a run streamed to this tab): each object to onObj
@@ -3967,18 +4936,19 @@
     const addHost = document.createElement("div"); card.appendChild(addHost);
     add.onclick = () => addRackForm(addHost);
     if (rm) rm.onclick = async () => {
-      if (!confirm("Remove " + d.name + "? What it serves keeps running; this app stops driving it" + (d.paired ? " and takes its key back from " + d.host : "") + ".")) return;
-      const also = confirm("Also remove the gateway and the monitor that pairing added for " + d.name + "?");
+      if (!(await askConfirm("Remove " + d.name + "? What it serves keeps running; this app stops driving it" + (d.paired ? " and takes its key back from " + d.host : "") + ".", { danger: true, okLabel: "Remove" }))) return;
+      const also = await askConfirm("Also remove the gateway and the monitor that pairing added for " + d.name + "?", { okLabel: "Remove gateway & monitor", cancelLabel: "Keep them" });
       try {
         const r = await (await fetch("/api/racks", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "remove", name: d.name, gateway: also, monitor: also }) })).json();
         if (r.error) throw new Error(r.error);
-        if (r.note) alert(r.note);
-      } catch (e) { alert("Could not remove it: " + e.message); }
+        if (r.note) showNotice(r.note);
+      } catch (e) { showNotice("Could not remove it: " + e.message); }
       setRack(""); loadModels(); renderRecipes();
     };
     const plat = d.platform || {};
     const facts = [plat.description, d.rack_version ? "dgx-serve " + d.rack_version : "", d.serving ? "serving " + d.serving : (d.ok ? "nothing serving" : "")].filter(Boolean);
     if (facts.length) { const f = document.createElement("div"); f.className = "skill-desc"; f.id = "deploy-facts"; f.textContent = facts.join("  ·  "); card.appendChild(f); }
+    if (d.dgx_serve && d.dgx_serve.note) card.appendChild(dgxServeState(d));
     if (d.local && d.installed === false) { card.appendChild(installHere(plat)); card.appendChild(askRecipe(d)); return card; }
     if (!d.ok) {
       const n = document.createElement("div"); n.className = "hint";
@@ -3987,19 +4957,20 @@
     }
     const note = document.createElement("span"); note.className = "hint";
     const stream = async (action, recipe, confirmText) => {
-      if (confirmText && !confirm(confirmText)) return;
+      if (confirmText && !(await askConfirm(confirmText))) return;
       const pane = recipePane((action === "up" ? "Serve " + recipe : "rack " + action) + " · " + label(d));
       const out = preBlock(pane, "output", "");
       const append = (t) => { out.textContent += t + "\n"; out.scrollTop = out.scrollHeight; };
       note.textContent = "running…";
       try {
         await postFrames("/api/rack", { action, recipe, rack: d.name }, (o) => {
+          if (o.run) pane._setRun(o.run);
           if (o.phase === "start") append("— " + o.cmd + " on " + (d.local ? "this computer" : o.host) + " —");
-          else if (o.phase === "done") { append("— finished: " + (o.killed ? o.killed : "exit " + o.exit) + " —"); note.textContent = o.exit === 0 ? "done" : "exit " + o.exit; if (o.exit === 0 && action === "up") loadModels(); if (state.screen === "recipes") setTimeout(renderRecipes, 1500); }
+          else if (o.phase === "done") { pane._clearRun(); append("— finished: " + (o.killed ? o.killed : "exit " + o.exit) + " —"); note.textContent = o.exit === 0 ? "done" : "exit " + o.exit; if (o.exit === 0 && (action === "up" || action === "switch")) loadModels(); if (state.screen === "recipes") setTimeout(renderRecipes, 1500); }
           else if (o.error) append("error: " + o.error);
           else if (o.line != null) append(o.line);
         });
-      } catch (e) { append("error: " + e.message); note.textContent = ""; }
+      } catch (e) { pane._clearRun(); append("error: " + e.message); note.textContent = ""; }
     };
     const read = async (name) => {
       note.textContent = "reading…";
@@ -4061,6 +5032,7 @@
     down.onclick = () => stream("down", "", "Stop serving on " + (d.local ? "this computer" : "every node of " + d.name) + "?");
     st.onclick = () => stream("status", "");
     logs.onclick = () => stream("logs", "");
+    card.appendChild(hfPullBox(d, stream));
     card.appendChild(askRecipe(d));
     return card;
   }
@@ -4170,20 +5142,21 @@
     const local = m.target === "local";
     const where = local ? "this computer" : m.target;
     const steps = (m.rack ? "" : "install dgx-serve there (into ~/dgx-serve), ") + (local || m.paired_as ? "" : "pair it (this app's own key, allowed to run rack and nothing else), ") + "serve " + recipe + " and add it as a gateway";
-    if (!confirm("Deploy " + recipe + " on " + where + "?\n\nByteBunker will " + steps + ". " + (m.serving ? m.serving + ", which " + where + " serves now, stops." : "Whatever " + where + " serves now stops."))) return;
+    if (!(await askConfirm("Deploy " + recipe + " on " + where + "?\n\nByteBunker will " + steps + ". " + (m.serving ? m.serving + ", which " + where + " serves now, stops." : "Whatever " + where + " serves now stops."), { okLabel: "Deploy" }))) return;
     const pane = recipePane("Deploy " + recipe + " · " + where);
     const out = preBlock(pane, "output", "");
     const append = (t) => { out.textContent += t + "\n"; out.scrollTop = out.scrollHeight; };
     let rack = null;
     try {
       await postFrames("/api/machines", { action: "deploy", target: m.target, recipe }, (o) => {
+        if (o.run) pane._setRun(o.run);
         if (o.line != null) append(o.line);
         else if (o.error) append("error: " + o.error);
         else if (o.needs_key) { append("Your ssh to " + o.needs_key.target + " wants a password. On it, run once:\n  " + o.needs_key.command + "\nthen Deploy again."); }
         else if (o.deployed) rack = o.deployed.rack;
-        else if (o.phase === "done") append("— " + (o.exit === 0 ? "done" : "stopped (exit " + o.exit + ")") + " —");
+        else if (o.phase === "done") { pane._clearRun(); append("— " + (o.exit === 0 ? "done" : "stopped (exit " + o.exit + ")") + " —"); }
       });
-    } catch (e) { append("error: " + e.message); }
+    } catch (e) { pane._clearRun(); append("error: " + e.message); }
     if (rack) { setRack(rack); loadModels(); setTimeout(renderRecipes, 800); }
   }
 
@@ -4207,15 +5180,148 @@
       let ok = false;
       try {
         await postFrames("/api/racks", { action: "install", target: "local" }, (o) => {
+          if (o.run) pane._setRun(o.run);
           if (o.line != null) append(o.line);
           else if (o.error) append("error: " + o.error);
           else if (o.installed) ok = true;
+          else if (o.phase === "done") pane._clearRun();
         });
-      } catch (e) { append("error: " + e.message); }
+      } catch (e) { pane._clearRun(); append("error: " + e.message); }
       note.textContent = ok ? "done" : "did not finish: the log says why";
       go.disabled = false;
       if (ok) { setRack("local"); renderRecipes(); }
     };
+    return box;
+  }
+
+  // A machine whose dgx-serve is not the one this app carries: what it is, and Update where this app may
+  function dgxServeState(d) {
+    const ds = d.dgx_serve, where = d.local ? "this computer" : d.name;
+    const row = document.createElement("div"); row.id = "dgx-serve-state"; row.style.cssText = "display:flex;gap:10px;align-items:center;flex-wrap:wrap";
+    const say = document.createElement("span"); say.className = "hint"; say.textContent = "dgx-serve on " + where + ": " + ds.note + ".";
+    row.appendChild(say);
+    if (!ds.can_update) return row;
+    const go = document.createElement("button"); go.type = "button"; go.className = "ghost-btn"; go.id = "dgx-serve-update"; go.textContent = "Update dgx-serve";
+    const note = document.createElement("span"); note.className = "hint";
+    row.appendChild(go); row.appendChild(note);
+    go.onclick = async () => {
+      const blind = ds.state === "unknown" ? "\n\nIt does not say which commit it is, so this app cannot tell whether it is older or newer than " + ds.here + "." : "";
+      if (!(await askConfirm("Update dgx-serve on " + where + " to " + ds.here + "?\n\nWhat it serves keeps running." + (d.local ? "" : " This uses your own ssh to " + d.host + ".") + blind, { okLabel: "Update" }))) return;
+      go.disabled = true; note.textContent = "updating…";
+      const pane = recipePane("Update dgx-serve · " + where);
+      const out = preBlock(pane, "output", "");
+      const append = (x) => { out.textContent += x + "\n"; out.scrollTop = out.scrollHeight; };
+      let ok = false;
+      try {
+        await postFrames("/api/racks", { action: "update", name: d.name }, (o) => {
+          if (o.run) pane._setRun(o.run);
+          if (o.line != null) append(o.line);
+          else if (o.error) append("error: " + o.error);
+          else if (o.updated) ok = true;
+          else if (o.phase === "done") pane._clearRun();
+        });
+      } catch (e) { pane._clearRun(); append("error: " + e.message); }
+      note.textContent = ok ? "done" : "did not finish: the log says why";
+      go.disabled = false;
+      if (ok) renderRecipes();
+    };
+    return row;
+  }
+
+  // Direct Hugging Face check/pull/scaffold: rack fit, rack pull, and rack new
+  function hfPullBox(d, stream) {
+    const box = document.createElement("div");
+    box.id = "hf-pull-box";
+    box.style.cssText = "display:flex;flex-direction:column;gap:8px;padding-top:10px;border-top:1px solid var(--soft)";
+    const top = document.createElement("div");
+    top.style.cssText = "display:flex;gap:8px;align-items:center;flex-wrap:wrap";
+    const lab = document.createElement("span");
+    lab.className = "hint";
+    lab.textContent = "Hugging Face model:";
+    const inp = inputEl("org/model (e.g. Qwen/Qwen3-8B or bartowski/Qwen3-8B-GGUF)");
+    inp.id = "hf-model-input";
+    inp.style.cssText = "flex:1;min-width:240px";
+    const fitBtn = document.createElement("button");
+    fitBtn.type = "button"; fitBtn.className = "ghost-btn"; fitBtn.id = "hf-fit-btn"; fitBtn.textContent = "Check fit";
+    const pullBtn = document.createElement("button");
+    pullBtn.type = "button"; pullBtn.className = "ghost-btn"; pullBtn.id = "hf-pull-btn"; pullBtn.textContent = "Pull weights";
+    top.append(lab, inp, fitBtn, pullBtn);
+    const canNew = d.local || !d.paired;
+    let newBtn = null;
+    if (canNew) {
+      newBtn = document.createElement("button");
+      newBtn.type = "button"; newBtn.className = "ghost-btn"; newBtn.id = "hf-new-btn"; newBtn.textContent = "New recipe";
+      newBtn.title = "Scaffold a custom dgx-serve recipe for this Hugging Face repo";
+      top.appendChild(newBtn);
+    }
+    const verdict = document.createElement("div");
+    verdict.className = "hint mono";
+    verdict.hidden = true;
+    box.append(top, verdict);
+
+    fitBtn.onclick = async () => {
+      const ref = inp.value.trim();
+      if (!ref) { inp.focus(); return; }
+      fitBtn.disabled = true; verdict.hidden = false; verdict.style.color = "var(--muted)"; verdict.textContent = "Checking memory fit on Hugging Face\u2026";
+      try {
+        const res = await (await fetch("/api/rack", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "fit", ref, rack: d.name }),
+        })).json();
+        if (res.error && !res.fit) throw new Error(res.error);
+        const f = res.fit || {};
+        if (f.fits === true) {
+          verdict.style.color = "var(--ok)";
+          verdict.textContent = "\u2713 fits: " + (f.summary || ((f.weights_gb ? f.weights_gb.toFixed(1) + " GB weights" : ref) + (f.usable_gb ? " within " + f.usable_gb.toFixed(1) + " GB budget" : "")));
+        } else if (f.fits === false) {
+          verdict.style.color = "var(--err)";
+          verdict.textContent = "\u2717 too large here: " + (f.summary || f.reason || res.text || "exceeds memory budget");
+        } else {
+          verdict.style.color = "var(--fg)";
+          verdict.textContent = res.text || JSON.stringify(f);
+        }
+      } catch (e) {
+        verdict.style.color = "var(--err)";
+        verdict.textContent = "fit check failed: " + e.message;
+      } finally {
+        fitBtn.disabled = false;
+      }
+    };
+
+    pullBtn.onclick = () => {
+      const ref = inp.value.trim();
+      if (!ref) { inp.focus(); return; }
+      const where = d.local ? "this computer" : d.name;
+      stream("pull", ref, "Pull " + ref + " onto " + where + "?\n\ndgx-serve downloads and verifies shards into the Hugging Face cache.");
+    };
+
+    if (newBtn) {
+      newBtn.onclick = async () => {
+        const hf = inp.value.trim();
+        if (!hf || !hf.includes("/")) {
+          verdict.hidden = false; verdict.style.color = "var(--err)";
+          verdict.textContent = "Enter a Hugging Face repo id as org/model first.";
+          inp.focus(); return;
+        }
+        const slug = hf.split("/").pop().toLowerCase().replace(/-(gguf|mlx|awq|gptq)$/i, "").replace(/[^a-z0-9._-]+/g, "-").replace(/^-|-$/g, "").slice(0, 48) || "custom-model";
+        newBtn.disabled = true;
+        try {
+          const res = await (await fetch("/api/rack", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "new", recipe: slug, hf, rack: d.name }),
+          })).json();
+          if (res.error) throw new Error(res.error);
+          const pane = recipePane("New recipe \u00b7 " + slug);
+          preBlock(pane, "scaffolded", res.text || ("Created recipe " + slug + " for " + hf));
+          renderRecipes();
+        } catch (e) {
+          verdict.hidden = false; verdict.style.color = "var(--err)";
+          verdict.textContent = e.message;
+        } finally {
+          newBtn.disabled = false;
+        }
+      };
+    }
     return box;
   }
 
@@ -4283,7 +5389,7 @@
   function offerInstall(box, target, say, host) {
     box.textContent = "";
     const t = document.createElement("div"); t.className = "skill-desc";
-    t.textContent = "ByteBunker can install dgx-serve on " + target + " now, with your own ssh: it downloads into ~/dgx-serve there, adds the rack command and checks what serving there needs, then pairs. (A Windows PC: give its WSL2 Ubuntu, as you reach it with ssh.)";
+    t.textContent = "ByteBunker can install dgx-serve on " + target + " now, with your own ssh: it puts dgx-serve into ~/dgx-serve there, adds the rack command and checks what serving there needs, then pairs. (A Windows PC: give its WSL2 Ubuntu, as you reach it with ssh.)";
     box.appendChild(t);
     const b = document.createElement("button"); b.type = "button"; b.className = "solid-btn"; b.id = "rack-install"; b.textContent = "Install dgx-serve on " + target;
     box.appendChild(b);
@@ -4345,8 +5451,28 @@
   function recipePane(title) {
     const pane = $("recipes-detail"); pane.textContent = "";
     const h = document.createElement("div"); h.className = "skill-head";
-    h.innerHTML = '<div class="skill-id"><b></b></div>';
-    h.querySelector("b").textContent = title;
+    const idDiv = document.createElement("div"); idDiv.className = "skill-id";
+    const b = document.createElement("b"); b.textContent = title;
+    idDiv.appendChild(b);
+    const stopBtn = document.createElement("button");
+    stopBtn.type = "button"; stopBtn.className = "ghost-btn danger"; stopBtn.id = "deploy-stop-btn"; stopBtn.textContent = "Stop";
+    stopBtn.hidden = true;
+    let currentRid = null;
+    stopBtn.onclick = () => {
+      if (!currentRid) return;
+      stopBtn.disabled = true; stopBtn.textContent = "Stopping\u2026";
+      fetch("/api/runs/" + encodeURIComponent(currentRid) + "/cancel", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+      }).catch(() => {});
+    };
+    pane._setRun = (rid) => {
+      currentRid = rid; activeDeployRunId = rid;
+      stopBtn.hidden = !rid; stopBtn.disabled = false; stopBtn.textContent = "Stop";
+    };
+    pane._clearRun = () => {
+      currentRid = null; activeDeployRunId = null; stopBtn.hidden = true;
+    };
+    h.append(idDiv, stopBtn);
     pane.appendChild(h);
     return pane;
   }
@@ -4546,7 +5672,7 @@
       } catch (e) { note.textContent = e.message; }
     }
     sv.onclick = () => save();
-    rs.onclick = async () => { if (!confirm("Forget your names, roles, limits and access, and use the built-in court?")) return; await save({ roles: {} }); courtCard(); };
+    rs.onclick = async () => { if (!(await askConfirm("Forget your names, roles, limits and access, and use the built-in court?", { danger: true, okLabel: "Reset court" }))) return; await save({ roles: {} }); courtCard(); };
   }
 
   // Agent plane: every machine Machines found; pick where agents work
@@ -4601,7 +5727,7 @@
     };
     state.planeDraw = drawLog;                 // the card on screen now: a run started before a redraw writes here
     const runPlane = async (p, quiet) => {
-      if (!quiet && !confirm("Agents on " + p.name + "?\n\nByteBunker checks it, installs what is missing, brings the harness there, sets up its sandbox and switches agents to it." + (p.target === "local" ? "\n\nThis computer is the exception to running agents on a separate machine: each task runs in its own sandbox." : ""))) return;
+      if (!quiet && !(await askConfirm("Agents on " + p.name + "?\n\nByteBunker checks it, installs what is missing, brings the harness there, sets up its sandbox and switches agents to it." + (p.target === "local" ? "\n\nThis computer is the exception to running agents on a separate machine: each task runs in its own sandbox." : "")))) return;
       const L = state.planeLog = { target: p.target, name: p.name, lines: [], needs: [], done: false, ok: false };
       const redraw = () => { state.planeDraw(); const pre = document.querySelector("#agents-plane-log pre"); if (pre) pre.scrollTop = pre.scrollHeight; };
       const say = (t, err) => { L.lines.push({ t, err }); redraw(); };
@@ -4780,7 +5906,7 @@
     th.appendChild(mk("b", null, "Telegram")); th.querySelector("b").style.fontSize = "13px";
     if (tg.connected) {
       th.appendChild(mk("span", "pill " + (tg.error ? "bad" : "ok"), tg.error ? tg.error : (tg.bot && tg.bot.username ? "@" + tg.bot.username : "connecting…")));
-      th.appendChild(mkBtn("Disconnect", "linky", async () => { if (!confirm("Disconnect the bot? Its token is removed from this app.")) return; try { await chPost({ action: "telegram_disconnect" }); } catch (e) { fail(e); } renderPAChannels(); }));
+      th.appendChild(mkBtn("Disconnect", "linky", async () => { if (!(await askConfirm("Disconnect the bot? Its token is removed from this app.", { danger: true, okLabel: "Disconnect" }))) return; try { await chPost({ action: "telegram_disconnect" }); } catch (e) { fail(e); } renderPAChannels(); }));
     }
     box.appendChild(th);
     if (!tg.connected) {
@@ -4818,7 +5944,7 @@
       const row = mk("div", "pa-line");
       row.appendChild(mk("span", "mono", a.name)); row.appendChild(mk("span", "hint", a.user + " on " + a.host + ", " + (a.folder || "INBOX") + (a.smtp_host ? "  ·  replies through " + a.smtp_host : "")));
       row.appendChild(mk("span", "pill " + (a.error ? "bad" : "ok"), a.error || "ok"));
-      row.appendChild(mkBtn("remove", "linky", async () => { if (!confirm("Remove this mailbox from the app?")) return; try { await chPost({ action: "mail_remove", name: a.name }); } catch (e) { fail(e); } renderPAChannels(); }));
+      row.appendChild(mkBtn("remove", "linky", async () => { if (!(await askConfirm("Remove this mailbox from the app?", { danger: true, okLabel: "Remove" }))) return; try { await chPost({ action: "mail_remove", name: a.name }); } catch (e) { fail(e); } renderPAChannels(); }));
       box.appendChild(row);
     }
     const mform = mk("details"); const sum = mk("summary", "hint", d.mail.accounts.length ? "Add or change a mailbox" : "Add a mailbox"); sum.style.cursor = "pointer"; mform.appendChild(sum);
@@ -4870,7 +5996,7 @@
       const tier = mkSel([["big", "big"], ["medium", "medium"], ["small", "small"]], c.tier);
       tier.title = "How capable this model is. The router guessed it from its name and its recipe; change it if the guess is wrong.";
       tier.style.width = "96px";
-      tier.onchange = async () => { try { await paPost({ action: "card", model: c.model, fields: { tier: tier.value } }); } catch (e) { alert(e.message); } renderPAModels(); if (state.pa.open) openPA(state.pa.open, state.pa.tab); };
+      tier.onchange = async () => { try { await paPost({ action: "card", model: c.model, fields: { tier: tier.value } }); } catch (e) { showNotice(e.message); } renderPAModels(); if (state.pa.open) openPA(state.pa.open, state.pa.tab); };
       grid.appendChild(tier);
     }
     box.appendChild(grid);
@@ -5061,7 +6187,7 @@
       };
       row.appendChild(mid);
       if (["new", "deferred", "parked", "running"].includes(w.state)) {
-        row.appendChild(mkBtn(w.state === "running" ? "stop" : "drop", "rate-btn bad", async () => { try { await paPost({ action: "cancel_wake", id: a.id, wake: w.id }); } catch (e) { alert(e.message); } openPA(a.id, "inbox"); }));
+        row.appendChild(mkBtn(w.state === "running" ? "stop" : "drop", "rate-btn bad", async () => { try { await paPost({ action: "cancel_wake", id: a.id, wake: w.id }); } catch (e) { showNotice(e.message); } openPA(a.id, "inbox"); }));
       } else row.appendChild(mk("span"));
       list.appendChild(row);
     }
@@ -5157,7 +6283,7 @@
         one.appendChild(mkBtn("take back", "linky", async () => {
           const tools = Object.assign({}, rules.tools); delete tools[n];
           try { await paPost({ action: "save", agent: { id: a.id, rules: Object.assign({}, rules, { tools }) } }); await renderPA(true); openPA(a.id, "rules"); }
-          catch (e) { alert(e.message); }
+          catch (e) { showNotice(e.message); }
         }));
         al.appendChild(one);
       }
@@ -5207,7 +6333,7 @@
       try { await paPost({ action: "save", agent: { id: a.id, channels: paChannels(chans.value), wake: readWakes() } }); note.style.color = ""; note.textContent = "saved"; await renderPA(true); openPA(a.id, "setup"); }
       catch (e) { note.textContent = e.message; note.style.color = "var(--err)"; }
     }));
-    line.appendChild(mkBtn(a.enabled === false ? "Switch on" : "Switch off", "ghost-btn", async () => { try { await paPost({ action: a.enabled === false ? "enable" : "disable", id: a.id }); } catch (e) { alert(e.message); } await renderPA(true); openPA(a.id, "setup"); }));
+    line.appendChild(mkBtn(a.enabled === false ? "Switch on" : "Switch off", "ghost-btn", async () => { try { await paPost({ action: a.enabled === false ? "enable" : "disable", id: a.id }); } catch (e) { showNotice(e.message); } await renderPA(true); openPA(a.id, "setup"); }));
     line.appendChild(note); body.appendChild(line);
     if (d.jobs.length) body.appendChild(mk("div", "hint", d.jobs.length + " job" + (d.jobs.length === 1 ? "" : "s") + " of the Court on the Jobs screen"));
   }
@@ -5295,10 +6421,10 @@
       try { await paPost({ action: "save", agent }); note.style.color = ""; note.textContent = "saved"; await renderPA(true); openPA(a.id, "setup"); }
       catch (e) { note.textContent = e.message; note.style.color = "var(--err)"; }
     }));
-    line.appendChild(mkBtn(a.enabled === false ? "Switch on" : "Switch off", "ghost-btn", async () => { try { await paPost({ action: a.enabled === false ? "enable" : "disable", id: a.id }); } catch (e) { alert(e.message); } await renderPA(true); openPA(a.id, "setup"); }));
+    line.appendChild(mkBtn(a.enabled === false ? "Switch on" : "Switch off", "ghost-btn", async () => { try { await paPost({ action: a.enabled === false ? "enable" : "disable", id: a.id }); } catch (e) { showNotice(e.message); } await renderPA(true); openPA(a.id, "setup"); }));
     if (!a.builtin) line.appendChild(mkBtn("Delete", "ghost-btn danger", async () => {
-      if (!confirm("Remove " + a.name + "? Its folder, memory and all, moves to the agents folder's .trash.")) return;
-      try { await paPost({ action: "delete", id: a.id }); } catch (e) { alert(e.message); return; }
+      if (!(await askConfirm("Remove " + a.name + "? Its folder, memory and all, moves to the agents folder's .trash.", { danger: true, okLabel: "Delete" }))) return;
+      try { await paPost({ action: "delete", id: a.id }); } catch (e) { showNotice(e.message); return; }
       state.pa.open = null; $("agents-detail").innerHTML = "<div class='empty-state'><b>Nothing open</b><span>Click an agent on the left to open it here.</span></div>"; renderPA();
     }));
     line.appendChild(note); body.appendChild(line);
@@ -5314,8 +6440,8 @@
         if (!document.body.contains(home)) return;
         txt.textContent = "Its home on the worker: " + d.home + "  \u00b7  " + (!h.ok ? (h.error || "could not ask the worker") : !h.exists ? "empty: nothing kept yet" : h.files + " file" + (h.files === 1 ? "" : "s") + ", " + fmtBytes(h.bytes));
         if (h.ok && h.exists) home.appendChild(mkBtn("Reset home", "linky", async () => {
-          if (!confirm("Empty " + a.name + "'s home on the worker? Its files and its browser's logins go. Its memory stays.")) return;
-          try { await paPost({ action: "reset_home", id: a.id }); } catch (e) { alert(e.message); }
+          if (!(await askConfirm("Empty " + a.name + "'s home on the worker? Its files and its browser's logins go. Its memory stays.", { danger: true, okLabel: "Empty home" }))) return;
+          try { await paPost({ action: "reset_home", id: a.id }); } catch (e) { showNotice(e.message); }
           openPA(a.id, "setup");
         }));
       }).catch(() => {});
@@ -5390,15 +6516,23 @@
   // an ask of the Court) and Settings (where agents work, the court's setup)
   try { state.agentsTab = localStorage.getItem("bb.agentsTab") || "agents"; } catch (e) { state.agentsTab = "agents"; }
   function agentsTab(tab) {
-    if (tab !== "settings") tab = "agents";          // (a Master tab remembered from before 0.9.1 is the Court now)
+    if (tab !== "settings" && tab !== "court") tab = "agents";          // (a Master tab remembered from before 0.9.1 is the Court/Agents now)
     state.agentsTab = tab;
     try { localStorage.setItem("bb.agentsTab", tab); } catch (e) {}
     for (const b of document.querySelectorAll("#agents-tabs button")) b.classList.toggle("on", b.dataset.atab === tab);
     for (const el of document.querySelectorAll("#screen-agents .agents-left > [data-apane]")) {
-      el.hidden = el.dataset.off === "1" || el.dataset.apane !== tab;      // (off: a card that has nothing to say here)
+      const panes = (el.dataset.apane || "").split(/\s+/).filter(Boolean);
+      el.hidden = el.dataset.off === "1" || !panes.includes(tab);
+    }
+    if (tab === "court" && state.pa && state.pa.open !== "court") {
+      openPA("court", "ask");
     }
   }
   for (const b of document.querySelectorAll("#agents-tabs button")) b.onclick = () => agentsTab(b.dataset.atab);
+  if ($("court-open-settings")) $("court-open-settings").onclick = () => agentsTab("settings");
+  if ($("court-new-goal")) $("court-new-goal").onclick = () => {
+    openPA("court", "ask").then(() => { const ta = $("pa-ask-text"); if (ta) ta.focus(); }).catch(() => {});
+  };
   // Agents > Settings, scrolled to the Agent plane card, which flashes once
   function showPlane() {
     agentsTab("settings");
@@ -5447,7 +6581,7 @@
       const off = document.createElement("button"); off.type = "button"; off.className = "linky"; off.style.marginTop = "6px";
       off.textContent = "disconnect this worker";
       off.onclick = async () => {
-        if (!confirm("Turn agents off? The worker and its harness are not touched; you can reconnect any time.")) return;
+        if (!(await askConfirm("Turn agents off? The worker and its harness are not touched; you can reconnect any time.", { okLabel: "Turn off" }))) return;
         await fetch("/api/agents", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "disable" }) });
         renderAgents();
       };
@@ -5765,11 +6899,16 @@
         box.appendChild(n);
         return;
       }
-      box.innerHTML = "<div class='empty-state'><b>No agent activity yet</b><span>" +
-        (state.agentsOn === false ? "Agents are off: pick where they work in Settings." :
-         d.error && /No such file/.test(d.error) ? "Nothing has run on this worker yet." :
-         d.error ? "Could not read the worker's activity (" + d.error + ")." :
-         "Each slave the master spawns appears here — its role, whether it had network, whether it succeeded, and what it found.") + "</span></div>";
+      box.textContent = "";
+      const empty = document.createElement("div"); empty.className = "empty-state";
+      const eb = document.createElement("b"); eb.textContent = "No agent activity yet";
+      const esp = document.createElement("span");
+      esp.textContent = state.agentsOn === false ? "Agents are off: pick where they work in Settings." :
+        d.error && /No such file/.test(d.error) ? "Nothing has run on this worker yet." :
+        d.error ? "Could not read the worker's activity (" + d.error + ")." :
+        "Each slave the master spawns appears here — its role, whether it had network, whether it succeeded, and what it found.";
+      empty.append(eb, esp);
+      box.appendChild(empty);
       return;
     }
     for (const sl of d.slaves) {
@@ -5804,12 +6943,12 @@
   }
 
   async function stopSlave(id) {
-    if (!confirm("Stop agent " + id + " now? The master will see it end and decide what to do.")) return;
+    if (!(await askConfirm("Stop agent " + id + " now? The master will see it end and decide what to do.", { danger: true, okLabel: "Stop agent" }))) return;
     try {
       const r = await (await fetch("/api/agents/slave", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "kill", id }) })).json();
-      if (!r.ok) alert("could not stop " + id + ": " + (r.error || r.result || "unknown"));
-    } catch (e) { alert("could not stop " + id + ": " + e.message); }
+      if (!r.ok) showNotice("could not stop " + id + ": " + (r.error || r.result || "unknown"));
+    } catch (e) { showNotice("could not stop " + id + ": " + e.message); }
     renderAgentSlaves();
     if (state.agentDetail && state.agentDetail.id === id) openSlaveDetail(id, true);
   }
@@ -5817,7 +6956,7 @@
   async function saveMaster() {
     const btn = $("master-save"); btn.disabled = true;
     try {
-      await fetch("/api/agents", {
+      const res = await fetch("/api/agents", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "config",
           master_name: $("master-name").value.trim(),
@@ -5826,6 +6965,8 @@
           minion_pool: minionPoolValue(), minion_slots: parseInt($("minion-slots").value, 10) || 4,
           ...Object.fromEntries([...document.querySelectorAll(".effort-sel")].map((x) => [x.dataset.key, x.value])) }),
       });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok || j.error) throw new Error(j.error || ("HTTP " + res.status));
       $("master-note").textContent = "Saved. The master uses this on the next run.";
     } catch (e) { $("master-note").textContent = "save failed: " + e.message; }
     btn.disabled = false;
@@ -5903,9 +7044,9 @@
         body: JSON.stringify(payload),
       });
       const d = await r.json();
-      if (!r.ok) alert(d.error || "failed");
+      if (!r.ok) showNotice(d.error || "failed");
     } catch (e) {
-      alert(e.message);
+      showNotice(e.message);
     }
     await loadTools();   // re-read status and tool schemas after any change
   }
@@ -6351,7 +7492,7 @@
       id.appendChild(rkEl("span", "mono", m.url + (m.has_token ? "" : " · no token")));
       id.appendChild(rkEl("span", "rk-sub", !m.enabled ? "disabled" : st.ok ? plural(st.nodes || 0, "node") + " · " + st.ms + " ms · rack-monitor " + (st.version || "") : st.error || "checking…"));
       row.appendChild(id);
-      const act = async (payload) => { const r = await monPost(payload); if (r.error) alert(r.error); renderMonitorsPanel(true); pollCluster(true); };
+      const act = async (payload) => { const r = await monPost(payload); if (r.error) showNotice(r.error); renderMonitorsPanel(true); pollCluster(true); };
       const tok = rkEl("button", "ghost-btn", "token");
       tok.type = "button";
       tok.onclick = () => {
@@ -6369,7 +7510,7 @@
       tg.onclick = () => act({ action: "toggle", name: m.name });
       const rm = rkEl("button", "ghost-btn danger", "Remove");
       rm.type = "button";
-      rm.onclick = () => { if (confirm("Remove monitor " + m.name + "? The rack keeps running; this app stops reading it.")) act({ action: "remove", name: m.name }); };
+      rm.onclick = async () => { if (await askConfirm("Remove monitor " + m.name + "? The rack keeps running; this app stops reading it.", { danger: true, okLabel: "Remove" })) act({ action: "remove", name: m.name }); };
       row.append(tok, tg, rm);
       card.appendChild(row);
     }
@@ -6452,11 +7593,15 @@
 
   let agentsObsTick = 0, clusterBusy = false;
   async function pollCluster(force) {
+    if (!force && document.hidden) return;
+    const onScreen = state.screen === "cluster";
+    const hasMonitors = !!((state.cfg && state.cfg.monitors) || 0);
+    const agentsOn = !!((state.cfg && state.cfg.agents && state.cfg.agents.enabled) || (state.agents && state.agents.enabled));
+    if (!force && !onScreen && !hasMonitors && !agentsOn) return;
     if (clusterBusy && !force) return;
     clusterBusy = true;
     try {
-      if (force || (agentsObsTick++ % 2) === 0) pollAgentsObs();      // every 10 s alongside
-      const onScreen = state.screen === "cluster";
+      if ((force && agentsOn) || (agentsOn && (agentsObsTick++ % 2) === 0)) pollAgentsObs();      // every 10 s alongside when enabled
       let d = null;
       try { d = await (await fetch("/api/cluster?history=" + (onScreen ? 150 : 0))).json(); } catch (e) { d = null; }
       if (d && !onScreen && state.cluster && state.cluster.nodes) {
@@ -6537,6 +7682,8 @@
     "monitors.add": "Added a monitor", "monitors.remove": "Removed a monitor", "monitors.discover": "Looked for monitors",
     "rack.up": "Started serving", "rack.down": "Stopped serving", "rack.up.finished": "Serving started",
     "rack.down.finished": "Serving stopped", "racks.pair": "Paired a machine", "racks.remove": "Removed a machine",
+    "racks.install": "Installed dgx-serve", "racks.update": "Updated dgx-serve",
+    "rack.install.finished": "dgx-serve install ended", "rack.update.finished": "dgx-serve update ended",
     "rack.pair.finished": "Pairing ended", "machine.deploy.finished": "Deploy ended", "machines.find": "Looked for machines",
     "mcp.add": "Added an MCP server", "mcp.remove": "Removed an MCP server", "mcp.toggle": "Turned an MCP server on or off",
     "mcp.catalog_add": "Added an MCP server from the catalog", "mcp.install.finished": "MCP server install ended",
@@ -6945,6 +8092,12 @@
     const prof = evalSelect([["", "Your default profile (" + d.default_profile + ")"]].concat((d.profiles || []).map((n) => [n, n])), evals.profile, (v) => (evals.profile = v));
     prof.id = "eval-profile";
     form.append(evalEl("label", "", "Asked with"), prof);
+    const conc = evalSelect([["1", "1 at a time (sequential)"], ["2", "2 in parallel"], ["4", "4 in parallel"], ["8", "8 in parallel"]], String(evals.concurrency || "1"), (v) => (evals.concurrency = v));
+    conc.id = "eval-concurrency";
+    form.append(evalEl("label", "", "Concurrency"), conc);
+    const temp = evalSelect([["", "Profile default"], ["0", "0.0 (deterministic)"], ["0.2", "0.2"], ["0.7", "0.7"], ["1.0", "1.0"]], evals.temperature == null ? "" : String(evals.temperature), (v) => (evals.temperature = v));
+    temp.id = "eval-temperature";
+    form.append(evalEl("label", "", "Temperature"), temp);
     const needsJudge = set && (set.scorers || []).includes("judge");
     if (needsJudge) {
       const judge = evalSelect([["", "Choose a judge…"]].concat((state.models || []).map((m) => [m.id || m, m.id || m])), evals.judge, (v) => (evals.judge = v));
@@ -6963,7 +8116,16 @@
       if (needsJudge && !evals.judge) { msg.textContent = "Choose a judge model."; return; }
       start.disabled = true;
       try {
-        const r = await evalPost({ action: "run", set: set.id, models: picked, limit: evals.limit ? Number(evals.limit) : 0, profile: evals.profile || undefined, judge: evals.judge || undefined });
+        const r = await evalPost({
+          action: "run",
+          set: set.id,
+          models: picked,
+          limit: evals.limit ? Number(evals.limit) : 0,
+          concurrency: evals.concurrency ? Number(evals.concurrency) : 1,
+          temperature: evals.temperature !== undefined && evals.temperature !== "" ? Number(evals.temperature) : undefined,
+          profile: evals.profile || undefined,
+          judge: evals.judge || undefined,
+        });
         evals.open = r.runs[0].id; evals.only = ""; evals.against = "";      // the new run, with every test: not the last one's filter
         renderEvals();
       } catch (e) { msg.textContent = e.message; start.disabled = false; }
@@ -7007,7 +8169,7 @@
     const left = total - scored;
     if (!live && left > 0) acts.appendChild(evalBtn(r.state === "done" ? "Ask the " + left + " not scored again" : "Go on", "ghost-btn", async (ev) => {
       ev.stopPropagation();
-      try { await evalPost({ action: "resume", id: r.id }); } catch (e) { alert(e.message); }
+      try { await evalPost({ action: "resume", id: r.id }); } catch (e) { showNotice(e.message); }
       renderEvals();
     }));
     h.append(st, name, score, counts, acts);
@@ -7082,8 +8244,8 @@
     }
     const grow = evalEl("span"); grow.style.flex = "1"; tools.appendChild(grow);
     if (!run.active) tools.appendChild(evalBtn("Delete", "ghost-btn danger", async () => {
-      if (!confirm("Delete this run and its answers?")) return;
-      try { await evalPost({ action: "delete_run", id: r.id }); evals.open = null; } catch (e) { alert(e.message); }
+      if (!(await askConfirm("Delete this run and its answers?", { danger: true, okLabel: "Delete" }))) return;
+      try { await evalPost({ action: "delete_run", id: r.id }); evals.open = null; } catch (e) { showNotice(e.message); }
       renderEvals();
     }));
     det.appendChild(tools);
@@ -7209,8 +8371,8 @@
       if (!s.builtin) {
         h.appendChild(evalBtn("Change", "ghost-btn", () => { evals.editSet = s.id; renderEvals(); }));
         h.appendChild(evalBtn("Delete", "ghost-btn danger", async () => {
-          if (!confirm("Delete the test set " + s.name + " and its " + plural(s.n, "test") + "? Runs already made keep their scores.")) return;
-          try { await evalPost({ action: "delete_set", id: s.id }); delete evals.items[s.id]; } catch (e) { alert(e.message); }
+          if (!(await askConfirm("Delete the test set " + s.name + " and its " + plural(s.n, "test") + "? Runs already made keep their scores.", { danger: true, okLabel: "Delete" }))) return;
+          try { await evalPost({ action: "delete_set", id: s.id }); delete evals.items[s.id]; } catch (e) { showNotice(e.message); }
           renderEvals();
         }));
       }
@@ -7249,7 +8411,7 @@
         const acts = evalEl("div", "line");
         acts.appendChild(evalEl("span", "", "scored by " + (EVAL_HOW[t.scorer] || t.scorer)));
         if (!s.builtin) acts.appendChild(evalBtn("Remove this test", "ghost-btn danger", async () => {
-          try { await evalPost({ action: "delete_item", set: s.id, id: t.id }); delete evals.items[s.id]; } catch (e) { alert(e.message); }
+          try { await evalPost({ action: "delete_item", set: s.id, id: t.id }); delete evals.items[s.id]; } catch (e) { showNotice(e.message); }
           renderEvals();
         }));
         o.appendChild(acts);
@@ -7801,9 +8963,9 @@
     box.appendChild(card);
   }
 
-  $("export-all").onclick = () => openOut("/api/export");
+  $("export-all").onclick = () => downloadApi("/api/export", "bytebunker-train.jsonl");
   $("master-save").onclick = saveMaster;
-  $("export-good").onclick = () => openOut("/api/export?rated=up");
+  $("export-good").onclick = () => downloadApi("/api/export?rated=up", "bytebunker-train-good.jsonl");
   $("new-chat").onclick = newChat;
   $("new-chat-2").onclick = newChat;
   document.addEventListener("keydown", (e) => {
@@ -8204,7 +9366,7 @@
     await loadModels();
     if (state.cfg.mcp) loadTools();
     loadSkills();
-    pollCluster();
+    pollCluster(true);
     setInterval(pollCluster, 5000);
     startLive();
     renderPA(true);            // the agents by name, so "@ops ..." works in the Playground from the start
@@ -8218,7 +9380,7 @@
       if (state.messages.length && state.session) {
         // a chat belongs to one project: move this one there, or start a new one in it
         const name = id ? (projectById(id) || {}).name : "no project";
-        if (confirm("Move this chat to " + (id ? "\u201c" + name + "\u201d" : name) + "?\n\nCancel starts a new chat there instead.")) {
+        if (await askConfirm("Move this chat to " + (id ? "\u201c" + name + "\u201d" : name) + "?\n\nCancel starts a new chat there instead.", { okLabel: "Move chat", cancelLabel: "Start new chat" })) {
           await fetch("/api/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "set_project", id: state.session, project: id || null }) }).catch(() => {});
           setProject(id);
         } else { setProject(id); newChat(); }
@@ -8227,6 +9389,14 @@
     $("terminal-btn").onclick = () => openTerminal({ session: state.messages.length ? state.session : null, project: state.project || null });
     const deep = location.hash.slice(1);
     if (deep && screens.includes(deep) && deep !== state.screen) go(deep);
-    setInterval(() => { if (!state.models.length) loadModels(); }, 15000);
+    setInterval(() => {
+      if (!document.hidden && !state.models.length && ((state.cfg && state.cfg.gateways) || []).length) loadModels();
+    }, 15000);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        pollCluster();
+        if (!state.models.length && ((state.cfg && state.cfg.gateways) || []).length) loadModels();
+      }
+    });
   })();
 })();

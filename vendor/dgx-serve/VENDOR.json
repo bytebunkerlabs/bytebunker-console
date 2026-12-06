@@ -1,0 +1,541 @@
+{
+ "commit": "39037c79e0f07daa8829cc433f14ca45e7aee3e0",
+ "commit_time": 1796530183,
+ "files": {
+  ".env.cloud.example": {
+   "mode": "644",
+   "sha256": "042ce1c0c3f51ff36ce5349e8e3a17bbd574afe12ef1e1afdc7ef3b9110c5172",
+   "size": 2828
+  },
+  ".env.example": {
+   "mode": "644",
+   "sha256": "ef377805037e392b9c94c836237d6d1b233c009ecc21ae7442dc73e638db91ca",
+   "size": 2215
+  },
+  "Dockerfile": {
+   "mode": "644",
+   "sha256": "0602a529a5373a2a29c911c4dc85c538f81f53096e79f166eac78d2b3ec44f79",
+   "size": 3608
+  },
+  "gate/Dockerfile": {
+   "mode": "644",
+   "sha256": "3b8aca0598821977a34646655c3e40d1f7d1d006866fb626b578911622439c16",
+   "size": 540
+  },
+  "gate/rack-gate.sh": {
+   "mode": "755",
+   "sha256": "63bde7418dc5b473e15145e28bc66e97b0a65ffce5d78fd74613f769dff28524",
+   "size": 8447
+  },
+  "gate/rackgate.py": {
+   "mode": "644",
+   "sha256": "bcc489c0c2d24d2395bde4b6f31760af3f3a8d4f3fa498d1784d1a76ee133855",
+   "size": 31459
+  },
+  "lib/common.sh": {
+   "mode": "644",
+   "sha256": "9041a79f8f7dcb6b6bd7b80485fec397cbe861b6996dd8cb48e9485b1685c7f0",
+   "size": 5775
+  },
+  "lib/flags.sh": {
+   "mode": "644",
+   "sha256": "3cd45a37ad92701e0c0ceb423cfcd20a16e248e513320bba57555678386510f0",
+   "size": 4514
+  },
+  "lib/gateway.sh": {
+   "mode": "644",
+   "sha256": "48a343eb029cf28d2ae03bdf5c586c22bb19a9d6f28c809fcd8a23c17698233a",
+   "size": 5376
+  },
+  "lib/inventory.sh": {
+   "mode": "644",
+   "sha256": "64efa123b132dcde251df8e02bda6d2ccecf135d837f1eb98ce9505a6a9b02b3",
+   "size": 10344
+  },
+  "lib/nodes.sh": {
+   "mode": "644",
+   "sha256": "1b4d7db330377a4a2df6ae9b7e737ab94595df1f114f1a3b3776b4097168540b",
+   "size": 22184
+  },
+  "lib/pair.sh": {
+   "mode": "644",
+   "sha256": "f79094ba2272794c4e9f6a1ad0df7c6ba408ced8e68bb6e2109e323c16d8a2f4",
+   "size": 11468
+  },
+  "lib/platform.sh": {
+   "mode": "644",
+   "sha256": "851012a028a6541063ef8620de2496a8573183379cfff984dd285ae364862a8c",
+   "size": 11051
+  },
+  "lib/recipe.sh": {
+   "mode": "644",
+   "sha256": "7561afdc469150e00f9557a1ba597972b93de20fac92eed12362891670218f4e",
+   "size": 4846
+  },
+  "monitor/Dockerfile": {
+   "mode": "644",
+   "sha256": "03cfb0ff212f5f6dc8e6de6afb95fc865f1fd384931ae6c5f248ec3f4d8ae4b8",
+   "size": 781
+  },
+  "monitor/rack-monitor.sh": {
+   "mode": "755",
+   "sha256": "32e0e1185a2b16c683d3f05d7fd98c1aeccddbdb6e0525c2466544611c4373f8",
+   "size": 21718
+  },
+  "monitor/rackmon.py": {
+   "mode": "755",
+   "sha256": "9a404ff3228a26afe38a4344195d704a523d1ed6a7ab491f6408a35bec92b2c5",
+   "size": 62091
+  },
+  "py/engines.py": {
+   "mode": "644",
+   "sha256": "4ac290f2d542d983622efecd0b7ab55f7b694ffc326d789820d914352eadaa92",
+   "size": 7228
+  },
+  "py/fetch.py": {
+   "mode": "644",
+   "sha256": "0c526812b7629d565c3587ab4d78d43fbb58d0c63afa4e6a4b9f4483cd7910dc",
+   "size": 5689
+  },
+  "py/fit.py": {
+   "mode": "644",
+   "sha256": "2feff01048a40cc65332d5a19b3dcb09abe95b8cb41dda55468561f2ac1e534e",
+   "size": 11929
+  },
+  "py/gateway.py": {
+   "mode": "644",
+   "sha256": "da44bd85834bbd2433a323b123c8155416b1c237333e590e3182d901102f4ce9",
+   "size": 6823
+  },
+  "py/hfget.py": {
+   "mode": "644",
+   "sha256": "d8f7e8dcb48baaffbacdf3e183066de86c3f13db5b2f0cd342bcf3d10460b813",
+   "size": 11584
+  },
+  "py/keep.py": {
+   "mode": "644",
+   "sha256": "1b43cdfb82c3db8534b2f52138c3a7d7fd695236002ca916ed466553d627acd9",
+   "size": 11232
+  },
+  "py/pull.py": {
+   "mode": "644",
+   "sha256": "9a1d2e9cfb42bd90234f30d54819d6c2a6e668332de32a1a5d0704d3dbfead3c",
+   "size": 1901
+  },
+  "py/rackfit.py": {
+   "mode": "644",
+   "sha256": "11c6f51f4d41eead610cb2fb896d59854ad7b01cf27b642c252eae465b39ec52",
+   "size": 2656
+  },
+  "py/recipes.py": {
+   "mode": "644",
+   "sha256": "1b5020858a0de065825dca9604acb5d34c8149dab3d7e1701efd68b867764637",
+   "size": 28117
+  },
+  "py/serve.py": {
+   "mode": "644",
+   "sha256": "0fb7df44e92576c570fb60af6a3dc9e5d5e81bcab4cfe46c329a534347afff3b",
+   "size": 65897
+  },
+  "py/term.py": {
+   "mode": "644",
+   "sha256": "b8cca519164e4f4dcf025bc5a8663dbf62c3e929680540e9f0a5e59d43939a0d",
+   "size": 468
+  },
+  "rack": {
+   "mode": "755",
+   "sha256": "dd24c820be278e127a52b88b3524a147a2ea60587b9bd1244e08c38429e6efc5",
+   "size": 44374
+  },
+  "recipes/TEMPLATE-llamacpp.env": {
+   "mode": "644",
+   "sha256": "306fdeb671d14e5f380fc3f0df5a568dfc91705ec671d37474a02b29ecd07599",
+   "size": 2771
+  },
+  "recipes/TEMPLATE.env": {
+   "mode": "644",
+   "sha256": "290613a4c9d6dc911bf0061d19b934e611d1d38696e6c58f0dc1270789e518df",
+   "size": 7333
+  },
+  "recipes/dsv4.env": {
+   "mode": "644",
+   "sha256": "c276b78f8cc5a306fc6cd73cf3969afcf9d0600ef89360c6324f465394ca11fe",
+   "size": 2945
+  },
+  "recipes/gemma-4-12b/dgx.env": {
+   "mode": "644",
+   "sha256": "d0a2b3cd543eebaee4291a5e475fd3a5d01c902a3ef2122d0f9b4d5ad7d29e8d",
+   "size": 1305
+  },
+  "recipes/gemma-4-12b/linux.env": {
+   "mode": "644",
+   "sha256": "48fb7e1caafe0e5ac30706b30132bdc5d2927bdf4732b568583800581d490e05",
+   "size": 1139
+  },
+  "recipes/gemma-4-12b/mac.env": {
+   "mode": "644",
+   "sha256": "45ab1dce49dc714044c4cd7ee5f96c0532e5cffd97cc3813b02c57182da9e2a3",
+   "size": 892
+  },
+  "recipes/gemma-4-12b/model.env": {
+   "mode": "644",
+   "sha256": "5679844047a88c9b55687198402601da2f91fcfc23b5943c5f5b49db5ceff0fa",
+   "size": 789
+  },
+  "recipes/gemma-4-12b/windows.env": {
+   "mode": "644",
+   "sha256": "7bc82806a7631ad289ddfac24676a14f492c163d3f9a1c86eafb49d933ac7c11",
+   "size": 1109
+  },
+  "recipes/gemma-4-26b-a4b-q4/mac.env": {
+   "mode": "644",
+   "sha256": "f7d8196c0204486894aaf828335752f73b514b6a70488fbc0d0596bd29d1f3ff",
+   "size": 789
+  },
+  "recipes/gemma-4-26b-a4b-q4/model.env": {
+   "mode": "644",
+   "sha256": "50e8b72fcf43390b81cca617e8a308e2bb0caae5a725da1e9694cae539d9d882",
+   "size": 166
+  },
+  "recipes/gemma-4-26b-a4b-tf/mac.env": {
+   "mode": "644",
+   "sha256": "80f25b9aa6a288c1c6e4ba8917f2c1cd7bb303573eb0723c946cb75bbedb6679",
+   "size": 998
+  },
+  "recipes/gemma-4-26b-a4b-tf/model.env": {
+   "mode": "644",
+   "sha256": "cd5115e7cb77b9600a7507f663f3d84b0be6f16e9baead9e9c95acaad194e645",
+   "size": 200
+  },
+  "recipes/gemma-4-26b-a4b/mac.env": {
+   "mode": "644",
+   "sha256": "b7d876c8f9a96c95929e46c39a6452cb9d6a7860925792248cd4e14a00a7881f",
+   "size": 1147
+  },
+  "recipes/gemma-4-26b-a4b/model.env": {
+   "mode": "644",
+   "sha256": "57180c9e6353bd116730e5b2007621a82ad40c7b951bb002c9f72766cd770a54",
+   "size": 747
+  },
+  "recipes/gemma-4-31b/mac.env": {
+   "mode": "644",
+   "sha256": "84d62d148e659ee0f75bcee1e35e826afb4b9be2683d46c3be7d35a1c86f8402",
+   "size": 1197
+  },
+  "recipes/gemma-4-31b/model.env": {
+   "mode": "644",
+   "sha256": "2f3a62c1c0427caf106d8d839d6b1c9840179cbd4a1e7f8a7c06e6b7051d75c5",
+   "size": 697
+  },
+  "recipes/glm-4.7-flash/mac.env": {
+   "mode": "644",
+   "sha256": "ebf922067766f301337a15a0400937561cc5ccb9234c775cbf0076b78a5cf8f8",
+   "size": 1020
+  },
+  "recipes/glm-4.7-flash/model.env": {
+   "mode": "644",
+   "sha256": "0b3f7db167dbe1424dc210468f7e7a5f26f653aa60a4f60447312748b16fba77",
+   "size": 653
+  },
+  "recipes/gpt-oss-120b/mac.env": {
+   "mode": "644",
+   "sha256": "c1043e46620c5689d678159e960a3652c664e1c1c347f9d488aa0ba33ba064ef",
+   "size": 910
+  },
+  "recipes/gpt-oss-120b/model.env": {
+   "mode": "644",
+   "sha256": "74d9d194313c1572ca8631ae78f0913c09456fde39bda1455f45deec5ce7b814",
+   "size": 773
+  },
+  "recipes/gpt-oss-20b/dgx.env": {
+   "mode": "644",
+   "sha256": "ef11e55a46e673c0daf61342fd0186e5329cd2212788ad5c579b73b3eb9308f8",
+   "size": 1502
+  },
+  "recipes/gpt-oss-20b/linux.env": {
+   "mode": "644",
+   "sha256": "ec45826e615dc301bddbccde58cf5ed0cb5ee61939925d6d8b1bae27218301d8",
+   "size": 1142
+  },
+  "recipes/gpt-oss-20b/mac.env": {
+   "mode": "644",
+   "sha256": "56b42c4425aaa49d3da620f92570076fed2515bcb9bda89d2e4c78630003fd9b",
+   "size": 801
+  },
+  "recipes/gpt-oss-20b/model.env": {
+   "mode": "644",
+   "sha256": "6e1e725dbbf038e1cb17943d4946c29327e7829b9d6a2e0801109891ef887831",
+   "size": 728
+  },
+  "recipes/gpt-oss-20b/windows.env": {
+   "mode": "644",
+   "sha256": "df5b37d981dc7fc36b7be7d7f1fa64c4bbd6ec3641bdd6dbf564fb9071031cec",
+   "size": 1045
+  },
+  "recipes/inkling-small-nvfp4.env": {
+   "mode": "644",
+   "sha256": "950dee4ff80b560f7b5908b97cddcae2d09a8b5581eea73f415370f62938f168",
+   "size": 2681
+  },
+  "recipes/nemotron-3.5-bolt/mac.env": {
+   "mode": "644",
+   "sha256": "611fd1c7cd32d1eb9a64af0a3e683be382ec480b6375e27390ac8c8593446510",
+   "size": 3256
+  },
+  "recipes/nemotron-3.5-bolt/model.env": {
+   "mode": "644",
+   "sha256": "a13e0276fcb97a82497f51fa515eaaa1496c5e53207eb30091da512352830648",
+   "size": 1048
+  },
+  "recipes/nemotron-3.5-lightning-q4/mac.env": {
+   "mode": "644",
+   "sha256": "c221eacdab7b965e7719665cbaabf724aa174da0b6cb97df70954ce2f4b91fa1",
+   "size": 862
+  },
+  "recipes/nemotron-3.5-lightning-q4/model.env": {
+   "mode": "644",
+   "sha256": "3736dab4db80d1f4999a26ac961008ec402e246f16f752ab6ae58f60a7c2566a",
+   "size": 192
+  },
+  "recipes/nemotron-3.5-lightning-tf-nodraft/mac.env": {
+   "mode": "644",
+   "sha256": "f0ce7a991e8af11a2b87e9671fe5405ae7b34385155433f3edf9b625c2561af1",
+   "size": 1268
+  },
+  "recipes/nemotron-3.5-lightning-tf-nodraft/model.env": {
+   "mode": "644",
+   "sha256": "540593697cfcbb0218006306ea499448289d2e17d7043e3c07b42cd33f74dab5",
+   "size": 138
+  },
+  "recipes/nemotron-3.5-lightning-tf/mac.env": {
+   "mode": "644",
+   "sha256": "45db237ce0c2ad3d111f80d80309b690e61cf7f3b9ef2c61b3395d7832ffe0ff",
+   "size": 1079
+  },
+  "recipes/nemotron-3.5-lightning-tf/model.env": {
+   "mode": "644",
+   "sha256": "738457b3c86bf2b33c4e5e51c465f5d221d282a7e52ca065c961e4de83e16689",
+   "size": 130
+  },
+  "recipes/nemotron-3.5-lightning/mac.env": {
+   "mode": "644",
+   "sha256": "100b5af1fba754c7aaad84bfabfdf5989946f7a37e772b91bbbe264171dfa890",
+   "size": 1088
+  },
+  "recipes/nemotron-3.5-lightning/model.env": {
+   "mode": "644",
+   "sha256": "c25fe13ee97058bf6fa32e17044a1e9d55c305af097901a7aff8326eb692231e",
+   "size": 693
+  },
+  "recipes/phase1-qwen3-8b/dgx.env": {
+   "mode": "644",
+   "sha256": "2dc5d6b345c4fe4b9e00fafc9c133366350f8e5ba84dc9fdf3a7f8830f2896e5",
+   "size": 333
+  },
+  "recipes/phase1-qwen3-8b/model.env": {
+   "mode": "644",
+   "sha256": "c4a85fd8ce133782d8b2528946833348d62e4125f6b15faadfd14e69724a6fe9",
+   "size": 259
+  },
+  "recipes/phase2-gpt-oss-120b-solo.env": {
+   "mode": "644",
+   "sha256": "fc4edb1015ebe642a20fb7c3f4d21b89f7f6925d9c55c7999ac42889ad2e274d",
+   "size": 290
+  },
+  "recipes/phase2-gpt-oss-120b.env": {
+   "mode": "644",
+   "sha256": "eda45b0d15ba949e8c2b05722edb381ee864139500075b9fd1184dafa8ff1faf",
+   "size": 807
+  },
+  "recipes/qwen3-8b/dgx.env": {
+   "mode": "644",
+   "sha256": "d70de2b0c51ac8b3986c781d32b2451d7661badd88b1063ab308d225c6709302",
+   "size": 963
+  },
+  "recipes/qwen3-8b/linux.env": {
+   "mode": "644",
+   "sha256": "2719984ecdaf9b36663c36ef05f482a676f2d08fcb6904f91c81c60d1b0fd6f0",
+   "size": 998
+  },
+  "recipes/qwen3-8b/mac.env": {
+   "mode": "644",
+   "sha256": "04174d8b7a46f9070091db5f4d73353e3761bcc1a6a2f1ba20cbb80a876ff607",
+   "size": 761
+  },
+  "recipes/qwen3-8b/model.env": {
+   "mode": "644",
+   "sha256": "2715210043d8922e67ece10c72bfff9ec839da54e115cd0af042b8f37859f376",
+   "size": 723
+  },
+  "recipes/qwen3-8b/windows.env": {
+   "mode": "644",
+   "sha256": "26b6e9269e63386b67822ea9db00c8810d279b62ad11d46930532a523b66ddb9",
+   "size": 895
+  },
+  "recipes/qwen3.6-35b-a3b/mac.env": {
+   "mode": "644",
+   "sha256": "996a726bb7b57603b5d7bf7cc607c6a14afe1b3dd3447074398de4bdf21f65e6",
+   "size": 1196
+  },
+  "recipes/qwen3.6-35b-a3b/model.env": {
+   "mode": "644",
+   "sha256": "029189d44634c1573be97e05f31f31024cde5dc9bc59d102eb8e68c4dbe9e571",
+   "size": 835
+  },
+  "recipes/qwen3.8-27b-q4/mac.env": {
+   "mode": "644",
+   "sha256": "76d8616c9c78f92f0e4de2ea5c07872ae10276f115433baf622627392ffa0b5c",
+   "size": 759
+  },
+  "recipes/qwen3.8-27b-q4/model.env": {
+   "mode": "644",
+   "sha256": "d158e2d6714bfa8be1fa50c7e150a51cb7fec21ec9d3d879d0ebaf0128bedf65",
+   "size": 159
+  },
+  "recipes/qwen3.8-27b-tf-nodraft/mac.env": {
+   "mode": "644",
+   "sha256": "6ded8ca1379fc774eed78fc10a81783e2f93e2f08b6af13920a4835f3abda201",
+   "size": 1478
+  },
+  "recipes/qwen3.8-27b-tf-nodraft/model.env": {
+   "mode": "644",
+   "sha256": "3aabb88fc3f91fa197c556e85459cebcc8bdb33253123ef1c718c68598c7b9c0",
+   "size": 105
+  },
+  "recipes/qwen3.8-27b-tf/mac.env": {
+   "mode": "644",
+   "sha256": "244cfeb22ac7ae8d6464ef61114f9711a91ee0d0f7659ab70e83dda1fb21c62b",
+   "size": 1311
+  },
+  "recipes/qwen3.8-27b-tf/model.env": {
+   "mode": "644",
+   "sha256": "309e3341698b5191d8826a12995cfe48ed0968c0cb7326d2c8d94f1e2309c534",
+   "size": 193
+  },
+  "recipes/qwen3.8-27b/dgx.env": {
+   "mode": "644",
+   "sha256": "62409c212832b3c772d37dfc8a6b285fba8cdf892c0e4ea6340ba32caf992284",
+   "size": 1626
+  },
+  "recipes/qwen3.8-27b/linux.env": {
+   "mode": "644",
+   "sha256": "4994c2aaa9ebd39752bbcebcfc91367f8879a3d8234596475b1a027e061b3824",
+   "size": 1191
+  },
+  "recipes/qwen3.8-27b/mac.env": {
+   "mode": "644",
+   "sha256": "bbf1b42c9bf836375807ec8eecb29d9029b453be89c225ed1828dc4ea22f5c87",
+   "size": 1088
+  },
+  "recipes/qwen3.8-27b/model.env": {
+   "mode": "644",
+   "sha256": "b62f34f5edf327228159edcd9a4c0f2fd77c5d994d6af279b25ba9641c31fdf1",
+   "size": 952
+  },
+  "recipes/qwen3.8-27b/windows.env": {
+   "mode": "644",
+   "sha256": "61f56ef0dbb6517a92cebac618f335d4ee561a889fbe408c67ebf24b4ff3ccb4",
+   "size": 953
+  },
+  "recipes/qwen36-a3b-tf-nodraft/mac.env": {
+   "mode": "644",
+   "sha256": "f1a65bf02015d541d30b8e2145e2c6c186a646142e5c918a2f6f0ed12c96aeb4",
+   "size": 551
+  },
+  "recipes/qwen36-a3b-tf-nodraft/model.env": {
+   "mode": "644",
+   "sha256": "a3ce6ed4cf48b70a3c40fe9e5511b8d99a5f35ba794efbb8358ed0400c4201c4",
+   "size": 120
+  },
+  "recipes/qwen36-a3b-tf/mac.env": {
+   "mode": "644",
+   "sha256": "ff1d4c0d94a46350e61e9357dc6423bf042ad95f2c15782a76821b5061d73c12",
+   "size": 1420
+  },
+  "recipes/qwen36-a3b-tf/model.env": {
+   "mode": "644",
+   "sha256": "0a7fc13626c8fe69e7645835ec7694e9209f88c852c57483233c53a74bb28a2c",
+   "size": 112
+  },
+  "recipes/qwen36-a3b/mac.env": {
+   "mode": "644",
+   "sha256": "168762a4597e42a72d86e780b93072e2651ea8efda85d8c63d6993b77499f9be",
+   "size": 1223
+  },
+  "recipes/qwen36-a3b/model.env": {
+   "mode": "644",
+   "sha256": "50e5a28fc0433c6a0759bc23de9dad20af2a11e491aeff229e0e1d757c2f3e5b",
+   "size": 726
+  },
+  "scripts/bench.py": {
+   "mode": "755",
+   "sha256": "99707606bf20383507bf2d275f29d70a7462ec5aff39714cae9ed1db08f8c11c",
+   "size": 13864
+  },
+  "scripts/build.sh": {
+   "mode": "755",
+   "sha256": "799ea190d02af48c1a941b7d3b148b9c675c72418cc2ee773c0b134e0aa2cb1a",
+   "size": 2175
+  },
+  "scripts/fetch-inkling-mod.sh": {
+   "mode": "755",
+   "sha256": "6651f95f61f355a2bf3402dce94dcc8885231d3b85974a0175ef00a8cea5a9f3",
+   "size": 2280
+  },
+  "scripts/gid-index.sh": {
+   "mode": "755",
+   "sha256": "2fcf82931339a24fe0081940c4b734f949be1f7951b28053de159bf40f114458",
+   "size": 1190
+  },
+  "scripts/greedy.py": {
+   "mode": "755",
+   "sha256": "0c24da01dbed9b1149bc14d7d645a2b0f01878c7e4f434810e45cda1c98f43c4",
+   "size": 5841
+  },
+  "scripts/launch-cluster.sh": {
+   "mode": "755",
+   "sha256": "175a7d66f53027463a76ed8e95477202edb225f5444e9b4ffb00cc2ab5031fcc",
+   "size": 8976
+  },
+  "scripts/launch-solo.sh": {
+   "mode": "755",
+   "sha256": "017ed109185b1be5bc3154101a498743c17d9cf792f2e5b4f570fad65c48d4b1",
+   "size": 2981
+  },
+  "scripts/memwatch.sh": {
+   "mode": "755",
+   "sha256": "c19f69a7167754947f9ed570facba00e3ff2c7ac6519f7c575f43c305aeef483",
+   "size": 4769
+  },
+  "scripts/netcheck.sh": {
+   "mode": "755",
+   "sha256": "62b31ce263e63ac7b905745a65b54cb021317d28be36fc5de42d1da8e67028a5",
+   "size": 2830
+  },
+  "scripts/preflight.sh": {
+   "mode": "755",
+   "sha256": "30dd570d6e62626378c42827a4736a5e50e82464c1cf7423589866de57f5ca29",
+   "size": 5500
+  },
+  "scripts/stop-cluster.sh": {
+   "mode": "755",
+   "sha256": "63d94b7fd05624249bdbba955d1266fdbcff75f123c4071598a2389b160e3500",
+   "size": 707
+  },
+  "scripts/swap-watchdog.sh": {
+   "mode": "755",
+   "sha256": "c2d65edae8822eb4fe15cb695b5333cc0c9f30a44c986f8937474896e5b1bfaa",
+   "size": 1122
+  },
+  "scripts/sync-model.sh": {
+   "mode": "755",
+   "sha256": "8185264b3e0039ca1a7329ba831ff5405dc2c2dc578caf1675301a7dca85d54d",
+   "size": 1504
+  }
+ },
+ "json_schema": "1",
+ "recipe_schema": "2",
+ "source": "https://github.com/bytebunkerlabs/dgx-spark-serve",
+ "tree": "595c49364517975a829b9e3bb7b7c8cca14fabcc00145b2b6de898e5ee241eaf",
+ "version": "1.0.0-dev"
+}

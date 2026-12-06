@@ -63,7 +63,7 @@ class EventBus:
         seq, which a follower waits on next, so events it filtered out never
         wake it again."""
         with self.cond:
-            gap = bool(self.ring) and after < self.ring[0]["seq"] - 1
+            gap = (bool(self.ring) and after < self.ring[0]["seq"] - 1) or after > self.seq
             out = []
             for e in reversed(self.ring):          # newest first; stop at the cursor
                 if e["seq"] <= after:

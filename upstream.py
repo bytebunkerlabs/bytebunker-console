@@ -18,8 +18,9 @@ import json
 import urllib.error
 import urllib.request
 
-# vLLM extras a pure-OpenAI server refuses; stripped for one retry
-RETRY_STRIP = ("reasoning_effort", "top_k", "repetition_penalty", "stream_options")
+# vLLM extras a pure-OpenAI server refuses; stripped selectively for retry
+SAMPLING_EXTRAS = ("top_k", "repetition_penalty", "chat_template_kwargs")
+RETRY_STRIP = ("reasoning_effort", "top_k", "repetition_penalty", "chat_template_kwargs", "stream_options")
 
 
 class UpstreamError(Exception):
@@ -126,13 +127,23 @@ def open_chat(registry, payload, timeout=600):
             return attempt(payload), gw
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")
-            if e.code == 400 and any(k in detail for k in RETRY_STRIP):
-                for k in RETRY_STRIP:
+            if e.code in (400, 422) and any(k in detail for k in RETRY_STRIP):
+                only_sampling = (any(k in detail for k in SAMPLING_EXTRAS)
+                                 and not any(k in detail for k in ("reasoning_effort", "stream_options")))
+                for k in (SAMPLING_EXTRAS if only_sampling else RETRY_STRIP):
                     payload.pop(k, None)
                 try:
                     return attempt(payload), gw
                 except urllib.error.HTTPError as e2:        # refused again, for another reason: its status, its words
-                    raise UpstreamError(e2.code, message(e2.read().decode("utf-8", "replace"))[:1000], gw)
+                    detail2 = e2.read().decode("utf-8", "replace")
+                    if only_sampling and e2.code in (400, 422) and any(k in detail2 for k in RETRY_STRIP):
+                        for k in RETRY_STRIP:
+                            payload.pop(k, None)
+                        try:
+                            return attempt(payload), gw
+                        except urllib.error.HTTPError as e3:
+                            raise UpstreamError(e3.code, message(e3.read().decode("utf-8", "replace"))[:1000], gw)
+                    raise UpstreamError(e2.code, message(detail2)[:1000], gw)
             raise UpstreamError(e.code, message(detail)[:1000], gw)
     except UpstreamError:
         raise

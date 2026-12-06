@@ -193,6 +193,11 @@ tr = json.loads(get("/api/traces/spans?limit=5")[1])
 checks.append(("traces: the log is read as spans", isinstance(tr.get("spans"), list) and isinstance(tr.get("days"), list)))
 checks.append(("observe and evals: their guides", all(g in guides for g in ("traces", "evals", "health"))))
 
+# the app carries its own copy of dgx-serve, whole (rackcopy.info() is None for a copy with a file missing or changed)
+ds = json.loads(get("/api/racks")[1]).get("dgx_serve") or {}
+checks.append(("deploy: the app's own copy of dgx-serve is whole", bool(ds.get("version")) and len(ds.get("short") or "") == 7
+               and (ds.get("files") or 0) > 50))
+
 for name, ok in checks:
     print("%-36s %s" % (name, "ok" if ok else "FAIL"))
 if not all(ok for _, ok in checks):

@@ -47,9 +47,13 @@ class TerminalTest(unittest.TestCase):
         self.assertIn("it's", text)
 
     def test_timeout(self):
-        text, err = term.run({"command": "sleep 5" if not term.WINDOWS else "Start-Sleep -Seconds 5", "timeout_s": 1})
+        import time
+        t0 = time.time()
+        cmd = "(sleep 30) & sleep 5" if not term.WINDOWS else "Start-Sleep -Seconds 5"
+        text, err = term.run({"command": cmd, "timeout_s": 1})
         self.assertTrue(err)
         self.assertIn("killed after 1s", text)
+        self.assertLess(time.time() - t0, 4.0)
 
     def test_the_tool_names_this_os_and_shell(self):
         desc = term.TOOLS[0]["description"]

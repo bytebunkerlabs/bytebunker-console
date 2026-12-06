@@ -267,6 +267,15 @@ def load_catalog(roots):
 
 
 # ---------------------------------------------------------------- plugins --
+def _inside_root(root, rel):
+    real_root = os.path.realpath(root)
+    full = os.path.realpath(os.path.join(real_root, str(rel)))
+    try:
+        return full if os.path.commonpath([real_root, full]) == real_root else None
+    except ValueError:
+        return None
+
+
 class Plugin:
     def __init__(self, name, root, manifest, warnings):
         self.name = name
@@ -276,13 +285,17 @@ class Plugin:
         self.author = manifest.get("author") or ""
         if isinstance(self.author, dict):
             self.author = self.author.get("name") or ""
-        # skills dir: explicit, else a conventional skills/ subdir
+        # skills dir: explicit, else a conventional skills/ subdir (must stay inside root)
         sd = manifest.get("skills")
         self.skills_dir = None
         if isinstance(sd, str):
-            self.skills_dir = os.path.join(root, sd)
+            safe_sd = _inside_root(root, sd)
+            if safe_sd is None:
+                warnings.append("%s: skills path %r escapes plugin root" % (name, sd))
+            else:
+                self.skills_dir = safe_sd
         elif os.path.isdir(os.path.join(root, "skills")):
-            self.skills_dir = os.path.join(root, "skills")
+            self.skills_dir = _inside_root(root, "skills")
         # mcp servers: inline map, or a referenced json file (Claude Code: .mcp.json)
         self.mcp_servers = {}
         m = manifest.get("mcp_servers") or manifest.get("mcpServers")
@@ -291,14 +304,18 @@ class Plugin:
         else:
             ref = m if isinstance(m, str) else (".mcp.json" if os.path.isfile(os.path.join(root, ".mcp.json")) else None)
             if ref:
-                try:
-                    with open(os.path.join(root, ref), encoding="utf-8") as f:
-                        doc = json.load(f)
-                    got = doc.get("mcpServers") or doc.get("mcp_servers") or doc
-                    if isinstance(got, dict):
-                        self.mcp_servers = got
-                except (OSError, ValueError) as e:
-                    warnings.append("%s: bad mcp file (%s)" % (name, e))
+                safe_ref = _inside_root(root, ref)
+                if safe_ref is None:
+                    warnings.append("%s: mcp file %r escapes plugin root" % (name, ref))
+                else:
+                    try:
+                        with open(safe_ref, encoding="utf-8") as f:
+                            doc = json.load(f)
+                        got = (doc.get("mcpServers") or doc.get("mcp_servers") or doc) if isinstance(doc, dict) else None
+                        if isinstance(got, dict):
+                            self.mcp_servers = got
+                    except (OSError, ValueError) as e:
+                        warnings.append("%s: bad mcp file (%s)" % (name, e))
         self.warnings = warnings
 
     def info(self, enabled, catalog=None):
@@ -320,7 +337,8 @@ def _plugin_manifest(root):
         if os.path.isfile(p):
             try:
                 with open(p, encoding="utf-8") as f:
-                    return json.load(f)
+                    doc = json.load(f)
+                return doc if isinstance(doc, dict) else None
             except (OSError, ValueError):
                 return None
     # a bare directory with a skills/ subdir is a valid, manifest-less plugin

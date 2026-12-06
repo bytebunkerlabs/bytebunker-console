@@ -270,6 +270,26 @@ class Telegram:
                 self._stop_evt.wait(backoff)
                 backoff = min(60, backoff * 2)
 
+    @staticmethod
+    def _is_group(chat, cid):
+        return (chat or {}).get("type") in ("group", "supergroup") or str(cid).startswith("-")
+
+    def _group_owner(self, cid, agent=None):
+        cid = str(cid)
+        if agent is None:
+            aid = self.chats().get(cid)
+            agent = self.d.store.get(aid) if aid else None
+        for c in (agent or {}).get("channels") or []:
+            if c.get("kind") == "telegram" and str(c.get("chat")) == cid and c.get("owner_id") is not None:
+                return str(c["owner_id"])
+        owners = self.d.state.get("owners", {}) or {}
+        if owners.get(cid) is not None:
+            return str(owners[cid])
+        seen = self.d.state.get("seen", {}) or {}
+        if (seen.get(cid) or {}).get("owner_id") is not None:
+            return str(seen[cid]["owner_id"])
+        return None
+
     def handle(self, update):
         if update.get("callback_query"):
             return self._callback(update["callback_query"])
@@ -279,19 +299,27 @@ class Telegram:
         chat = m.get("chat") or {}
         cid = str(chat.get("id"))
         who = (m.get("from") or {})
-        name = who.get("username") or " ".join(x for x in (who.get("first_name"), who.get("last_name")) if x) or str(who.get("id") or "")
+        uid = who.get("id")
+        name = who.get("username") or " ".join(x for x in (who.get("first_name"), who.get("last_name")) if x) or str(uid or "")
         text = (m.get("text") or m.get("caption") or "").strip()
+        word = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
         agent_id = self.chats().get(cid)
         if agent_id is None:
-            self._unknown(cid, chat, name, text)
+            self._unknown(cid, chat, name, text, uid=uid, word=word)
             return
         agent = self.d.store.get(agent_id)
         if agent is None:
             return
-        word = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
+        is_grp = self._is_group(chat, cid)
         if word == "/start":
+            if is_grp and uid is not None and self._group_owner(cid, agent) is None:
+                self.d.state.update(lambda d: d.setdefault("owners", {}).__setitem__(cid, uid))
             self._say(cid, "%s answers here. %s\n\nWrite what you want; /new starts a fresh conversation, /stop stops "
                            "what it is doing." % (agent["name"], agent["purpose"]))
+            return
+        is_owner = True if not is_grp else bool(uid is not None and self._group_owner(cid, agent) == str(uid))
+        if word in ("/new", "/stop") and not is_owner:
+            self._say(cid, "Only %s's owner can use %s here." % (agent["name"], word))
             return
         if word == "/new":
             self.d.new_thread(agent_id, cid)
@@ -314,12 +342,12 @@ class Telegram:
         if not text and not atts and not notes:
             return                              # a sticker, a join, a pin: nothing to ask
         text = "\n".join([text] + notes).strip() or "(see the attached file)"
-        self.d.ask(agent_id, text, source="telegram", trust="owner",
+        self.d.ask(agent_id, text, source="telegram", trust="owner" if is_owner else "untrusted",
                    reply={"kind": "telegram", "chat": cid, "message_id": m.get("message_id")},
                    attachments=atts or None, dedupe="telegram:%s:%s" % (cid, m.get("message_id")), dedupe_s=86400,
                    **{"from": name})
 
-    def _unknown(self, cid, chat, name, text):
+    def _unknown(self, cid, chat, name, text, uid=None, word=""):
         """A chat nobody bound: ignored, counted, and listed in the app so its owner can bind it."""
         now = time.time()
         first = [False]
@@ -336,6 +364,8 @@ class Telegram:
             rec.update(title=chat.get("title") or chat.get("username") or chat.get("first_name") or "", last=round(now),
                        count=int(rec.get("count") or 0) + 1, text=text[:80])
             rec["from"] = name
+            if word == "/start" and uid is not None and rec.get("owner_id") is None:
+                rec["owner_id"] = uid
         self.d.state.update(note)
         if first[0]:
             try:
@@ -343,7 +373,7 @@ class Telegram:
                                     why="a chat that is not bound to an agent")
             except Exception:   # noqa: BLE001
                 pass
-            if text.split()[0:1] == ["/start"]:
+            if word == "/start":
                 self._say(cid, "This chat is not connected to an agent yet. In the ByteBunker app, open Agents, "
                                "Channels, and bind chat %s to one." % cid)
             try:
@@ -454,7 +484,9 @@ class Telegram:
 
     def _callback(self, q):
         data = str(q.get("data") or "")
-        chat = str(((q.get("message") or {}).get("chat") or {}).get("id"))
+        msg_chat = (q.get("message") or {}).get("chat") or {}
+        chat = str(msg_chat.get("id"))
+        uid = (q.get("from") or {}).get("id")
         parts = data.split(":")
         answer = "This is not something to answer here."
         if len(parts) == 3 and parts[0] == "ap" and parts[2] in ("allow", "deny"):
@@ -462,6 +494,8 @@ class Telegram:
                 rec = self._sent.get(parts[1])
             if rec is None or rec[0] != chat or chat not in self.chats():
                 answer = "Already answered, or it was not asked here."
+            elif self._is_group(msg_chat, chat) and (uid is None or self._group_owner(chat) != str(uid)):
+                answer = "Only this agent's owner can answer this."
             else:
                 done = self.d.approvals.answer(parts[1], parts[2], by="telegram:" + chat)
                 answer = ("Allowed." if parts[2] == "allow" else "Not allowed.") if done else "Already answered."

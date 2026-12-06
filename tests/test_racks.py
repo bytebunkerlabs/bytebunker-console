@@ -3,14 +3,18 @@ key. A stand-in ssh plays sshd: the app's key reaches only its forced
 command (`rack remote --app <name>`), your own ssh can be made to want a
 password or to time out, and `ssh -G` resolves to this machine, where a fake
 engine (with a key) and a fake monitor (with a token) answer."""
+import base64
+import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -43,6 +47,8 @@ if [ -n "$key" ]; then
   SSH_ORIGINAL_COMMAND="$*" exec "$R" remote --app "$app"
 fi
 [ -f "$F/password-only" ] && { echo "$target: Permission denied (publickey,password)." >&2; exit 255; }
+# a line that damages what is sent: stdin passes through the program a test puts at $F/garble
+[ -x "$F/garble" ] && { "$F/garble" 2>/dev/null | HOME="$F/home" /bin/sh -c "$*"; exit $?; }
 HOME="$F/home" exec /bin/sh -c "$*"
 '''
 
@@ -51,7 +57,20 @@ F=__F__
 case "$1" in
   install) mkdir -p "$HOME/.local/bin"; ln -sf "$(cd "$(dirname "$0")" && pwd)/rack" "$HOME/.local/bin/rack"; echo "installed: $HOME/.local/bin/rack" ;;
   init) echo "box: a DGX Spark, ready to serve" ;;
-  version) echo "rack 1.0.0-test" ;;
+  version)
+    # as dgx-serve does: a copy (a VENDOR.json and no .git beside the real file) says which commit it is.
+    # A test makes it fail ($F/version-fails), or answer as a git checkout would ($F/checkout-says).
+    [ -f "$F/version-fails" ] && { echo "rack: cannot read its own files" >&2; exit 1; }
+    D=$(python3 -c 'import os, sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' "$0")
+    if [ "$2" = --json ] && [ -e "$D/.git" ] && [ -f "$F/checkout-says" ]; then
+      cat "$F/checkout-says"
+    elif [ "$2" = --json ] && [ -f "$D/VENDOR.json" ] && [ ! -e "$D/.git" ]; then
+      c=$(sed -n 's/^ *"commit": *"\([0-9a-f]\{7\}\)[0-9a-f]*".*/\1/p' "$D/VENDOR.json" | head -1)
+      t=$(sed -n 's/^ *"commit_time": *\([0-9][0-9]*\).*/\1/p' "$D/VENDOR.json" | head -1)
+      echo "{\"schema\":1,\"version\":\"1.0.0-test\",\"commit\":\"$c\",\"commit_time\":${t:-null},\"copy\":true,\"json_schema\":1}"
+    else
+      echo "rack 1.0.0-test"
+    fi ;;
   up) echo "serving $2 here: healthy" ;;
   platform) echo '{"schema":1,"platform":"mac","description":"Mac (test)","supported":true,"model_budget_mb":8192}' ;;
   recipes) echo '{"schema":1,"here":"mac","budget_mb":8192,"recipes":[{"name":"qwen3-8b","layout":"v2","location":"/r/qwen3-8b","model":"Qwen/Qwen3-8B","platforms":["mac","dgx"],"variants":{"mac":{"file":"/r/qwen3-8b/mac.env","engine":"llamacpp","weights_gb":5.0,"fits":true}}},{"name":"big","layout":"v2","model":"org/Big","platforms":["dgx"],"variants":{"dgx":{"file":"/r/big/dgx.env"}}}]}' ;;
@@ -75,6 +94,7 @@ case "$1" in
     [ "$1" = rack ] && shift
     case "$*" in
       "pair --json") exec "$0" pair --json ;;
+      "version --json") exec "$0" version --json ;;
       "nodes --json") echo '{"schema":1,"nodes":[{"name":"box","role":"head"},{"name":"w1","ssh":"w1","role":"worker"}]}' ;;
       "recipes --json") echo '{"schema":1,"here":"dgx","recipes":[{"name":"qwen3-8b","layout":"v2","model":"Qwen/Qwen3-8B","platforms":["dgx"],"variants":{"dgx":{"file":"/r/qwen3-8b/dgx.env"}}}]}' ;;
       status) echo "serving"; echo "  qwen3-8b (Qwen/Qwen3-8B) with vllm under docker on box, since now" ;;
@@ -87,6 +107,9 @@ case "$1" in
   *) echo "unknown command: $1" >&2; exit 1 ;;
 esac
 '''
+
+
+BASE64_LINE = re.compile(r"^[A-Za-z0-9+/=]{40,}$")       # a line of the packed copy (they are 76 long), should one ever be shown
 
 
 def clean_path():
@@ -104,6 +127,30 @@ def script(path, body):
     with open(path, "w") as f:
         f.write(body)
     os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
+
+
+def make_copy(dest, files, commit="1" * 40, version="1.0.0-test", commit_time=1000):
+    """A stand-in for the app's copy of dgx-serve: files {path: (text, "755" or "644")} and their VENDOR.json."""
+    import rackcopy
+    listed = {}
+    for rel, (body, mode) in files.items():
+        path = os.path.join(dest, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(body)
+        os.chmod(path, int(mode, 8))
+        listed[rel] = {"mode": mode, "sha256": hashlib.sha256(body.encode()).hexdigest(), "size": len(body.encode())}
+    with open(os.path.join(dest, rackcopy.NAME), "w") as f:                 # laid out as scripts/vendor_dgx_serve.py writes it
+        json.dump({"source": rackcopy.SOURCE, "commit": commit, "version": version, "files": listed,
+                   "tree": rackcopy.tree_hash(listed), "commit_time": commit_time}, f, indent=1, sort_keys=True)
+    assert rackcopy.verify(dest) == [], rackcopy.verify(dest)
+    return dest
+
+
+def no_downloads(bindir, log):
+    """git and curl that only write down that they were called: an install from the copy asks for neither."""
+    for name in ("git", "curl"):
+        script(os.path.join(bindir, name), '#!/bin/sh\necho "%s $*" >> %s\nexit 1\n' % (name, shlex.quote(log)))
 
 
 @unittest.skipIf(sys.platform == "win32", "the stand-in ssh and rack are POSIX shell")
@@ -178,13 +225,15 @@ class AddARack(unittest.TestCase):
                            until=lambda fr: json.loads(fr[-1]["data"]).get("phase") == "done")
         self.assertIn("serving qwen3-8b: healthy", [json.loads(x["data"]).get("line") for x in out])
         app = r["rack"]["app"]
-        self.assertEqual(text(os.path.join(self.f, "remote.log")).splitlines(),
-                         ["%s rack %s" % (app, c) for c in ("recipes --json", "status", "platform --json", "version --json",
-                                                             "recipes show qwen3-8b", "up qwen3-8b",
-                                                             # after serving, its monitor (for Cluster), started when it is not running
-                                                             "monitor status", "monitor up",
-                                                             # and what it says now, so that monitor joins Cluster
-                                                             "pair --json")])
+        got_log = text(os.path.join(self.f, "remote.log")).splitlines()
+        self.assertEqual([got_log[0]] + sorted(got_log[1:4]) + got_log[4:],
+                         ["%s rack recipes --json" % app]
+                         + sorted("%s rack %s" % (app, c) for c in ("status", "platform --json", "version --json"))
+                         + ["%s rack %s" % (app, c) for c in ("recipes show qwen3-8b", "up qwen3-8b",
+                                                              # after serving, its monitor (for Cluster), started when it is not running
+                                                              "monitor status", "monitor up",
+                                                              # and what it says now, so that monitor joins Cluster
+                                                              "pair --json")])
         # after pairing, ssh only ever went as the app, with nothing else offered
         calls = [l for l in text(os.path.join(self.f, "ssh.log")).splitlines() if not l.startswith("-G")]
         self.assertTrue(all("IdentitiesOnly=yes" in c and "IdentityAgent=none" in c and "ControlPath=none" in c
@@ -293,6 +342,330 @@ class AddARack(unittest.TestCase):
         self.assertEqual(len(self.keys()), 1)
         again = [x.get("line") for x in self.install("you@box")]     # a second time: it is there already
         self.assertIn("dgx-serve is here already: rack 1.0.0-test", again)
+
+    def the_rack(self):
+        sub = lambda t: t.replace("__F__", self.f).replace("__EPORT__", str(self.eng.port)) \
+            .replace("__MPORT__", self.mon.url.rsplit(":", 1)[1])
+        return sub(RACK)
+
+    def carrying(self, copy):
+        """The app again, carrying this copy of dgx-serve ("off": none)."""
+        self.srv.stop()
+        self.srv = Server(os.path.join(self.f, "data"), {}, keep_config=True, env={
+            "PATH": os.path.join(self.f, "bin") + os.pathsep + clean_path(), "BYTEBUNKER_DGX_SERVE_COPY": copy})
+
+    def copy_server(self):
+        """The machine has no rack; the app carries a copy (the stand-in rack and one more file)."""
+        copy = make_copy(os.path.join(self.f, "copy"), {"rack": (self.the_rack(), "755"), "lib/common.sh": ("RACK_VERSION=1.0.0-test\n", "644"),
+                                                        "lib/old.sh": ("gone in the next\n", "644")})
+        os.remove(os.path.join(self.f, "bin", "rack"))
+        no_downloads(os.path.join(self.f, "bin"), os.path.join(self.f, "downloads.log"))
+        self.carrying(copy)
+        return copy
+
+    def update(self, name="box"):
+        frames = self.srv.sse("/api/racks", method="POST", body={"action": "update", "name": name}, timeout=60,
+                              until=lambda fr: json.loads(fr[-1]["data"]).get("phase") == "done")
+        return [json.loads(x["data"]) for x in frames]
+
+    def stands(self):
+        st, d = self.srv.request("GET", "/api/rack?rack=box")
+        self.assertEqual(st, 200, d)
+        return d["dgx_serve"]
+
+    def test_a_machine_behind_the_apps_copy_is_marked_and_update_brings_it_level(self):
+        import rackcopy
+        self.copy_server()
+        got = self.found(self.install("you@box"))
+        self.srv.request("POST", "/api/racks", {"action": "save", "pairing": got["pairing"]})
+        there = os.path.join(self.f, "home", "dgx-serve")
+        s = self.stands()
+        self.assertEqual((s["state"], s["can_update"], s["there"], s["here"]), ("same", False, "1.0.0-test 1111111", "1.0.0-test 1111111"), s)
+        st, r = self.srv.request("POST", "/api/racks", {"action": "update", "name": "box"})
+        self.assertEqual(st, 409, r)
+        self.assertTrue(r["error"].startswith("dgx-serve on box is already the one this app carries (1.0.0-test 1111111)"), r)
+        self.assertIn("bb deploy update --again", r["error"])
+        with open(os.path.join(there, ".env"), "w") as f:                                   # the machine's own settings
+            f.write("HF_CACHE=/data\n")
+
+        # the app is updated and carries a newer dgx-serve: the machine is behind, and says so
+        newer = make_copy(os.path.join(self.f, "copy2"), {"rack": (self.the_rack() + "# two\n", "755"),
+                                                          "lib/common.sh": ("RACK_VERSION=1.0.0-test\n", "644"),
+                                                          "py/new.py": ("x = 1\n", "644")}, commit="2" * 40, commit_time=2000)
+        self.carrying(newer)
+        s = self.stands()
+        self.assertEqual((s["state"], s["can_update"]), ("older", True), s)
+        self.assertEqual(s["note"], "older than the copy this app carries (1.0.0-test 2222222)")
+        frames = self.update()
+        lines = [x.get("line") for x in frames if x.get("line")]
+        self.assertEqual(frames[-1]["exit"], 0, frames)
+        self.assertEqual([x["error"] for x in frames if x.get("error")], [])
+        self.assertEqual(next(x["updated"] for x in frames if x.get("updated")), {"rack": "box", "to": "1.0.0-test 2222222"})
+        self.assertIn("updating it to dgx-serve 1.0.0-test 2222222, from the copy this app carries", lines)
+        self.assertIn("there now: rack 1.0.0-test, in %s" % os.path.realpath(there), lines)
+        self.assertEqual([l for l in lines if "BB_" in l or BASE64_LINE.match(l)], [])
+        # git was asked one thing only, whether it keeps that folder; nothing was fetched
+        asked = text(os.path.join(self.f, "downloads.log")).splitlines()
+        self.assertEqual(asked, ["git -C %s ls-files --error-unmatch rack" % os.path.realpath(there)])
+        self.assertEqual(rackcopy.manifest(there)["commit"], "2" * 40)
+        self.assertEqual(rackcopy.verify(there), [".env is not in VENDOR.json"])            # the copy, and what was theirs
+        self.assertEqual(text(os.path.join(there, ".env")), "HF_CACHE=/data\n")
+        self.assertFalse(os.path.exists(os.path.join(there, "lib", "old.sh")))
+        s = self.stands()                                                                   # asked again, not remembered
+        self.assertEqual((s["state"], s["can_update"]), ("same", False), s)
+        self.assertEqual(len(self.keys()), 1)                                               # still paired, with the same key
+
+        # an app that is itself behind does not take the machine back
+        self.carrying(os.path.join(self.f, "copy"))
+        s = self.stands()
+        self.assertEqual((s["state"], s["can_update"]), ("newer", False), s)
+        st, r = self.srv.request("POST", "/api/racks", {"action": "update", "name": "box"})
+        self.assertEqual(st, 409, r)
+        self.assertIn("newer than the copy this app carries (1.0.0-test 1111111): update this app", r["error"])
+        self.assertEqual(rackcopy.manifest(there)["commit"], "2" * 40)
+
+    def paired_copy(self):
+        """box, installed from the app's copy (commit 1111111, time 1000) and paired; the folder it is in."""
+        self.copy_server()
+        got = self.found(self.install("you@box"))
+        self.srv.request("POST", "/api/racks", {"action": "save", "pairing": got["pairing"]})
+        return os.path.join(self.f, "home", "dgx-serve")
+
+    def newer_copy(self, name="copy2"):
+        return make_copy(os.path.join(self.f, name), {"rack": (self.the_rack() + "# two\n", "755")}, commit="2" * 40, commit_time=2000)
+
+    def test_update_leaves_a_git_checkout_alone(self):
+        import rackcopy
+        there = self.paired_copy()
+        self.carrying(self.newer_copy())
+        os.makedirs(os.path.join(there, ".git"))                                           # somebody's working folder
+        # the machine says nothing about itself ("rack 1.0.0-test"): this app does not know, and the machine refuses
+        s = self.stands()
+        self.assertEqual((s["state"], s["can_update"]), ("unknown", True), s)
+        frames = self.update()
+        self.assertEqual([x["error"] for x in frames if x.get("error")],
+                         ["dgx-serve in %s is a git checkout: update it there with git pull" % os.path.realpath(there)])
+        self.assertNotEqual(frames[-1]["exit"], 0)
+        self.assertEqual(rackcopy.manifest(there)["commit"], "1" * 40)                      # untouched
+        self.assertTrue(os.path.exists(os.path.join(there, "lib", "old.sh")))
+        # the machine says it is a checkout: this app does not even try
+        with open(os.path.join(self.f, "checkout-says"), "w") as f:
+            f.write('{"schema":1,"version":"1.0.0-test","commit":"c0ffee1","commit_time":500,"copy":false,"json_schema":1}\n')
+        self.carrying(os.path.join(self.f, "copy2"))                                        # (a fresh look, not a remembered one)
+        s = self.stands()
+        self.assertEqual((s["state"], s["can_update"]), ("checkout", False), s)
+        self.assertEqual(s["note"], "a git checkout, older than the copy this app carries: it is updated there, with git pull")
+        open(os.path.join(self.f, "ssh.log"), "w").close()
+        st, r = self.srv.request("POST", "/api/racks", {"action": "update", "name": "box"})
+        self.assertEqual(st, 409, r)
+        self.assertEqual(r["error"], "dgx-serve on box is a git checkout, older than the copy this app carries: it is updated there, with git pull")
+        self.assertNotIn("BB_UNPACK", text(os.path.join(self.f, "ssh.log")))                # nothing was even sent
+        # no .git in the folder itself, but git keeps its files (the folder sits inside a larger repository)
+        shutil.rmtree(os.path.join(there, ".git"))
+        os.remove(os.path.join(self.f, "checkout-says"))
+        script(os.path.join(self.f, "bin", "git"), '#!/bin/sh\ncase "$*" in *"ls-files --error-unmatch rack") exit 0;; esac\nexit 1\n')
+        self.carrying(os.path.join(self.f, "copy2"))
+        self.assertEqual(self.stands()["state"], "older")
+        frames = self.update()
+        self.assertEqual([x["error"] for x in frames if x.get("error")],
+                         ["dgx-serve in %s is a git checkout: update it there with git pull" % os.path.realpath(there)])
+        self.assertEqual(rackcopy.manifest(there)["commit"], "1" * 40)
+
+    def test_update_of_a_name_this_app_does_not_know_and_with_no_copy(self):
+        self.paired_copy()
+        st, r = self.srv.request("POST", "/api/racks", {"action": "update", "name": "nope"})
+        self.assertEqual((st, r["error"]), (404, "no machine named 'nope'"))
+        self.carrying("off")
+        st, r = self.srv.request("POST", "/api/racks", {"action": "update", "name": "box"})
+        self.assertEqual(st, 409, r)
+        self.assertIn("carries no copy of dgx-serve", r["error"])
+        st, d = self.srv.request("GET", "/api/rack?rack=box")
+        self.assertEqual(d["dgx_serve"]["state"], "none")
+
+    def test_a_machine_that_cannot_be_asked_is_not_updated(self):
+        # not knowing is not a go: the app is the one behind here, and every way of not hearing so must stop it
+        import rackcopy
+        there = self.paired_copy()
+        self.carrying(self.newer_copy())
+        self.assertEqual(self.update()[-1]["exit"], 0)                                     # the machine: 2222222, time 2000
+        self.carrying(os.path.join(self.f, "copy"))                                         # this app: 1111111, time 1000
+        self.assertEqual(self.stands()["state"], "newer")
+
+        def refused(why):
+            open(os.path.join(self.f, "ssh.log"), "w").close()
+            st, r = self.srv.request("POST", "/api/racks", {"action": "update", "name": "box"})
+            self.assertNotIn("BB_UNPACK", text(os.path.join(self.f, "ssh.log")), why)       # nothing was sent
+            self.assertEqual(rackcopy.manifest(there)["commit"], "2" * 40, why)
+            return st, r
+
+        st, r = refused("it answers")
+        self.assertEqual(st, 409, r)
+        open(os.path.join(self.f, "version-fails"), "w").close()                            # rack fails with nothing on stdout
+        st, r = refused("rack version fails")
+        self.assertEqual(st, 502, r)
+        self.assertIn("box did not say what its dgx-serve is, so nothing was sent: rack: cannot read its own files", r["error"])
+        os.remove(os.path.join(self.f, "version-fails"))
+        kept = text(os.path.join(self.f, "authorized_keys"))
+        open(os.path.join(self.f, "authorized_keys"), "w").close()                          # the machine no longer takes this app's key
+        st, r = refused("the key is not accepted")
+        self.assertEqual(st, 502, r)
+        self.assertIn("Permission denied", r["error"])
+        with open(os.path.join(self.f, "authorized_keys"), "w") as f:
+            f.write(kept)
+        open(os.path.join(self.f, "down"), "w").close()                                     # the machine is off
+        st, r = refused("the machine is off")
+        self.assertEqual(st, 502, r)
+        os.remove(os.path.join(self.f, "down"))
+        # the same machine as a rack from before pairing (reached with your own ssh, in its folder): asked all the same
+        self.srv.stop()
+        cfg = json.loads(text(self.srv.cfg))
+        cfg["racks"] = [{"name": "old", "ssh": "you@box", "dir": there, "paired": False}]
+        with open(self.srv.cfg, "w") as f:
+            json.dump(cfg, f)
+        self.srv = Server(os.path.join(self.f, "data"), {}, keep_config=True, env={
+            "PATH": os.path.join(self.f, "bin") + os.pathsep + clean_path(), "BYTEBUNKER_DGX_SERVE_COPY": os.path.join(self.f, "copy")})
+        open(os.path.join(self.f, "ssh.log"), "w").close()
+        st, r = self.srv.request("POST", "/api/racks", {"action": "update", "name": "old"})
+        self.assertEqual(st, 409, r)
+        self.assertIn("newer than the copy this app carries (1.0.0-test 1111111): update this app", r["error"])
+        self.assertNotIn("BB_UNPACK", text(os.path.join(self.f, "ssh.log")))
+        self.assertEqual(rackcopy.manifest(there)["commit"], "2" * 40)
+
+    def test_the_machine_itself_refuses_an_older_copy(self):
+        # should this app be told the wrong thing, the machine still holds the line: it reads its own VENDOR.json
+        import rackcopy
+        there = self.paired_copy()
+        self.carrying(self.newer_copy())
+        self.assertEqual(self.update()[-1]["exit"], 0)
+        self.carrying(os.path.join(self.f, "copy"))
+        m = rackcopy.manifest(there)
+        # to this app's key the machine "says" it is older than it is
+        script(os.path.join(self.f, "bin", "rack"), "#!/bin/sh\n[ \"$1\" = remote ] && { echo '{\"version\":\"1.0.0-test\",\"commit\":\"0000000\","
+               "\"commit_time\":1,\"copy\":true}'; exit 0; }\nexec %s \"$@\"\n" % shlex.quote(os.path.join(there, "rack")))
+        self.assertEqual(self.stands()["state"], "older")
+        frames = self.update()
+        self.assertEqual([x["error"] for x in frames if x.get("error")],
+                         ["dgx-serve here is newer than the copy this app carries: nothing was changed (update the app)"])
+        self.assertNotEqual(frames[-1]["exit"], 0)
+        self.assertEqual(rackcopy.manifest(there), m)
+        self.assertEqual(rackcopy.verify(there), [])
+
+    def test_the_same_copy_again_mends_a_damaged_machine(self):
+        import rackcopy
+        there = self.paired_copy()
+        os.remove(os.path.join(there, "lib", "common.sh"))                                  # lost, and VENDOR.json still names the commit
+        self.assertEqual(self.stands()["state"], "same")
+        st, r = self.srv.request("POST", "/api/racks", {"action": "update", "name": "box"})
+        self.assertEqual(st, 409, r)
+        frames = self.srv.sse("/api/racks", method="POST", body={"action": "update", "name": "box", "again": True}, timeout=60,
+                              until=lambda fr: json.loads(fr[-1]["data"]).get("phase") == "done")
+        self.assertEqual(json.loads(frames[-1]["data"])["exit"], 0, frames)
+        self.assertEqual(rackcopy.verify(there), [])
+        self.assertTrue(os.path.exists(os.path.join(there, "lib", "common.sh")))
+
+    def test_a_damaged_copy_in_the_app_is_said_and_nothing_is_downloaded(self):
+        copy = self.copy_server()
+        with open(os.path.join(copy, "lib", "common.sh"), "a") as f:
+            f.write("# changed after it was made\n")
+        self.carrying(copy)
+        frames = self.install("you@box")
+        errs = [x["error"] for x in frames if x.get("error")]
+        self.assertEqual(errs, ["this ByteBunker's own copy of dgx-serve is damaged (lib/common.sh was changed): install ByteBunker again"], frames)
+        self.assertNotEqual(frames[-1]["exit"], 0)
+        self.assertFalse(os.path.exists(os.path.join(self.f, "downloads.log")))            # not quietly fetched from somewhere else
+        self.assertFalse(os.path.exists(os.path.join(self.f, "home", "dgx-serve")))
+        st, d = self.srv.request("GET", "/api/racks")
+        self.assertIsNone(d["dgx_serve"])
+        st, r = self.srv.request("POST", "/api/racks", {"action": "update", "name": "local"})
+        self.assertEqual(st, 409, r)
+        self.assertIn("own copy of dgx-serve is damaged (lib/common.sh was changed)", r["error"])
+        os.remove(os.path.join(copy, "VENDOR.json"))                                        # a folder with no list at all: damaged too
+        self.carrying(copy)
+        errs = [x["error"] for x in self.install("you@box") if x.get("error")]
+        self.assertEqual(errs, ["this ByteBunker's own copy of dgx-serve is damaged (VENDOR.json is missing or cannot be read): install ByteBunker again"])
+        self.assertFalse(os.path.exists(os.path.join(self.f, "downloads.log")))
+
+    def test_bb_updates_a_machine(self):
+        self.paired_copy()
+        self.carrying(self.newer_copy())
+        r = self.bb("deploy", "update", "--rack", "box")                                    # nobody to ask: it does not go ahead
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertIn("dgx-serve on box (1.0.0-test 1111111) becomes 1.0.0-test 2222222; what it serves keeps running. Rerun with --yes", r.stderr)
+        r = self.bb("deploy", "update", "--yes")                                            # no --rack: the first machine, as every bb deploy
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "dgx-serve on box is now 1.0.0-test 2222222")
+        r = self.bb("deploy", "update", "--rack", "box", "--yes")                           # again: nothing to do, and it says how
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("already the one this app carries", r.stderr)
+        self.assertIn("bb deploy update --again", r.stderr)
+        r = self.bb("deploy", "update", "--rack", "box", "--yes", "--again")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "dgx-serve on box is now 1.0.0-test 2222222")
+
+    def test_install_over_ssh_from_the_apps_own_copy(self):
+        import rackcopy
+        copy = self.copy_server()
+        frames = self.install("you@box")
+        lines = [x.get("line") for x in frames if x.get("line")]
+        there = os.path.join(self.f, "home", "dgx-serve")
+        self.assertIn("putting dgx-serve 1.0.0-test 1111111 into %s, from the copy this app carries" % there, lines)
+        self.assertIn("box: a DGX Spark, ready to serve", lines)
+        self.assertEqual([x["error"] for x in frames if x.get("error")], [])
+        self.assertEqual(frames[-1]["exit"], 0, frames)
+        self.assertFalse(os.path.exists(os.path.join(self.f, "downloads.log")))            # nothing was downloaded
+        self.assertEqual([l for l in lines if "BB_" in l or BASE64_LINE.match(l)], [])       # the hand-over is not shown
+        # what is there is the copy, file for file, and it says which commit it is
+        self.assertEqual(rackcopy.verify(there), [])
+        self.assertEqual(rackcopy.manifest(there)["commit"], rackcopy.manifest(copy)["commit"])
+        self.assertTrue(os.access(os.path.join(there, "rack"), os.X_OK))
+        self.assertFalse(os.access(os.path.join(there, "lib", "common.sh"), os.X_OK))
+        self.assertEqual(os.path.realpath(os.path.join(self.f, "home", ".local", "bin", "rack")),
+                         os.path.realpath(os.path.join(there, "rack")))
+        got = self.found(self.pair())                                                       # and it pairs
+        self.assertEqual(got["engine"]["url"], "http://127.0.0.1:%d" % self.eng.port)
+        again = [x.get("line") for x in self.install("you@box")]                            # a second time: it is there already
+        self.assertIn("dgx-serve is here already: rack 1.0.0-test", again)
+
+    def test_a_copy_damaged_on_the_way_installs_nothing(self):
+        self.copy_server()
+        # every A becomes B on the way, line by line, up to the end of what was sent
+        script(os.path.join(self.f, "garble"), "#!%s\nimport sys\nfor line in sys.stdin:\n    sys.stdout.write(line.replace('A', 'B'))\n"
+               "    sys.stdout.flush()\n    if line.strip() == 'BB_COPY_END':\n        break\n" % sys.executable)
+        frames = self.install("you@box")
+        errs = [x["error"] for x in frames if x.get("error")]
+        self.assertEqual(errs, ["the copy is not the one this app sent: nothing was changed"], frames)
+        self.assertNotEqual(frames[-1]["exit"], 0)
+        self.assertFalse(os.path.exists(os.path.join(self.f, "home", "dgx-serve")))
+        self.assertFalse(os.path.exists(os.path.join(self.f, "home", ".local", "bin", "rack")))
+        os.remove(os.path.join(self.f, "garble"))                                           # a good line: it goes in
+        self.assertEqual(self.install("you@box")[-1]["exit"], 0)
+
+    def test_a_source_named_by_hand_is_downloaded_not_copied(self):
+        import racks
+        old = dict(os.environ)
+        try:
+            os.environ["BYTEBUNKER_DGX_SERVE_COPY"] = make_copy(os.path.join(self.f, "c2"), {"rack": ("#!/bin/sh\n", "755")})
+            os.environ.pop("BYTEBUNKER_DGX_SERVE_GIT", None)
+            os.environ.pop("BYTEBUNKER_DGX_SERVE_TARBALL", None)
+            plan = racks.install_plan(None, racks.LOCAL)
+            self.assertEqual((plan["copy"]["version"], plan["copy"]["short"]), ("1.0.0-test", "1111111"))
+            self.assertEqual(list(plan["answers"]), ["BB_WANT_COPY"])
+            self.assertTrue(plan["answers"]["BB_WANT_COPY"].endswith("\nBB_COPY_END\n"))
+            self.assertIn("BB_COPY=", plan["argv"][-1])
+            for name in ("BYTEBUNKER_DGX_SERVE_GIT", "BYTEBUNKER_DGX_SERVE_TARBALL"):
+                os.environ[name] = "https://example.invalid/x"
+                plan = racks.install_plan(None, racks.LOCAL)
+                self.assertEqual((plan["copy"], plan["answers"]), (None, None), name)
+                self.assertNotIn("BB_COPY=", plan["argv"][-1])
+                self.assertIn("https://example.invalid/x", plan["argv"][-1])
+                del os.environ[name]
+            os.environ["BYTEBUNKER_DGX_SERVE_COPY"] = "off"                                 # no copy: GitHub, as before
+            plan = racks.install_plan(None, racks.LOCAL)
+            self.assertEqual((plan["copy"], plan["answers"]), (None, None))
+            self.assertIn(racks.DGX_SERVE_GIT, plan["argv"][-1])
+        finally:
+            os.environ.clear()
+            os.environ.update(old)
 
     def test_install_says_what_is_missing(self):
         os.remove(os.path.join(self.f, "bin", "rack"))
@@ -403,6 +776,327 @@ class AddARack(unittest.TestCase):
         self.assertEqual((cfg["racks"], cfg["gateways"], cfg["monitors"]), ([], [], []))
 
 
+@unittest.skipIf(sys.platform == "win32", "the unpacking runs on the machine that serves: Linux, a Mac, or WSL")
+class Unpack(unittest.TestCase):
+    """racks.UNPACK_PY, the few lines that run on the machine: what was sent is checked before anything is written."""
+
+    def setUp(self):
+        self.f = tempfile.mkdtemp()                      # the machine: everything the unpacking could reach
+        self.src = tempfile.mkdtemp()                    # the app's side: the copies it packs
+        self.dest = os.path.join(self.f, "home", "dgx-serve")
+
+    def tearDown(self):
+        shutil.rmtree(self.f, ignore_errors=True)
+        shutil.rmtree(self.src, ignore_errors=True)
+
+    def packed(self, files, **kw):
+        import rackcopy
+        return rackcopy.pack(make_copy(tempfile.mkdtemp(dir=self.src), files, **kw))
+
+    def unpack(self, data, sha, end=True, feed=None, keep=None):
+        import racks
+        import rackcopy
+        feed = base64.encodebytes(data).decode() if feed is None else feed
+        return subprocess.run([sys.executable, "-c", racks.UNPACK_PY, self.dest, sha, ",".join(keep or rackcopy.KEEP)],
+                              input=feed + (racks.COPY_END + "\n" if end else ""), capture_output=True, text=True, timeout=60)
+
+    def tree(self):
+        """Everything under the test's folder: what is there, and what each file or link holds."""
+        out = {}
+        for base, dirs, names in os.walk(self.f):
+            for n in dirs + names:
+                path = os.path.join(base, n)
+                rel = os.path.relpath(path, self.f)
+                if os.path.islink(path):
+                    out[rel] = "link to " + os.readlink(path)
+                elif os.path.isfile(path):
+                    out[rel] = text(path)
+                else:
+                    out[rel] = "folder"
+        return out
+
+    def refused(self, r, why):
+        self.assertEqual((r.returncode, r.stderr), (5, ""), r.stdout)
+        self.assertEqual(r.stdout.strip().splitlines(), ["BB_ERR " + why])
+
+    V1 = {"rack": ("#!/bin/sh\necho one\n", "755"), "lib/old.sh": ("gone in the next\n", "644"), "lib/common.sh": ("V=1\n", "644"),
+          "recipes/a/dgx.env": ("A=1\n", "644")}
+    V2 = {"rack": ("#!/bin/sh\necho two\n", "755"), "lib/common.sh": ("V=2\n", "644"), "py/new.py": ("x = 1\n", "644"),
+          "recipes/a/dgx.env": ("A=2\n", "644")}
+
+    def first(self):
+        data, sha = self.packed(self.V1)
+        r = self.unpack(data, sha)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+
+    def second(self, **kw):
+        data, sha = self.packed(self.V2, commit="2" * 40, commit_time=2000)
+        return self.unpack(data, sha, **kw)
+
+    def test_a_newer_copy_over_an_older_one(self):
+        import rackcopy
+        self.first()
+        self.assertEqual(rackcopy.verify(self.dest), [])
+        with open(os.path.join(self.dest, ".env"), "w") as f:                               # what the machine's owner keeps there
+            f.write("HF_CACHE=/data\n")
+        os.makedirs(os.path.join(self.dest, "recipes", "mine"))
+        with open(os.path.join(self.dest, "recipes", "mine", "model.env"), "w") as f:
+            f.write("MODEL=x\n")
+        r = self.second()
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+        self.assertEqual(rackcopy.manifest(self.dest)["commit"], "2" * 40)
+        self.assertFalse(os.path.exists(os.path.join(self.dest, "lib", "old.sh")))          # the older copy's, and not the newer's
+        self.assertTrue(os.path.isdir(os.path.join(self.dest, "lib")))                       # a folder that still holds something stays
+        self.assertEqual(text(os.path.join(self.dest, "rack")), "#!/bin/sh\necho two\n")
+        self.assertEqual(text(os.path.join(self.dest, ".env")), "HF_CACHE=/data\n")          # theirs: left alone
+        self.assertEqual(text(os.path.join(self.dest, "recipes", "mine", "model.env")), "MODEL=x\n")
+        self.assertEqual(rackcopy.verify(self.dest), [".env is not in VENDOR.json", "recipes/mine/model.env is not in VENDOR.json"])
+        self.assertEqual([n for n in self.tree() if n.endswith((".bbnew", ".bbold"))], [])
+
+    def test_what_is_not_the_copy_that_was_sent_writes_nothing(self):
+        data, sha = self.packed({"rack": ("#!/bin/sh\n", "755")})
+        before = self.tree()
+        for r, why in ((self.unpack(data, "0" * 64), "the copy is not the one this app sent: nothing was changed"),
+                       (self.unpack(data[:-20], sha), "the copy is not the one this app sent: nothing was changed"),
+                       (self.unpack(data, sha, end=False), "the copy stopped before its end: nothing was changed"),
+                       (self.unpack(data, sha, feed="not base64 at all !!\n"), "the copy is not the one this app sent: nothing was changed"),
+                       (self.unpack(data, sha, feed=""), "the copy is not the one this app sent: nothing was changed")):
+            self.refused(r, why)
+            self.assertEqual(self.tree(), before, why)
+
+    def test_a_file_that_would_leave_the_folder_is_refused(self):
+        import gzip
+        import io
+        import tarfile
+        before = self.tree()
+        for name, kind in (("../outside", tarfile.REGTYPE), ("/tmp/bb-outside", tarfile.REGTYPE), ("lib/../../x", tarfile.REGTYPE),
+                           ("lib/link", tarfile.SYMTYPE), ("lib/dir/", tarfile.DIRTYPE), (".env", tarfile.REGTYPE),
+                           ("elsewhere/x.sh", tarfile.REGTYPE)):
+            buf = io.BytesIO()
+            with gzip.GzipFile(fileobj=buf, mode="wb", mtime=0) as gz, tarfile.open(fileobj=gz, mode="w") as tar:
+                ok = tarfile.TarInfo("rack")
+                ok.size = 3
+                tar.addfile(ok, io.BytesIO(b"ok\n"))
+                ti = tarfile.TarInfo(name)
+                ti.type = kind
+                ti.linkname = "/etc/passwd" if kind == tarfile.SYMTYPE else ""
+                ti.size = 2 if kind == tarfile.REGTYPE else 0
+                tar.addfile(ti, io.BytesIO(b"x\n") if kind == tarfile.REGTYPE else None)
+            data = buf.getvalue()
+            r = self.unpack(data, hashlib.sha256(data).hexdigest())
+            self.assertEqual(r.returncode, 5, name)
+            self.assertIn("BB_ERR the copy holds something it may not: ", r.stdout, name)
+            self.assertEqual(self.tree(), before, name)                                     # nothing anywhere, not even the good file before it
+            self.assertFalse(os.path.exists("/tmp/bb-outside"))
+
+    def test_the_machine_refuses_a_copy_older_than_the_one_it_has(self):
+        import rackcopy
+        data, sha = self.packed(self.V2, commit="2" * 40, commit_time=2000)
+        self.assertEqual(self.unpack(data, sha).returncode, 0)
+        before = self.tree()
+        data, sha = self.packed(self.V1)                                                    # commit_time 1000
+        self.refused(self.unpack(data, sha), "dgx-serve here is newer than the copy this app carries: nothing was changed (update the app)")
+        self.assertEqual(self.tree(), before)
+        data, sha = self.packed(self.V1, commit="3" * 40, commit_time=2000)                 # as old as it: taken (the same one again mends)
+        self.assertEqual(self.unpack(data, sha).returncode, 0)
+        self.assertEqual(rackcopy.manifest(self.dest)["commit"], "3" * 40)
+
+    def test_a_link_is_never_written_through_or_removed_through(self):
+        self.first()
+        # the recipes folder is a link to a folder that others share
+        shared = os.path.join(self.f, "shared-recipes")
+        shutil.move(os.path.join(self.dest, "recipes"), shared)
+        os.symlink(shared, os.path.join(self.dest, "recipes"))
+        before = self.tree()
+        self.refused(self.second(), "%s is a link to another place, and this app does not write through one: nothing was changed"
+                     % os.path.join(self.dest, "recipes"))
+        self.assertEqual(self.tree(), before)
+        os.remove(os.path.join(self.dest, "recipes"))
+        shutil.move(shared, os.path.join(self.dest, "recipes"))
+        # a link waits where a file is written beside its place, and where the one before is kept
+        outside = os.path.join(self.f, "outside.txt")
+        with open(outside, "w") as f:
+            f.write("not theirs to change\n")
+        os.symlink(outside, os.path.join(self.dest, "rack.bbnew"))
+        os.symlink(outside, os.path.join(self.dest, "lib", "common.sh.bbold"))
+        os.remove(os.path.join(self.dest, "recipes", "a", "dgx.env"))                       # and a file of the copy is itself a link
+        os.symlink(outside, os.path.join(self.dest, "recipes", "a", "dgx.env"))
+        r = self.second()
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+        self.assertEqual(text(outside), "not theirs to change\n")
+        for rel in ("rack", "lib/common.sh", "recipes/a/dgx.env"):
+            self.assertFalse(os.path.islink(os.path.join(self.dest, rel)), rel)
+        self.assertEqual(text(os.path.join(self.dest, "recipes", "a", "dgx.env")), "A=2\n")
+        self.assertEqual([n for n in self.tree() if n.endswith((".bbnew", ".bbold"))], [])
+
+    def test_a_list_on_the_machine_cannot_name_what_is_not_the_copys(self):
+        import rackcopy
+        self.first()
+        with open(os.path.join(self.dest, ".env"), "w") as f:
+            f.write("HF_CACHE=/data\n")
+        with open(os.path.join(self.f, "home", "theirs.txt"), "w") as f:
+            f.write("keep\n")
+        m = rackcopy.manifest(self.dest)
+        for extra in (".env", "../theirs.txt", "/etc/hosts", "notes/mine.txt"):
+            m["files"][extra] = {"mode": "644", "sha256": "0" * 64, "size": 0}
+        os.makedirs(os.path.join(self.dest, "notes"))
+        with open(os.path.join(self.dest, "notes", "mine.txt"), "w") as f:
+            f.write("mine\n")
+        with open(os.path.join(self.dest, "VENDOR.json"), "w") as f:
+            json.dump(m, f)
+        r = self.second()
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+        self.assertEqual(text(os.path.join(self.dest, ".env")), "HF_CACHE=/data\n")
+        self.assertEqual(text(os.path.join(self.f, "home", "theirs.txt")), "keep\n")
+        self.assertEqual(text(os.path.join(self.dest, "notes", "mine.txt")), "mine\n")
+        self.assertFalse(os.path.exists(os.path.join(self.dest, "lib", "old.sh")))          # the copy's own old file still goes
+
+    def test_a_list_on_the_machine_that_is_not_a_list_of_files(self):
+        import rackcopy
+        for files in (["rack", 3], 7, None, {"rack": 1, "lib/old.sh": None}, "x"):
+            shutil.rmtree(os.path.join(self.f, "home"), ignore_errors=True)
+            self.first()
+            with open(os.path.join(self.dest, "VENDOR.json"), "w") as f:
+                json.dump({"files": files, "commit_time": "yesterday"}, f)
+            r = self.second()
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""), files)
+            self.assertEqual(rackcopy.manifest(self.dest)["commit"], "2" * 40, files)
+        for whole in ("[1, 2]", "not json", ""):
+            with open(os.path.join(self.dest, "VENDOR.json"), "w") as f:
+                f.write(whole)
+            self.assertEqual(self.second().returncode, 0, whole)
+
+    def test_a_folder_in_a_files_place_changes_nothing(self):
+        self.first()
+        os.remove(os.path.join(self.dest, "lib", "common.sh"))
+        os.makedirs(os.path.join(self.dest, "lib", "common.sh", "inside"))
+        before = self.tree()
+        self.refused(self.second(), "%s is a folder where dgx-serve has a file: nothing was changed" % os.path.join(self.dest, "lib", "common.sh"))
+        self.assertEqual(self.tree(), before)
+
+    def test_a_move_that_fails_part_way_puts_back_what_was_there(self):
+        import rackcopy
+        self.first()
+        # the place where the file before is kept cannot be used for one of them: rack is moved in, then this fails
+        os.makedirs(os.path.join(self.dest, "recipes", "a", "dgx.env.bbold", "full"))
+        before = self.tree()
+        r = self.second()
+        self.assertEqual((r.returncode, r.stderr), (5, ""), r.stdout)
+        self.assertTrue(r.stdout.startswith("BB_ERR could not put the copy in place ("), r.stdout)
+        self.assertTrue(r.stdout.strip().endswith("): what was there was put back"), r.stdout)
+        self.assertEqual(self.tree(), before)                                               # every file, as it was; nothing beside them
+        self.assertEqual(rackcopy.manifest(self.dest)["commit"], "1" * 40)
+        self.assertEqual(text(os.path.join(self.dest, "rack")), "#!/bin/sh\necho one\n")
+        shutil.rmtree(os.path.join(self.dest, "recipes", "a", "dgx.env.bbold"))             # mended: the same update goes in
+        self.assertEqual(self.second().returncode, 0)
+        self.assertEqual(rackcopy.verify(self.dest), [])
+
+    def test_a_name_that_differs_only_in_its_case(self):
+        data, sha = self.packed({"rack": ("#!/bin/sh\n", "755"), "lib/Common.sh": ("V=1\n", "644")})
+        self.assertEqual(self.unpack(data, sha).returncode, 0)
+        data, sha = self.packed({"rack": ("#!/bin/sh\n", "755"), "lib/common.sh": ("V=2\n", "644")}, commit="2" * 40, commit_time=2000)
+        self.assertEqual(self.unpack(data, sha).returncode, 0)
+        self.assertEqual(text(os.path.join(self.dest, "lib", "common.sh")), "V=2\n")         # there, on a disk that tells the two apart or not
+
+    def test_a_disk_that_cannot_be_written_changes_nothing(self):
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            self.skipTest("root writes anywhere")
+        self.first()
+        before = self.tree()
+        os.chmod(os.path.join(self.dest, "lib"), 0o555)
+        try:
+            r = self.second()
+        finally:
+            os.chmod(os.path.join(self.dest, "lib"), 0o755)
+        self.assertEqual(r.returncode, 5, r.stdout)
+        self.assertTrue(r.stdout.startswith("BB_ERR could not write the copy ("), r.stdout)
+        self.assertTrue(r.stdout.strip().endswith("): nothing was changed"), r.stdout)
+        self.assertEqual(self.tree(), before)
+
+
+class Stands(unittest.TestCase):
+    """racks.compare: a machine's dgx-serve against the copy this app carries."""
+
+    def test_every_way_it_can_stand(self):
+        sys.path.insert(0, os.path.join(HERE, ".."))
+        import racks
+        here = {"version": "1.2.0", "commit": "ab12cd3" + "0" * 33, "short": "ab12cd3", "commit_time": 2000}
+        c = lambda **there: (lambda r: (r["state"], r["can_update"]))(racks.compare(there, here))
+        self.assertEqual(c(version="1.2.0", commit="ab12cd3", commit_time=2000, copy=True), ("same", False))
+        self.assertEqual(c(version="1.2.0", commit="ab12cd30", copy=False), ("same", False))          # git may print more than 7
+        self.assertEqual(c(version="1.1.0", commit="1111111", commit_time=1000, copy=True), ("older", True))
+        self.assertEqual(c(version="1.3.0", commit="3333333", commit_time=3000, copy=True), ("newer", False))
+        self.assertEqual(c(version="1.3.0", commit="3333333", commit_time=3000, copy=False), ("checkout", False))
+        self.assertEqual(c(version="1.1.0", commit="1111111", commit_time=1000, copy=False), ("checkout", False))
+        self.assertEqual(c(version="1.1.0", commit="1111111"), ("checkout", False))                   # a rack from before copies
+        self.assertEqual(c(version="1.1.0", commit="1111111", copy=True), ("unknown", True))          # a copy with no time
+        self.assertEqual(c(version="1.1.0", commit="1111111", commit_time=True, copy=True), ("unknown", True))
+        self.assertEqual(c(version="1.1.0", commit=""), ("unknown", True))                            # unpacked by hand, or an old download
+        self.assertEqual(c(), ("unknown", True))
+        self.assertEqual(c(commit="ab1"), ("checkout", False))                                        # too short to be sure it is the same
+        r = racks.compare({"version": "1.1.0", "commit": "1111111", "commit_time": 1000, "copy": True}, here)
+        self.assertEqual((r["there"], r["here"], r["note"]), ("1.1.0 1111111", "1.2.0 ab12cd3", "older than the copy this app carries (1.2.0 ab12cd3)"))
+        self.assertEqual(racks.compare({"commit": "1111111"}, None), {"state": "none", "there": "1111111", "here": "", "can_update": False, "note": ""})
+        for odd in (None, "rack 1.0.0", [], 7):
+            self.assertEqual(racks.compare(odd, here)["state"], "unknown")
+
+
+class Asking(unittest.TestCase):
+    """agents.run_streaming answers a line the command prints: how the install script asks for the copy."""
+
+    @unittest.skipIf(sys.platform == "win32", "a POSIX shell plays the command")
+    def test_a_line_is_answered_once_and_not_passed_on(self):
+        sys.path.insert(0, os.path.join(HERE, ".."))
+        import agents
+        lines = []
+        cmd = ["/bin/sh", "-c", 'echo before; echo ASK; read a; read b; echo "got $a $b"; echo ASK; echo OTHER; echo after']
+        code, killed = agents.run_streaming(cmd, None, lines.append, threading.Event(), timeout_s=30,
+                                            answers={"ASK": "one\ntwo\n", "NEVER": "x\n"})
+        self.assertEqual((code, killed), (0, False))
+        self.assertEqual(lines, ["before", "got one two", "ASK", "OTHER", "after"])           # the second ASK is only a line
+
+    @unittest.skipIf(sys.platform == "win32", "a POSIX shell plays the command")
+    def test_a_large_answer_while_the_command_talks(self):
+        sys.path.insert(0, os.path.join(HERE, ".."))
+        import agents
+        lines = []
+        big = "".join("%07d\n" % i for i in range(60000))                                    # 480 kB: far past a pipe's buffer
+        # stdin stays open for the life of a run, so the command reads the lines it asked for and no further
+        cmd = ["/bin/sh", "-c", "echo ASK; i=0; while [ $i -lt 3000 ]; do echo line-$i; i=$((i+1)); done; head -n 60000 | wc -l | tr -d ' '"]
+        code, killed = agents.run_streaming(cmd, None, lines.append, threading.Event(), timeout_s=60,
+                                            answers={"ASK": big})
+        self.assertEqual((code, killed, len(lines), lines[-1]), (0, False, 3001, "60000"))
+
+    @unittest.skipIf(sys.platform == "win32", "a POSIX shell plays the command")
+    def test_stop_and_the_timeout_work_while_an_answer_is_not_being_read(self):
+        # the command asks and then does not read: the answer fills the pipe and waits. Stop must still stop.
+        import time
+        sys.path.insert(0, os.path.join(HERE, ".."))
+        import agents
+        big = "x" * 99 + "\n"
+        big = big * 8000                                                                     # 800 kB
+        for how in ("stop", "timeout"):
+            stop, lines = threading.Event(), []
+            if how == "stop":
+                threading.Timer(1.0, stop.set).start()
+            t = time.time()
+            # (exec: the command is one process, so ending it ends the run; any longer wait is the watchdog's)
+            code, killed = agents.run_streaming(["/bin/sh", "-c", "echo ASK; exec sleep 60"], None, lines.append, stop,
+                                                timeout_s=2 if how == "timeout" else 300, answers={"ASK": big})
+            took = time.time() - t
+            self.assertEqual((killed, lines), ("stopped" if how == "stop" else "timeout", []), how)
+            self.assertLess(took, 20, how)                                                   # not the minute the command would take
+
+    @unittest.skipIf(sys.platform == "win32", "a POSIX shell plays the command")
+    def test_a_command_that_leaves_without_reading_its_answer(self):
+        sys.path.insert(0, os.path.join(HERE, ".."))
+        import agents
+        lines = []
+        code, killed = agents.run_streaming(["/bin/sh", "-c", "echo ASK; echo bye; exit 3"], None, lines.append,
+                                            threading.Event(), timeout_s=30, answers={"ASK": "x" * 500000 + "\n"})
+        self.assertEqual((code, killed, lines), (3, False, ["bye"]))
+
+
 @unittest.skipIf(sys.platform == "win32", "the stand-in rack is POSIX shell")
 class ThisComputer(unittest.TestCase):
     """Deploy with no rack: this computer, before and after dgx-serve is here."""
@@ -430,6 +1124,60 @@ class ThisComputer(unittest.TestCase):
         self.srv.stop()
         self.eng.stop()
         shutil.rmtree(self.f, ignore_errors=True)
+
+    def test_install_here_from_the_apps_own_copy(self):
+        import rackcopy
+        copy = make_copy(os.path.join(self.f, "copy"), {"rack": (text(os.path.join(self.repo, "rack")), "755"),
+                                                        "lib/common.sh": ("RACK_VERSION=1.0.0-test\n", "644")})
+        bindir = os.path.join(self.f, "nodl")
+        os.makedirs(bindir)
+        no_downloads(bindir, os.path.join(self.f, "downloads.log"))
+        self.srv.stop()
+        self.srv = Server(os.path.join(self.f, "data"), {}, env={
+            "HOME": self.home, "BYTEBUNKER_LOCAL_RACK": "", "BYTEBUNKER_DGX_SERVE_COPY": copy,
+            "PATH": bindir + ":/usr/bin:/bin:/usr/sbin:/sbin"})
+        frames = self.srv.sse("/api/racks", method="POST", body={"action": "install"}, timeout=60,
+                              until=lambda fr: json.loads(fr[-1]["data"]).get("phase") == "done")
+        frames = [json.loads(x["data"]) for x in frames]
+        self.assertEqual(frames[-1]["exit"], 0, frames)
+        lines = [x.get("line") for x in frames if x.get("line")]
+        there = os.path.join(self.home, "dgx-serve")
+        self.assertIn("putting dgx-serve 1.0.0-test 1111111 into %s, from the copy this app carries" % there, lines)
+        self.assertFalse(os.path.exists(os.path.join(self.f, "downloads.log")))
+        self.assertEqual(rackcopy.verify(there), [])
+        self.assertEqual(os.path.realpath(os.path.join(self.home, ".local", "bin", "rack")), os.path.realpath(os.path.join(there, "rack")))
+        st, d = self.srv.request("GET", "/api/rack")
+        self.assertEqual((d["ok"], d["local"], d["rack_version"]), (True, True, "1.0.0-test 1111111"), d)
+        self.assertEqual((d["dgx_serve"]["state"], d["dgx_serve"]["can_update"]), ("same", False), d["dgx_serve"])
+        # the app is updated and carries a newer one: this computer is behind, and Update brings it level
+        newer = make_copy(os.path.join(self.f, "copy2"), {"rack": (text(os.path.join(self.repo, "rack")) + "# two\n", "755")},
+                          commit="2" * 40, commit_time=2000)
+        self.srv.stop()
+        self.srv = Server(os.path.join(self.f, "data"), {}, keep_config=True, env={
+            "HOME": self.home, "BYTEBUNKER_LOCAL_RACK": "", "BYTEBUNKER_DGX_SERVE_COPY": newer,
+            "PATH": bindir + ":/usr/bin:/bin:/usr/sbin:/sbin"})
+        st, d = self.srv.request("GET", "/api/rack")
+        self.assertEqual((d["dgx_serve"]["state"], d["dgx_serve"]["can_update"]), ("older", True), d["dgx_serve"])
+        frames = self.srv.sse("/api/racks", method="POST", body={"action": "update", "name": "local"}, timeout=60,
+                              until=lambda fr: json.loads(fr[-1]["data"]).get("phase") == "done")
+        frames = [json.loads(x["data"]) for x in frames]
+        self.assertEqual(frames[-1]["exit"], 0, frames)
+        self.assertIn("updating dgx-serve on this computer", [x.get("line") for x in frames])
+        self.assertEqual(next(x["updated"] for x in frames if x.get("updated")), {"rack": "local", "to": "1.0.0-test 2222222"})
+        self.assertEqual(rackcopy.verify(there), [])
+        self.assertEqual(rackcopy.manifest(there)["commit"], "2" * 40)
+        self.assertFalse(os.path.exists(os.path.join(there, "lib")))                        # the older copy's file, gone with it
+        st, d = self.srv.request("GET", "/api/rack")
+        self.assertEqual((d["dgx_serve"]["state"], d["rack_version"]), ("same", "1.0.0-test 2222222"), d["dgx_serve"])
+
+    def test_update_before_dgx_serve_is_here(self):
+        copy = make_copy(os.path.join(self.f, "copy"), {"rack": (text(os.path.join(self.repo, "rack")), "755")})
+        self.srv.stop()
+        self.srv = Server(os.path.join(self.f, "data"), {}, env={"HOME": self.home, "BYTEBUNKER_LOCAL_RACK": "",
+                                                               "BYTEBUNKER_DGX_SERVE_COPY": copy,
+                                                               "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"})
+        st, r = self.srv.request("POST", "/api/racks", {"action": "update", "name": "local"})
+        self.assertEqual((st, r["error"]), (409, "dgx-serve is not on this computer yet: Install puts it there"))
 
     def test_install_here_then_serve_adds_the_gateway(self):
         st, d = self.srv.request("GET", "/api/rack")

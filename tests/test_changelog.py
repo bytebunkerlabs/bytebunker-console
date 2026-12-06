@@ -24,6 +24,19 @@ SAMPLE = """# Changelog
 - a bug
 """
 
+LETTERED = """# Changelog
+
+## 0.9.2a — 2027-02-03
+
+### New
+- the later build
+
+## 0.9.2 — 2027-02-01
+
+### New
+- the first
+"""
+
 
 class Changelog(unittest.TestCase):
     def test_this_version_has_its_notes(self):
@@ -39,6 +52,12 @@ class Changelog(unittest.TestCase):
         self.assertEqual(got[0]["body"], "### New\n- **Big thing.** It does\n  what it says.")
         self.assertEqual(changelog.section("v1.9.1", SAMPLE)["body"], "### Fixed\n- a bug")
         self.assertIsNone(changelog.section("3.0.0", SAMPLE))
+
+    def test_a_version_may_end_in_a_letter(self):
+        got = changelog.sections(LETTERED)
+        self.assertEqual([(s["version"], s["date"]) for s in got], [("0.9.2a", "2027-02-03"), ("0.9.2", "2027-02-01")])
+        self.assertEqual(changelog.section("v0.9.2a", LETTERED)["body"], "### New\n- the later build")
+        self.assertEqual(changelog.section("0.9.2", LETTERED)["body"], "### New\n- the first")      # each its own
 
     def test_release_notes_for_ci(self):
         script = os.path.join(ROOT, "desktop", "release_notes.py")

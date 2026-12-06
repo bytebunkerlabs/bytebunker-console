@@ -149,9 +149,11 @@ def parse(raw):
     msg = email.message_from_bytes(raw)
     name, addr = email.utils.parseaddr(msg.get("From") or "")
     files = [decode_header(p.get_filename()) for p in (msg.walk() if msg.is_multipart() else []) if p.get_filename()]
+    msg_id = " ".join((msg.get("Message-ID") or "").split())
+    refs = " ".join((msg.get("References") or "").split())
     return {"from": addr.lower(), "name": decode_header(name), "subject": decode_header(msg.get("Subject")),
-            "id": (msg.get("Message-ID") or "").strip(), "date": msg.get("Date") or "",
-            "references": " ".join(x for x in ((msg.get("References") or "").strip(), (msg.get("Message-ID") or "").strip()) if x),
+            "id": msg_id, "date": " ".join((msg.get("Date") or "").split()),
+            "references": " ".join(x for x in (refs, msg_id) if x),
             "text": body_text(msg), "files": files[:20]}
 
 
@@ -319,8 +321,16 @@ class Mail:
             s = smtplib.SMTP_SSL(host, port, context=ssl.create_default_context(), timeout=30)
         else:
             s = smtplib.SMTP(host, port, timeout=30)
-            s.starttls(context=ssl.create_default_context())
-        s.login(conf.get("smtp_user") or conf["user"], password)
+        try:
+            if port != 465:
+                s.starttls(context=ssl.create_default_context())
+            s.login(conf.get("smtp_user") or conf["user"], password)
+        except Exception:
+            try:
+                s.close()
+            except Exception:   # noqa: BLE001
+                pass
+            raise
         return s
 
     def send(self, reply, text, agent=None, wake=None, **kw):
@@ -333,15 +343,20 @@ class Mail:
         if not password:
             raise RuntimeError("no password kept for the mail account %r" % acct)
         msg = email.message.EmailMessage()
-        subject = reply.get("subject") or "From %s" % ((agent or {}).get("name") or "your agent")
-        msg["Subject"] = subject if subject.lower().startswith("re:") or not reply.get("message_id") else "Re: " + subject
-        msg["From"] = conf.get("from") or conf["user"]
-        msg["To"] = reply["to"]
+        subject = " ".join(str(reply.get("subject") or "From %s" % ((agent or {}).get("name") or "your agent")).split())
+        mid = " ".join(str(reply.get("message_id") or "").split())
+        refs = " ".join(str(reply.get("references") or mid).split())
+        from_hdr = " ".join(str(conf.get("from") or conf["user"]).split())
+        from_addr = email.utils.parseaddr(from_hdr)[1] or conf["user"]
+        domain = from_addr.rsplit("@", 1)[-1].strip("<> ") if "@" in from_addr else None
+        msg["Subject"] = subject if subject.lower().startswith("re:") or not mid else "Re: " + subject
+        msg["From"] = from_hdr
+        msg["To"] = " ".join(str(reply["to"]).split())
         msg["Date"] = email.utils.formatdate(localtime=True)
-        msg["Message-ID"] = email.utils.make_msgid(domain=(conf.get("from") or conf["user"]).rsplit("@", 1)[-1])
-        if reply.get("message_id"):
-            msg["In-Reply-To"] = reply["message_id"]
-            msg["References"] = reply.get("references") or reply["message_id"]
+        msg["Message-ID"] = email.utils.make_msgid(domain=domain or None)
+        if mid:
+            msg["In-Reply-To"] = mid
+            msg["References"] = refs or mid
         msg.set_content(text)
         s = self._smtp(conf, password)
         try:

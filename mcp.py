@@ -205,10 +205,6 @@ class MCPServer:
         # invisible even when installed. Search the usual install roots.
         env["PATH"] = env.get("PATH", "") + os.pathsep + os.pathsep.join(extra_path())
         env.update(self.spec.get("env") or {})
-        # the built-in jobs server calls the app back: it alone gets the app's token
-        # (never the environment, which every command a model runs would inherit)
-        if APP_TOKEN and any(str(a).endswith("mcp_jobs.py") for a in self.spec.get("args") or []):
-            env["BB_CONSOLE_TOKEN"] = APP_TOKEN
         # a folder it is pointed at that is not there yet is made, not refused
         import mcp_catalog
         for folder in mcp_catalog.folders_for(self.spec):
@@ -224,8 +220,14 @@ class MCPServer:
         args = [os.path.expanduser(a) if a.startswith("~") else a
                 for a in self.spec.get("args", [])]
         here = os.path.dirname(os.path.abspath(__file__))
-        if args and os.path.basename(args[0]) in BUILTIN_SCRIPTS and \
-                os.path.basename(self.spec["command"]).lower().startswith("python"):
+        is_builtin = bool(args and os.path.basename(str(args[0])) in BUILTIN_SCRIPTS and
+                          os.path.basename(str(self.spec.get("command") or "")).lower().startswith("python") and
+                          not self.spec.get("_plugin"))
+        # the built-in jobs server calls the app back: it alone gets the app's token
+        # (never a plugin server, and never a non-Python command naming mcp_jobs.py)
+        if is_builtin and APP_TOKEN and os.path.basename(str(args[0])) == "mcp_jobs.py":
+            env["BB_CONSOLE_TOKEN"] = APP_TOKEN
+        if is_builtin:
             # Servers shipped with the console run on the console's own
             # interpreter: no reliance on a `python3` being on the PATH (on
             # Windows that name can be a Store stub). In a packaged app the
@@ -405,7 +407,13 @@ class MCPHost:
             self.status[srv] = {"state": "error", "tools": 0, "error": s._dead or "server exited"}
             return "MCP server %s is not running (%s); restart it on the MCP screen" % (srv, s._dead or "exited"), True
         try:
-            res = s.call(tool, args)
+            call_timeout = CALL_TIMEOUT
+            if isinstance(args, dict) and args.get("timeout_s"):
+                try:
+                    call_timeout = max(CALL_TIMEOUT, min(615, int(args["timeout_s"]) + 15))
+                except (TypeError, ValueError):
+                    pass
+            res = s.call(tool, args, timeout=call_timeout)
         except Exception as e:
             return "tool error: %s" % str(e)[:400], True
         # MCP content blocks -> plain text for the model
