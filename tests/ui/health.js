@@ -39,10 +39,10 @@ const monitor = http.createServer((req, res) => {
   // ---- with no monitor: the screen says what Health reads, and the rules are there
   await page.goto(BASE + "/");
   await sleep(1000);
-  check("sidebar: Observe lists Usage, Traces, Health and Audit log directly",
-        await page.locator('.side [data-nav="usage"]').isVisible() && await page.locator('.side [data-nav="traces"]').isVisible()
-        && await page.locator('.side [data-nav="health"]').isVisible() && await page.locator('.side [data-nav="audit"]').isVisible());
-  await page.click('[data-nav="health"]'); await sleep(900);
+  check("sidebar: Cluster, Traces & Usage and Settings consolidate health & observability cleanly",
+        await page.locator('.side [data-hub="cluster"]').isVisible() && await page.locator('.side [data-hub="activity"]').isVisible()
+        && await page.locator('.side [data-hub="settings"]').isVisible());
+  await page.click('[data-hub="cluster"]'); await page.click('[data-nav="health"]'); await sleep(900);
   let text = (await page.locator("#health-box").innerText()).replace(/\s+/g, " ");
   check("health: with no monitor it says what it reads", await page.locator("#screen-health.on").count() === 1 && text.includes("No rack monitor to read") && text.includes("All clear"), text.slice(0, 200));
   check("health: the six rules, all on", text.includes("Alert rules") && text.includes("6 of 6 on"));
@@ -52,7 +52,7 @@ const monitor = http.createServer((req, res) => {
   await post("/api/health", { action: "rules", rules: { engine_down: { minutes: 0 } } });
   const sampled = await until(async () => { const d = await get("/api/health?window=3600"); return d.engines.length && d.engines[0].samples >= 2 ? d : null; });
   check("health: the engine behind the monitor is sampled", sampled && sampled.engines[0].id === "journey-box/vllm:8000", JSON.stringify(added).slice(0, 200));
-  await page.click('[data-nav="usage"]'); await page.click('[data-nav="health"]'); await sleep(900);
+  await page.click('[data-hub="activity"]'); await page.click('[data-hub="cluster"]'); await page.click('[data-nav="health"]'); await sleep(900);
   const card = page.locator('.health-card[data-id="journey-box/vllm:8000"]');
   text = (await card.innerText().catch(() => "")).replace(/\s+/g, " ");
   check("health: an engine's card, with what it did", text.includes("journey-model") && /42\.5 tok\/s/.test(text) && /2 at once/.test(text) && /answered every time/i.test(text)
@@ -62,7 +62,7 @@ const monitor = http.createServer((req, res) => {
   engine.gen_tps = 400;
   await until(async () => { const d = await get("/api/health?window=3600"); return (d.engines[0].stats.gen_tps || {}).max === 400 ? d : null; });
   engine.gen_tps = 42.5;
-  await page.click('[data-nav="usage"]'); await page.click('[data-nav="health"]'); await sleep(900);
+  await page.click('[data-hub="activity"]'); await page.click('[data-hub="cluster"]'); await page.click('[data-nav="health"]'); await sleep(900);
   check("health: the highest speed is the true highest", /highest 400\.0/.test((await card.innerText()).replace(/\s+/g, " ")), (await card.innerText()).replace(/\s+/g, " ").slice(0, 200));
   text = (await page.locator('.health-card[data-id="journey-box"]').innerText().catch(() => "")).replace(/\s+/g, " ");
   check("health: the machine's card", /machine/i.test(text) && text.includes("77%") && text.includes("25%") && text.includes("40%"), text.slice(0, 300));
@@ -75,22 +75,22 @@ const monitor = http.createServer((req, res) => {
   const fired = await until(async () => { const d = await get("/api/health/alerts"); return d.firing.length ? d : null; });
   check("health: an engine that stops answering fires an alert", fired && fired.firing[0].rule === "engine_down" && fired.firing[0].target === "journey-box", JSON.stringify(fired));
   await page.click('[data-nav="playground"]'); await sleep(1200);
-  check("sidebar: a badge on Health while an alert fires", await until(async () => await page.locator('[data-nav="health"].alerting').count() === 1, 8000));
-  await page.click('[data-nav="health"]'); await sleep(900);
+  check("sidebar: a badge on Cluster while an alert fires", await until(async () => await page.locator('.side [data-hub="cluster"].alerting').count() === 1, 8000) && (await page.locator("#health-hub-n").innerText()) === "1");
+  await page.click('[data-hub="cluster"]'); await page.click('[data-nav="health"]'); await sleep(900);
   text = (await page.locator("#health-alerts").innerText()).replace(/\s+/g, " ");
   check("health: the alert at the top, in words", text.includes("1 alert now") && text.includes("journey-box serves journey-model and no engine there answers."), text.slice(0, 300));
   check("health: the tab counts it", (await page.locator("#health-n").innerText()) === "1");
-  await page.click('[data-nav="audit"]'); await sleep(800);
+  await page.click('[data-hub="settings"]'); await page.click('[data-nav="audit"]'); await sleep(800);
   check("audit: the alert is in the log", (await page.locator("#audit-list").innerText()).includes("An alert fired"));
 
   // ---- it answers again: the alert clears, and stays in the list of what happened lately
   engine.ok = true;
   const cleared = await until(async () => { const d = await get("/api/health/alerts"); return d.firing.length ? null : d; });
   check("health: the alert clears when the engine answers again", !!cleared);
-  await page.click('[data-nav="health"]'); await sleep(900);
+  await page.click('[data-hub="cluster"]'); await page.click('[data-nav="health"]'); await sleep(900);
   text = (await page.locator("#health-alerts").innerText()).replace(/\s+/g, " ");
   check("health: all clear, with what happened lately", text.includes("All clear") && /cleared .*lasted/i.test(text) && /fired/i.test(text), text.slice(0, 300));
-  check("sidebar: the alert badge clears", await until(async () => await page.locator('[data-nav="health"].alerting').count() === 0, 8000) && (await page.locator("#health-n").innerText()) === "");
+  check("sidebar: the alert badge clears", await until(async () => await page.locator('.side [data-hub="cluster"].alerting').count() === 0, 8000) && (await page.locator("#health-n").innerText()) === "" && (await page.locator("#health-hub-n").innerText()) === "");
 
   // ---- the rules: one switched off and one number changed, from the screen
   await page.click("#health-rules-toggle"); await sleep(300);

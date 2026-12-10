@@ -4299,7 +4299,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         # revalidate every load: a fix to console.js must not wait on a
         # heuristic browser cache to expire
-        self.send_header("Cache-Control", "no-cache")
+        ext = os.path.splitext(fs)[1]
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate" if ext in (".html", ".css", ".js") else "no-cache")
         self.end_headers()
         self.wfile.write(body)
 
