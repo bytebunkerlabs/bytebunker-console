@@ -33,7 +33,9 @@ import time
 import uuid
 
 import approvals
+import lab_scope
 import rules as rulesmod
+import tool_router
 import upstream
 from traces import StreamCapture
 
@@ -461,16 +463,50 @@ class Runner:
             parts.append(req["system"].strip())
         return "\n\n---\n\n".join(parts)
 
-    def tool_defs(self, caps, req):
+    def _raw_mcp_defs(self):
+        try:
+            return self.d.mcp().openai_tools()
+        except Exception:   # noqa: BLE001 - no tools is better than no chat
+            return []
+
+    @staticmethod
+    def _prior_used_tools(sess):
+        used = set()
+        for m in ((sess or {}).get("messages") or []):
+            for tu in (m.get("toolUse") or []):
+                if isinstance(tu, dict) and tu.get("name"):
+                    used.add(str(tu["name"]))
+        return used
+
+    def tool_defs(self, caps, req, sess=None, activated_servers=None):
         if not caps.get("tools") or req.get("tools") is False:
             return None
-        try:
-            defs = self.d.mcp().openai_tools()
-        except Exception:   # noqa: BLE001 - no tools is better than no chat
-            defs = []
+        defs = self._raw_mcp_defs()
         allow = req.get("tools")
         if isinstance(allow, list):
             defs = [t for t in defs if t["function"]["name"] in allow]
+        else:
+            mode_fn = getattr(self.d, "tool_routing", None)
+            mode = req.get("tool_routing") or (mode_fn() if callable(mode_fn) else "smart")
+            term_fn = getattr(self.d, "terminal_tools", None)
+            sk_fn = getattr(self.d, "skill_tools", None)
+            rtr_fn = getattr(self.d, "decision_router", None)
+            cat_fn = getattr(self.d, "catalog_lookup", None)
+            specs = getattr(self.d.mcp(), "specs", None) if hasattr(self.d, "mcp") else None
+            pinned = set(req.get("mcp_servers") or ())
+            defs, _ = tool_router.select_turn_tools(
+                defs,
+                mode=mode,
+                query=str(req.get("text") or ""),
+                terminal_names=(term_fn() if callable(term_fn) else set()),
+                pinned_servers=pinned,
+                activated_servers=set(activated_servers or ()),
+                skill_tool_patterns=(sk_fn(req.get("skills") or []) if callable(sk_fn) else []),
+                prior_used_tools=self._prior_used_tools(sess),
+                specs=specs,
+                catalog_lookup=cat_fn,
+                router=(rtr_fn() if callable(rtr_fn) else None),
+            )
         defs = defs + list(req.get("client_tools") or [])
         return defs or None
 
@@ -868,13 +904,14 @@ class Runner:
         self.hydrate_images(messages + [{"attachments": atts}])
         if re.match(r"^/compress\b", text, re.I):
             return self.compress(run, emit, sid, sess, req, "manual")
+        activated_servers = set()
         if req.get("auto_compress", True):
             # fold older turns away BEFORE this one joins, so it fits with room to answer
             for _ in range(3):
                 c0 = self.caps(model)
                 probe = build_msgs(messages + [{"role": "user", "content": text, "attachments": atts}], c0,
                                    self.system_prompt(req))
-                est = estimate_prompt(probe, self.tool_defs(c0, req), self._calib_for(sid), model)
+                est = estimate_prompt(probe, self.tool_defs(c0, req, sess=sess, activated_servers=activated_servers), self._calib_for(sid), model)
                 if est["tokens"] <= compress_limit(c0.get("ctx") or 131072, max_tok):
                     break
                 did = self.compress(run, emit, sid, sess, req, "auto", est["tokens"])
@@ -916,7 +953,7 @@ class Runner:
         apply_thinking_switch(body, caps, req.get("effort"))
         if caps.get("min_max_tokens") and body.get("max_tokens") and body["max_tokens"] < caps["min_max_tokens"]:
             body["max_tokens"] = caps["min_max_tokens"]     # it thinks first: less room cuts the answer off
-        tools = self.tool_defs(caps, req)
+        tools = self.tool_defs(caps, req, sess=sess, activated_servers=activated_servers)
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
@@ -1013,7 +1050,28 @@ class Runner:
                     bot["toolUse"] = (bot.get("toolUse") or []) + [
                         {"name": c["name"], "args": c["args"] or "{}", "result": "running…", "error": False}]
                     emit("tool_call", {"id": c["id"], "name": c["name"], "args": c["args"] or "{}"})
-                    content, is_err = self.call_tool(run, emit, sid, bot, c, args, req)
+                    if c["name"] == tool_router.META_TOOL_NAME:
+                        t_meta = time.time()
+                        specs = getattr(self.d.mcp(), "specs", None) if hasattr(self.d, "mcp") else None
+                        packs = tool_router.summarize_packs(
+                            self._raw_mcp_defs(), specs=specs,
+                            catalog_lookup=getattr(self.d, "catalog_lookup", None))
+                        cur_tool_names = {t["function"]["name"] for t in (body.get("tools") or [])}
+                        unloaded = {s: p for s, p in packs.items()
+                                    if not any((s + "__" + sn) in cur_tool_names for sn in p["short_names"])}
+                        added, content = tool_router.resolve_meta_call(args, unloaded or packs)
+                        is_err = not bool(added)
+                        if added:
+                            activated_servers.update(added)
+                            refreshed = self.tool_defs(caps, req, sess=sess, activated_servers=activated_servers)
+                            if refreshed:
+                                body["tools"] = refreshed
+                                body["tool_choice"] = "auto"
+                        self.d.trace.log("tool", session=sid, turn=bot.get("turn"), name=c["name"], arguments=args,
+                                         where="server", result=content, is_error=is_err,
+                                         ms=int((time.time() - t_meta) * 1000))
+                    else:
+                        content, is_err = self.call_tool(run, emit, sid, bot, c, args, req)
                     full = str(content)
                     bot["toolUse"][-1]["result"] = (full[:TOOL_TEXT_STORED] + "\n…[stored copy truncated: %d "
                                                     "characters in total]" % len(full)
@@ -1098,6 +1156,16 @@ class Runner:
             text = "there is no tool named %s in this turn" % name
             self.d.trace.log("tool", session=sid, turn=bot.get("turn"), name=name, arguments=args, where=where,
                              result=text, is_error=True, ms=0)
+            return text, True
+        ok_scope, blocked_targets = lab_scope.check_call_scope(req.get("allowed_targets"), args)
+        if not ok_scope:
+            on_blk = getattr(self.d, "on_scope_blocked", None)
+            if callable(on_blk):
+                on_blk(sid, req.get("project"), name, blocked_targets)
+            text = ("blocked by project lab scope: %s is outside this project's allowed targets (%s)"
+                    % (", ".join(blocked_targets[:5]), ", ".join((req.get("allowed_targets") or [])[:8])))
+            self.d.trace.log("tool", session=sid, turn=bot.get("turn"), name=name, arguments=args, where=where,
+                             result=text, is_error=True, ms=int((time.time() - t0) * 1000))
             return text, True
         if where == "client":
             text, is_err = self.client_call(run, emit, call, args)

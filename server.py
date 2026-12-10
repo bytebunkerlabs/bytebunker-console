@@ -92,7 +92,9 @@ import changelog
 import updater as updatemod
 import agentstore as storemod
 import dispatch as dispatchmod
+import lab_scope
 import router as routermod
+import tool_router
 import rules as rulesmod
 import setup_flow as setupmod
 import configstore as cfgstoremod
@@ -2082,6 +2084,19 @@ def masked_mcp_servers(servers):
             cp["has_env"] = sorted(has_env)
         if isinstance(spec.get("args"), list):
             cp["args"] = [auditmod.scrub(a) if isinstance(a, str) else a for a in spec["args"]]
+        if isinstance(spec.get("url"), str) and spec["url"]:
+            cp["url"] = auditmod.scrub(spec["url"])
+        if isinstance(spec.get("headers"), dict):
+            hdr_out, has_hdrs = {}, []
+            for k, v in spec["headers"].items():
+                if re.search(r"auth|token|key|secret|cookie", str(k), re.I) and str(v or ""):
+                    hdr_out[k] = ""
+                    has_hdrs.append(str(k))
+                else:
+                    hdr_out[k] = v
+            cp["headers"] = hdr_out
+            if has_hdrs:
+                cp["has_headers"] = sorted(has_hdrs)
         out[name] = cp
     return out
 
@@ -2973,7 +2988,7 @@ def install_cli():
 # Roles: what each kind of work runs on, set once in Settings. A model
 # written as role:fast (in a profile, a workflow, a job, bb -m) resolves to
 # the model the role names, and only while a gateway lists it.
-ROLES = ("big", "fast", "vision", "thinking")
+ROLES = ("big", "fast", "vision", "thinking", "decision")
 
 
 def resolve_model(model):
@@ -3144,8 +3159,14 @@ def project_of(body):
 
 def project_system(pid):
     p = projects().get(pid) or {}
+    parts = []
     text = (p.get("instructions") or "").strip()
-    return "# Project: %s\n\n%s" % (p.get("name") or pid, text) if text else ""
+    if text:
+        parts.append(text)
+    targets = p.get("allowed_targets") or []
+    if targets:
+        parts.append("Authorized lab target scope (strictly enforced): " + ", ".join(targets))
+    return "# Project: %s\n\n%s" % (p.get("name") or pid, "\n\n".join(parts)) if parts else ""
 
 
 def project_list():
@@ -3208,11 +3229,21 @@ def start_turn(sid, body, source):
         sid = new_session_id()
     body = dict(body, source=source)
     pid = project_of(body)
+    proj = projects().get(pid) or {} if pid else {}
     if pid:
         body["project"] = pid
-        if not body.get("profile") and projects()[pid].get("profile"):
-            body["profile"] = projects()[pid]["profile"]
+        if not body.get("profile") and proj.get("profile"):
+            body["profile"] = proj["profile"]
     body = apply_profile(body)
+    if pid:
+        if proj.get("skills"):
+            merged_sk = list(dict.fromkeys(list(proj["skills"]) + list(body.get("skills") or [])))
+            body["skills"] = merged_sk
+        if proj.get("mcp_servers"):
+            merged_mcp = list(dict.fromkeys(list(proj["mcp_servers"]) + list(body.get("mcp_servers") or [])))
+            body["mcp_servers"] = merged_mcp
+        if proj.get("allowed_targets"):
+            body["allowed_targets"] = list(proj["allowed_targets"])
     if pid and project_system(pid):
         body["system"] = "\n\n---\n\n".join(x for x in (project_system(pid), (body.get("system") or "").strip()) if x)
     body["model"] = resolve_model(body.get("model")) or None
@@ -3230,6 +3261,57 @@ def start_goal(goal, source, title=None, meta=None):
                       title=title or goal.strip()[:120], key="agents", meta=meta or {})
 
 
+def _skill_tools(names):
+    if not names:
+        return []
+    cat = {s["name"]: s for s in skill_catalog().summaries()}
+    out = []
+    for n in names:
+        for pat in (cat.get(n) or {}).get("tools") or []:
+            if pat not in out:
+                out.append(pat)
+    return out
+
+
+def _decision_router():
+    """Return a ModelDecisionRouter when `roles.decision` names a live local
+    model, else HeuristicDecisionRouter."""
+    mid = (CFG.get("roles") or {}).get("decision")
+    if not mid:
+        return tool_router.HeuristicDecisionRouter()
+    try:
+        resolved, gw = GW.resolve(mid)
+    except Exception:   # noqa: BLE001
+        return tool_router.HeuristicDecisionRouter()
+    if not gw or not any(m["id"] in (mid, resolved) for m in GW.models):
+        return tool_router.HeuristicDecisionRouter()
+
+    def ask_decision(prompt):
+        payload = {
+            "model": resolved,
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0,
+            "max_tokens": 120,
+            "stream": False,
+        }
+        url = gw["url"].rstrip("/") + "/chat/completions"
+        hdrs = {"Content-Type": "application/json"}
+        if gw.get("key"):
+            hdrs["Authorization"] = "Bearer " + gw["key"]
+        req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=hdrs, method="POST")
+        with urllib.request.urlopen(req, timeout=6) as r:
+            obj = json.loads(r.read().decode("utf-8", "replace") or "{}")
+        c0 = (obj.get("choices") or [{}])[0]
+        return ((c0.get("message") or {}).get("content") or "").strip()
+
+    return tool_router.ModelDecisionRouter(ask_decision)
+
+
+def _record_scope_block(sid, pid, tool_name, blocked):
+    AUDIT.record("access", "project.scope_blocked", pid or sid or "", False,
+                 tool=tool_name, blocked=list(blocked[:10]), session=sid or "")
+
+
 def runner():
     if not _RUNNER:
         import types
@@ -3239,6 +3321,11 @@ def runner():
             learn_outcome=FACTS.learn_outcome,          # the router's card: how often a model's requests fail
             on_session=lambda summary: BUS.publish("sessions", "updated", summary),
             skill_bodies=lambda names: skill_catalog().bodies(names),
+            skill_tools=_skill_tools,
+            tool_routing=lambda: CFG.get("tool_routing") or "smart",
+            decision_router=_decision_router,
+            catalog_lookup=catmod.get,
+            on_scope_blocked=_record_scope_block,
             write_archive=write_archive, uploads_root=uploads_root, engine_stats=engine_stats,
             default_model=default_model, approvals=APPROVALS, client_results=CLIENT_RESULTS,
             tool_policy=lambda: CFG.get("tool_policy") or {}, always_allow=always_allow,
@@ -4521,9 +4608,18 @@ class Handler(BaseHTTPRequestHandler):
         if prof and prof not in profiles():
             self._json({"error": "no profile named %r" % prof}, 400)
             return
+        try:
+            allowed_targets = lab_scope.clean_targets(p.get("allowed_targets"))
+        except ValueError as e:
+            self._json({"error": str(e)}, 400)
+            return
+        mcp_list = [str(x).strip() for x in (p.get("mcp_servers") or []) if str(x).strip()][:32]
+        sk_list = [str(x).strip() for x in (p.get("skills") or []) if str(x).strip()][:32]
         old = mine.get(pid) or {}
         mine[pid] = {"name": name, "folder": folder, "instructions": str(p.get("instructions") or "")[:20000],
-                     "profile": prof, "created": old.get("created") or int(time.time() * 1000)}
+                     "profile": prof, "mcp_servers": mcp_list, "skills": sk_list,
+                     "allowed_targets": allowed_targets,
+                     "created": old.get("created") or int(time.time() * 1000)}
         save_config()
         BUS.publish("config", "projects", {"id": pid})
         TRACE.log("project", action="save", id=pid, name=name)
@@ -4854,6 +4950,7 @@ class Handler(BaseHTTPRequestHandler):
                 "netcheck": bool(CFG.get("netcheck_ssh")),
                 "warnings": CONFIG_WARNINGS[-5:],
                 "features": CFG.get("features") or {},
+                "tool_routing": CFG.get("tool_routing") or "smart",
                 "roles": CFG.get("roles") or {},
                 # only whether they are on: the page polls the worker from its first screen, not from Agents
                 "agents": {"enabled": bool((CFG.get("agents") or {}).get("enabled"))},
@@ -4881,6 +4978,7 @@ class Handler(BaseHTTPRequestHandler):
                         "identity": CFG.get("identity") or {}, "rates": CFG.get("frontier_rates_per_mtok") or {},
                         "python": sys.version.split()[0], "frozen": bool(getattr(sys, "frozen", False)),
                         "keep_running": bool(CFG.get("keep_running")), "roles": CFG.get("roles") or {},
+                        "tool_routing": CFG.get("tool_routing") or "smart",
                         "update_check_at_start": bool(CFG.get("update_check_at_start")),
                         "updated": UPDATE_STATE.get("updated"), "update_failed": UPDATE_STATE.get("update_failed"),
                         "tls": tls_info(),
@@ -5429,6 +5527,20 @@ class Handler(BaseHTTPRequestHandler):
                           ms=int((time.time() - t0) * 1000))
                 self._json({"content": text, "isError": True})
                 return
+            t_pid = (self.headers.get("X-BB-Project") or "").strip()
+            if not t_pid and sid and sessmod._ID.match(sid):
+                t_pid = (SESSIONS.get(sid) or {}).get("project") or ""
+            t_allow = ((projects().get(t_pid) or {}).get("allowed_targets") or []) if t_pid else []
+            ok_scope, blocked_targets = lab_scope.check_call_scope(t_allow, args)
+            if not ok_scope:
+                _record_scope_block(sid, t_pid, name, blocked_targets)
+                text = ("blocked by project lab scope: %s is outside this project's allowed targets (%s)"
+                        % (", ".join(blocked_targets[:5]), ", ".join(t_allow[:8])))
+                TRACE.log("tool", session=sid, turn=self.headers.get("X-BB-Turn"), name=name,
+                          arguments=body.get("arguments") or {}, result=text, is_error=True,
+                          ms=int((time.time() - t0) * 1000))
+                self._json({"content": text, "isError": True})
+                return
             import select
             import socket
             from mcp import SEP
@@ -5830,6 +5942,16 @@ class Handler(BaseHTTPRequestHandler):
                 CFG["keep_running"] = bool(body["keep_running"])
                 save_config()
                 self._json({"ok": True, "keep_running": CFG["keep_running"]})
+                return
+            if "tool_routing" in body:
+                tr = str(body.get("tool_routing") or "").strip().lower()
+                if tr not in ("smart", "all"):
+                    self._json({"error": "tool_routing must be 'smart' or 'all'"}, 400)
+                    return
+                CFG["tool_routing"] = tr
+                save_config()
+                BUS.publish("config", "tool_routing", {"tool_routing": tr})
+                self._json({"ok": True, "tool_routing": tr})
                 return
             if isinstance(body.get("features"), dict):
                 # server_runner: the Playground's turns run on the server (runner.py)
@@ -7293,19 +7415,69 @@ class Handler(BaseHTTPRequestHandler):
             if not name or not re.match(r"^[A-Za-z0-9_-]{1,32}$", name):
                 self._json({"error": "name must be 1-32 chars: letters, digits, - or _"}, 400)
                 return
+            url = (body.get("url") or "").strip()
+            wrap_cmd = (body.get("wrap_cmd") or "").strip()
             cmd = (body.get("command") or "").strip()
-            if not cmd:
-                self._json({"error": "command is required"}, 400)
+            desc = str(body.get("description") or "").strip()[:300]
+            on_demand = bool(body.get("on_demand"))
+            if url:
+                u = urllib.parse.urlparse(url)
+                if u.scheme not in ("http", "https") or not u.hostname:
+                    self._json({"error": "url must be an http:// or https:// endpoint"}, 400)
+                    return
+                transport = str(body.get("transport") or "auto").strip().lower()
+                if transport not in ("auto", "sse", "http"):
+                    self._json({"error": "transport must be auto, sse or http"}, 400)
+                    return
+                hdrs = {str(k): str(v) for k, v in (body.get("headers") or {}).items() if str(v).strip()} \
+                    if isinstance(body.get("headers"), dict) else {}
+                servers[name] = {
+                    "url": url,
+                    "transport": transport,
+                    "headers": hdrs,
+                    "env": body.get("env") or {},
+                    "description": desc,
+                    "on_demand": on_demand,
+                    "enabled": True,
+                }
+            elif wrap_cmd:
+                wargs = ["mcp_cli_wrap.py", "--cmd", wrap_cmd]
+                if desc:
+                    wargs += ["--desc", desc]
+                if (body.get("cwd") or "").strip():
+                    wargs += ["--cwd", str(body.get("cwd")).strip()]
+                if body.get("readonly"):
+                    wargs.append("--readonly")
+                servers[name] = {
+                    "command": "python3",
+                    "args": wargs,
+                    "env": body.get("env") or {},
+                    "description": desc,
+                    "cli_wrap": wrap_cmd,
+                    "on_demand": on_demand,
+                    "enabled": True,
+                }
+            else:
+                if not cmd:
+                    self._json({"error": "command, url, or wrap_cmd is required"}, 400)
+                    return
+                args = body.get("args")
+                if isinstance(args, str):
+                    args = [a for a in args.split() if a]
+                servers[name] = {
+                    "command": cmd,
+                    "args": list(args or []),
+                    "env": body.get("env") or {},
+                    "description": desc,
+                    "on_demand": on_demand,
+                    "enabled": True,
+                }
+        elif action == "set_on_demand":
+            if name not in servers:
+                self._json({"error": "no such server"}, 404)
                 return
-            args = body.get("args")
-            if isinstance(args, str):
-                args = [a for a in args.split() if a]
-            servers[name] = {
-                "command": cmd,
-                "args": list(args or []),
-                "env": body.get("env") or {},
-                "enabled": True,
-            }
+            servers[name]["on_demand"] = bool(body.get("on_demand"))
+            action = "restart"
         elif action == "remove":
             if name not in servers:
                 self._json({"error": "no such server"}, 404)
