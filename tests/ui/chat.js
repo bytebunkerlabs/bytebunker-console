@@ -69,6 +69,7 @@ const TWO = ["user:first question", "bot:first answer", "user:second question", 
     await drain();
   };
   const open = async (title, n) => {
+    await page.click('[data-hub="workspaces"]');
     await page.click('[data-nav="sessions"]');
     await page.locator("#sessions-box .trow .tname", { hasText: title }).first().click();
     await page.waitForFunction((k) => document.querySelectorAll("#msgs > .msg").length === k && document.querySelector("#screen-playground.on"), n, { timeout: 8000 }).catch(() => {});

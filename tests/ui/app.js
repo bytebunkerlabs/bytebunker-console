@@ -33,8 +33,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.locator("#palette input").fill("gatew");
   await page.keyboard.press("Enter");
   await sleep(400);
-  check("palette: jumps to Gateways and highlights it in the sidebar", await page.locator("#screen-gateways.on").count() === 1
-        && await page.locator('.side [data-nav="gateways"].on').isVisible());
+  check("palette: jumps to Gateways and highlights Models hub + Gateways button", await page.locator("#screen-gateways.on").count() === 1
+        && await page.locator('.side [data-hub="models"].on').isVisible() && await page.locator('#hub-strip [data-nav="gateways"].on').isVisible());
   check("palette: closes after the jump", await page.locator("#palette").count() === 0);
   // ---- Gateways: the add and find forms open from their buttons
   check("gateways: forms folded behind buttons", await page.locator("#gw-add").isVisible() === false
@@ -44,7 +44,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.click("#gw-find-open"); await sleep(150);
   check("gateways: Find engines opens its form", await page.locator("#gw-find").isVisible());
   // ---- Settings: four tabs; the one picked comes back after a reload
-  await page.click('[data-nav="settings"]'); await sleep(600);
+  await page.click('[data-hub="settings"]'); await page.click('[data-nav="settings"]'); await sleep(600);
   check("settings: tabs, General first", await page.locator("#settings-tabs button").count() === 4
         && await page.locator("#settings-box .card:visible", { hasText: "Your data" }).count() === 1
         && await page.locator("#settings-box .card:visible", { hasText: "Roles" }).count() === 0);
@@ -57,7 +57,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.goto(BASE + "/"); await sleep(1000);
 
   // ---- Workflows: create one in the app, run it, watch the answer come in
-  await page.click('[data-nav="workflows"]');
+  await page.click('[data-hub="automations"]'); await page.click('[data-nav="workflows"]');
   await sleep(500);
   await page.click("#workflows-left .wf-new button");                 // + New workflow
   const form = page.locator("#workflows-left .wf-new");
@@ -90,12 +90,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check("approvals: the turn finished after the answer", r0.state === "done", r0.state);
 
   // ---- Sessions: bb's session has a terminal badge
-  await page.click('[data-nav="sessions"]');
+  await page.click('[data-hub="workspaces"]'); await page.click('[data-nav="sessions"]');
   await sleep(800);
   check("sessions: bb's session marked terminal", await page.locator("#sessions-box .src-chip", { hasText: "terminal" }).count() >= 1);
 
   // ---- Settings: profiles listed, a new one saved
-  await page.click('[data-nav="settings"]');
+  await page.click('[data-hub="settings"]'); await page.click('[data-nav="settings"]');
   await sleep(800);
   await page.click('#settings-tabs [data-stab="models"]');
   check("settings: built-in profiles listed", (await page.locator("#settings-box").innerText()).includes("Deep"));
@@ -160,7 +160,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await sleep(800);
   check("help: help: links open the guide", (await page.locator("#help-body h1").innerText()) === "Profiles");
   await page.click("#help-close");
-  await page.click('[data-nav="jobs"]');
+  await page.click('[data-hub="automations"]'); await page.click('[data-nav="jobs"]');
   await sleep(600);
   await page.locator("#screen-jobs .help-q").click();
   await sleep(800);

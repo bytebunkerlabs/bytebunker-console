@@ -46,15 +46,17 @@ async function spansOf(sid, n, state) {
   check("traces: a turn you stop is a stopped span, not a failed one", stopped.length === 1 && stopped[0].error === "", JSON.stringify(stopped));
   await post(ENG + "/_fake/script", []);
 
-  // ---- the screen: directly visible in the sidebar under Observe
+  // ---- the screen: consolidated under Traces & Usage with tactile hub buttons
   await page.goto(BASE + "/");
   await sleep(1000);
-  check("sidebar: Observe lists Usage, Traces, Health and Audit log directly",
-        await page.locator('.side [data-nav="usage"]').isVisible() && await page.locator('.side [data-nav="traces"]').isVisible()
-        && await page.locator('.side [data-nav="health"]').isVisible() && await page.locator('.side [data-nav="audit"]').isVisible());
-  await page.click('[data-nav="traces"]');
+  check("sidebar: Traces & Usage, Cluster and Settings consolidate observability cleanly",
+        await page.locator('.side [data-hub="activity"]').isVisible() && await page.locator('.side [data-hub="cluster"]').isVisible()
+        && await page.locator('.side [data-hub="settings"]').isVisible());
+  await page.click('[data-hub="activity"]');
   await sleep(800);
-  check("traces: opens directly from the sidebar", await page.locator("#screen-traces.on").count() === 1 && await page.locator('.side [data-nav="traces"].on').count() === 1);
+  check("traces: opens directly from Traces & Usage in the sidebar with tactile hub buttons",
+        await page.locator("#screen-traces.on").count() === 1 && await page.locator('.side [data-hub="activity"].on').count() === 1
+        && await page.locator('#hub-strip [data-nav="traces"].on').isVisible() && await page.locator('#hub-strip [data-nav="usage"]').isVisible());
   const rows = page.locator("#traces-list .trace-row");
   const texts = async () => (await rows.allInnerTexts()).map((t) => t.replace(/\s+/g, " "));
   let all = await texts();
@@ -175,7 +177,7 @@ async function spansOf(sid, n, state) {
   await page.locator("#screen-traces header .help-q").click(); await sleep(700);
   check("traces: the ? opens its guide", (await page.locator("#help-body").innerText().catch(() => "")).includes("Copy as OpenTelemetry"));
   await page.click("#help-close");
-  await page.click('[data-nav="sessions"]'); await sleep(700);
+  await page.click('[data-hub="workspaces"]'); await page.click('[data-nav="sessions"]'); await sleep(700);
   await page.click("#traces-sub"); await sleep(500);
   check("sessions: the trace log line opens Traces", await page.locator("#screen-traces.on").count() === 1);
   await page.click('[data-nav="playground"]'); await sleep(200);

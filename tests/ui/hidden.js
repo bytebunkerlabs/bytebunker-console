@@ -6,7 +6,7 @@ const { chromium } = require("playwright-core");
   await page.waitForTimeout(1500);
   const leaks = new Set();
   for (const s of ["playground", "sessions", "projects", "agents", "workflows", "jobs", "gateways", "models", "recipes", "evals", "cluster", "settings", "usage", "traces", "health", "audit", "skills", "plugins", "mcp"]) {
-    await page.click(`[data-nav="${s}"]`).catch(() => {});
+    await page.evaluate((n) => { const b = document.querySelector('[data-nav="' + n + '"]'); if (b) b.click(); }, s).catch(() => {});
     await page.waitForTimeout(400);
     const found = await page.evaluate(() => [...document.querySelectorAll("[hidden]")]
       .filter((el) => getComputedStyle(el).display !== "none")

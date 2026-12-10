@@ -21,11 +21,11 @@ const until = async (fn, ms) => { const end = Date.now() + (ms || 15000); for (;
   const want = maths.items.slice(0, 10).map((i) => i.expect);
   const replies = (wrong) => want.map((w, i) => ({ content: "Step by step.\nFinal answer: " + (i === wrong ? "123456789" : w) }));
 
-  // ---- the screen: directly visible in the sidebar under Serving
+  // ---- the screen: under Models hub with tactile hub card-buttons
   await page.goto(BASE + "/");
   await sleep(1000);
-  await page.click('[data-nav="evals"]'); await sleep(900);
-  check("evals: opens directly from the sidebar", await page.locator("#screen-evals.on").count() === 1 && await page.locator('.side [data-nav="evals"].on').count() === 1);
+  await page.click('[data-hub="models"]'); await page.click('[data-nav="evals"]'); await sleep(900);
+  check("evals: opens from Models hub", await page.locator("#screen-evals.on").count() === 1 && await page.locator('.side [data-hub="models"].on').count() === 1 && await page.locator('#hub-strip [data-nav="evals"].on').count() === 1);
   const setOptions = await page.locator("#eval-set option").allInnerTexts();
   check("evals: the two sets that come with the app", setOptions.some((t) => t.startsWith("Maths word problems · 200 tests")) && setOptions.some((t) => t.startsWith("Python functions · 50 tests")), setOptions.join(" | "));
   check("evals: nothing run yet says so", (await page.locator("#evals-box").innerText()).includes("No runs yet"));
@@ -59,8 +59,8 @@ const until = async (fn, ms) => { const end = Date.now() + (ms || 15000); for (;
   await post(ENG + "/_fake/script", replies(6));
   const second = (await post(BASE + "/api/evals", { action: "run", set: "maths", model: "fake-model", limit: 10 })).runs[0].id;
   await until(async () => (await get("/api/evals/run?id=" + second)).run.state === "done");
-  await page.click('[data-nav="evals"]'); await sleep(600);
-  check("sidebar: Evals opens directly in one click", await page.locator("#screen-evals.on").count() === 1 && await page.locator('.side [data-nav="evals"].on').count() === 1);
+  await page.click('[data-hub="models"]'); await page.click('[data-nav="evals"]'); await sleep(600);
+  check("hub: Evals opens cleanly under Models", await page.locator("#screen-evals.on").count() === 1 && await page.locator('.side [data-hub="models"].on').count() === 1);
   const newest = page.locator('.eval-run[data-id="' + second + '"]');
   await newest.locator(".h").click(); await sleep(700);
   await newest.locator("#eval-against").selectOption({ index: 1 }); await sleep(900);
@@ -131,7 +131,7 @@ const until = async (fn, ms) => { const end = Date.now() + (ms || 15000); for (;
   await until(async () => ((await get("/api/sessions?id=" + t1.session)).messages || []).length === 2);
   await post(BASE + "/api/sessions/" + t1.session + "/turns", { text: "And the invoices?", model: "fake-model" }, { "X-BB-Client": "cli" });
   await until(async () => ((await get("/api/sessions?id=" + t1.session)).messages || []).length === 4);
-  await page.click('[data-nav="sessions"]'); await sleep(900);
+  await page.click('[data-hub="workspaces"]'); await page.click('[data-nav="sessions"]'); await sleep(900);
   await page.locator("#sessions-box", { hasText: "Where is the refund form?" }).getByText("Where is the refund form?").first().click(); await sleep(1200);
   check("playground: an answer has a test button beside good and bad", await page.locator("#msgs .save-test").count() === 2);
   await page.locator("#msgs .save-test").last().click(); await sleep(600);

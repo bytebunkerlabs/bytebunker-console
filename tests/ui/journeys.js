@@ -255,6 +255,7 @@ const check = (name, ok, detail) => { results.push([name, !!ok, detail || ""]); 
   await page.selectOption("#access-select", "local");
 
   // ---- Sessions: a session saved elsewhere appears live; opening it loads its messages
+  await page.click('[data-hub="workspaces"]');
   await page.click('[data-nav="sessions"]');
   await page.waitForTimeout(1000);
   await post("/api/sessions", { id: "s-ui-check", title: "saved by another client", model: "fake-model", turns: 2, chars: 20, updated: Date.now(),
@@ -305,6 +306,7 @@ const check = (name, ok, detail) => { results.push([name, !!ok, detail || ""]); 
 
   // ---- Projects: made in the form, its folder made, then picked in the Playground
   const projDir = require("path").join(require("os").tmpdir(), "bb-ui-project-" + Date.now(), "billing");
+  await page.click('[data-hub="workspaces"]');
   await page.click('[data-nav="projects"]');
   await page.waitForTimeout(800);
   await page.click("#new-project");
@@ -332,10 +334,10 @@ const check = (name, ok, detail) => { results.push([name, !!ok, detail || ""]); 
   try { require("fs").rmSync(require("path").dirname(projDir), { recursive: true, force: true }); } catch (e) {}
 
   // ---- Add a rack: pair over ssh, see what was found, keep it; the card then drives it
-  // Deploy, Models, Gateways, Cluster and Evals are all directly visible 1-click buttons in the sidebar
-  check("sidebar: Serving lists Deploy, Models, Gateways, Cluster and Evals directly",
-        await page.locator('.side [data-nav="recipes"]').isVisible() && await page.locator('.side [data-nav="models"]').isVisible()
-        && await page.locator('.side [data-nav="gateways"]').isVisible() && await page.locator('.side [data-nav="evals"]').isVisible());
+  // Models & Cluster hubs consolidate Deploy, Models, Gateways, Cluster and Evals cleanly in the sidebar
+  check("sidebar: Models & Cluster consolidate Deploy, Models, Gateways, Cluster and Evals cleanly",
+        await page.locator('.side [data-hub="models"]').isVisible() && await page.locator('.side [data-hub="cluster"]').isVisible());
+  await page.click('[data-hub="models"]');
   await page.click('[data-nav="recipes"]');
   await page.waitForTimeout(1200);
   // with no machine added, Deploy opens on this computer, and offers to install dgx-serve here

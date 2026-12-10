@@ -213,17 +213,38 @@
 
   /* ---------------- nav ---------------- */
   const screens = ["playground", "sessions", "projects", "video", "skills", "plugins", "mcp", "agents", "workflows", "jobs", "gateways", "models", "recipes", "evals", "cluster", "settings", "usage", "traces", "health", "audit"];
+  const HUBS = {
+    workspaces: ["projects", "sessions"],
+    models: ["recipes", "models", "gateways", "evals"],
+    cluster: ["cluster", "health"],
+    automations: ["workflows", "jobs"],
+    extensions: ["mcp", "skills", "plugins"],
+    activity: ["traces", "usage"],
+    settings: ["settings", "audit"],
+  };
+  const HUB_OF = {};
+  for (const [h, list] of Object.entries(HUBS)) for (const s of list) HUB_OF[s] = h;
+  const hubLast = {};
   function go(s) {
     // a screen whose nav entry is hidden (not set up here) is not reachable by link
     const nav = document.querySelector(`[data-nav="${s}"]`);
     if (!screens.includes(s) || (nav && nav.hidden)) s = "playground";
     state.screen = s;
+    const hub = HUB_OF[s] || "";
+    if (hub) hubLast[hub] = s;
     // the screen lives in the URL hash: a reload stays put, a link can open one
     try { if (location.hash.slice(1) !== s) history.replaceState(null, "", s === "playground" ? location.pathname + location.search : "#" + s); } catch (e) {}
     screens.forEach((id) => {
       $("screen-" + id).classList.toggle("on", id === s);
-      document.querySelector(`[data-nav="${id}"]`).classList.toggle("on", id === s);
+      const nb = document.querySelector(`[data-nav="${id}"]`);
+      if (nb) nb.classList.toggle("on", id === s);
     });
+    document.querySelectorAll("[data-hub]").forEach((b) => b.classList.toggle("on", b.dataset.hub === hub));
+    const strip = $("hub-strip");
+    if (strip) {
+      strip.hidden = !hub;
+      strip.querySelectorAll("[data-hub-bar]").forEach((bar) => { bar.hidden = bar.dataset.hubBar !== hub; });
+    }
     $("panel").classList.toggle("on", s === "playground" && panelWanted);
     if (s === "sessions") renderSessions();
     if (s === "projects") renderProjects();
@@ -247,6 +268,10 @@
     if (s === "video") vidRefresh();
   }
   document.querySelectorAll("[data-nav]").forEach((b) => (b.onclick = () => go(b.dataset.nav)));
+  document.querySelectorAll("[data-hub]").forEach((b) => (b.onclick = () => {
+    const h = b.dataset.hub, list = HUBS[h] || [];
+    go(hubLast[h] || list[0] || "playground");
+  }));
   document.querySelectorAll("[data-goto]").forEach((b) => (b.onclick = () => go(b.dataset.goto)));
   setTimeout(() => healthBadge(), 1500);              // an alert that fired while the app was closed shows at once
 
@@ -2333,6 +2358,7 @@
     state.calib = null;
     state.attachments = []; renderAttachChips();
     state.chatView = "chat";
+    drawSideRecent();
     go("playground");
     // a new chat keeps whatever skills are attached — they are a working set,
     // not a per-conversation choice, and clearing them surprises people
@@ -2415,10 +2441,51 @@
     return new Date(ms).toLocaleDateString();
   }
 
+  let sideRecentCache = [];
+  function drawSideRecent(list) {
+    if (Array.isArray(list)) sideRecentCache = list;
+    const box = $("side-recent");
+    if (!box) return;
+    const items = (sideRecentCache || []).slice(0, 4);
+    if (!items.length) { box.hidden = true; box.textContent = ""; return; }
+    box.hidden = false;
+    box.textContent = "";
+    for (const s of items) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "side-recent-item" + (s.id === state.session ? " on" : "");
+      b.dataset.sid = s.id;
+      b.title = (s.title || "untitled") + (s.model ? " · " + s.model : "");
+      const dot = document.createElement("span");
+      dot.className = "access-dot " + (s.max_access || s.access || "local");
+      const t = document.createElement("span");
+      t.className = "t";
+      t.textContent = s.title || "untitled";
+      b.append(dot, t);
+      b.onclick = () => openSession(s.id);
+      box.appendChild(b);
+    }
+    if ((sideRecentCache || []).length > 4) {
+      const more = document.createElement("button");
+      more.type = "button";
+      more.className = "side-recent-more";
+      more.textContent = "All " + sideRecentCache.length + " chats \u2192";
+      more.onclick = () => go("sessions");
+      box.appendChild(more);
+    }
+  }
+  async function refreshSideRecent() {
+    try {
+      const res = await fetch("/api/sessions");
+      if (res.ok) drawSideRecent(await res.json());
+    } catch (e) {}
+  }
+
   async function renderSessions() {
     const box = $("sessions-box");
     let list = [];
     try { list = await (await fetch("/api/sessions")).json(); } catch (e) {}
+    drawSideRecent(list);
     fetch("/api/traces").then((r) => r.json()).then((t) => {
       const mb = (t.bytes || 0) / 1e6;
       $("traces-sub").textContent = t.days
@@ -2541,6 +2608,7 @@
   }
   onLive("jobs", () => { if (state.screen === "jobs") renderJobs(true); });
   onLive("sessions", (e) => {
+    refreshSideRecent();
     if (state.screen === "sessions") renderSessions();
     // the chat open here grew somewhere else (bb in a terminal, another tab):
     // show it now, before a turn from here saves over what was added there
@@ -4825,6 +4893,7 @@
     if (full.model && state.models.includes(full.model)) { state.model = full.model; $("model-select").value = full.model; servingLine(); }
     setProject(full.project && projectById(full.project) ? full.project : "");
     setAccess(full.access || "local");
+    drawSideRecent();
     go("playground");
     renderMessages();
     attachRunningTurn();
@@ -8394,7 +8463,9 @@
     let n = 0;
     try { n = ((await (await fetch("/api/health/alerts")).json()).firing || []).length; } catch (e) { return; }
     const b = document.querySelector('[data-nav="health"]'); if (b) b.classList.toggle("alerting", n > 0);
+    const hb = document.querySelector('[data-hub="cluster"]'); if (hb) hb.classList.toggle("alerting", n > 0);
     const c = $("health-n"); if (c) c.textContent = n ? String(n) : "";
+    const hc = $("health-hub-n"); if (hc) hc.textContent = n ? String(n) : "";
   }
   function healthAlertRow(a, cls) {
     const row = evalEl("div", "health-alert");
@@ -9915,6 +9986,7 @@
     addHelpButtons();
     updateNotices();
     loadProjects();
+    refreshSideRecent();
     onLive("config", () => loadProjects());
     $("project-select").onchange = async () => {
       const id = $("project-select").value;

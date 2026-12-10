@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ByteBunker</title>
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/console.css">
+<link rel="stylesheet" href="/console.css?v=0.9.2a-clean">
 </head>
 <body>
 <div class="shell">
@@ -22,45 +22,28 @@
     <div class="side-scroll">
       <nav class="nav">
         <button data-nav="playground"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><rect x="2" y="3" width="12" height="9" rx="2"/><path d="M5.5 14.2h5"/></svg><span>Playground</span></button>
-        <button data-nav="sessions"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 6.4h6M5 9.4h3.6"/></svg><span>Sessions</span></button>
-        <button data-nav="projects"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"><path d="M2 4.6A1.6 1.6 0 0 1 3.6 3h2.6l1.4 1.6h4.8A1.6 1.6 0 0 1 14 6.2v5.2a1.6 1.6 0 0 1-1.6 1.6H3.6A1.6 1.6 0 0 1 2 11.4z"/></svg><span>Projects</span></button>
+        <div class="side-recent" id="side-recent" hidden></div>
+        <button data-hub="workspaces"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"><path d="M2 4.6A1.6 1.6 0 0 1 3.6 3h2.6l1.4 1.6h4.8A1.6 1.6 0 0 1 14 6.2v5.2a1.6 1.6 0 0 1-1.6 1.6H3.6A1.6 1.6 0 0 1 2 11.4z"/></svg><span>Projects &amp; History</span></button>
         <button data-nav="video" id="nav-video" hidden><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"><rect x="2" y="3.2" width="12" height="9.6" rx="2"/><path d="M6.6 6l3.2 2-3.2 2z" fill="currentColor" stroke="none"/></svg><span>Video studio</span></button>
       </nav>
 
-      <div class="nav-label">Serving</div>
+      <div class="nav-label">Infrastructure</div>
       <nav class="nav">
-        <button data-nav="recipes"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.4v7.4M5.2 5.2 8 2.4l2.8 2.8"/><path d="M2.6 10.6v1.6A1.4 1.4 0 0 0 4 13.6h8a1.4 1.4 0 0 0 1.4-1.4v-1.6"/></svg><span>Deploy</span></button>
-        <button data-nav="models"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35"><rect x="2.5" y="2.6" width="11" height="4.2" rx="1.3"/><rect x="2.5" y="9.2" width="11" height="4.2" rx="1.3"/></svg><span>Models</span></button>
-        <button data-nav="gateways"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.2" cy="8" r="1.8"/><circle cx="11.8" cy="4.4" r="1.8"/><circle cx="11.8" cy="11.6" r="1.8"/><path d="M5.9 7.2 10.1 5.2M5.9 8.8l4.2 2"/></svg><span>Gateways</span></button>
-        <button data-nav="cluster"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35"><rect x="2" y="2.6" width="12" height="4.4" rx="1.3"/><rect x="2" y="9" width="12" height="4.4" rx="1.3"/><circle cx="4.7" cy="4.8" r="0.75" fill="currentColor" stroke="none"/><circle cx="4.7" cy="11.2" r="0.75" fill="currentColor" stroke="none"/></svg><span>Cluster</span></button>
-        <button data-nav="evals"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="2.4" width="11" height="11.2" rx="1.8"/><path d="m5.3 8.3 1.8 1.8 3.6-3.8"/></svg><span>Evals</span></button>
+        <button data-hub="models"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35"><rect x="2.5" y="2.6" width="11" height="4.2" rx="1.3"/><rect x="2.5" y="9.2" width="11" height="4.2" rx="1.3"/></svg><span>Models</span></button>
+        <button data-hub="cluster"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35"><rect x="2" y="2.6" width="12" height="4.4" rx="1.3"/><rect x="2" y="9" width="12" height="4.4" rx="1.3"/><circle cx="4.7" cy="4.8" r="0.75" fill="currentColor" stroke="none"/><circle cx="4.7" cy="11.2" r="0.75" fill="currentColor" stroke="none"/></svg><span>Cluster</span><em class="n nav-badge" id="health-hub-n"></em></button>
       </nav>
 
-      <div class="nav-label">Automate</div>
+      <div class="nav-label">Agents &amp; Lab</div>
       <nav class="nav">
-        <button data-nav="agents"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="5" r="2.4"/><path d="M3.4 13.2a4.6 4.6 0 0 1 9.2 0"/></svg><span>Agents</span></button>
-        <button data-nav="workflows"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.4" width="4.4" height="3.6" rx="1"/><rect x="9.6" y="10" width="4.4" height="3.6" rx="1"/><path d="M6.4 4.2h3.2a1.6 1.6 0 0 1 1.6 1.6V10"/></svg><span>Workflows</span></button>
-        <button data-nav="jobs"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.6"/><path d="M8 4.8V8l2.4 1.6"/></svg><span>Jobs</span></button>
+        <button data-nav="agents"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="5" r="2.4"/><path d="M3.4 13.2a4.6 4.6 0 0 1 9.2 0"/></svg><span>Agents &amp; Court</span></button>
+        <button data-hub="automations"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.4" width="4.4" height="3.6" rx="1"/><rect x="9.6" y="10" width="4.4" height="3.6" rx="1"/><path d="M6.4 4.2h3.2a1.6 1.6 0 0 1 1.6 1.6V10"/></svg><span>Automations</span></button>
+        <button data-hub="extensions"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="11" height="10" rx="2"/><path d="M5.2 7l2 1.6-2 1.6M8.6 10.2h2.4"/></svg><span>Extensions</span></button>
       </nav>
 
-      <div class="nav-label">Tools</div>
+      <div class="nav-label">System</div>
       <nav class="nav">
-        <button data-nav="mcp"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="11" height="10" rx="2"/><path d="M5.2 7l2 1.6-2 1.6M8.6 10.2h2.4"/></svg><span>MCP servers</span></button>
-        <button data-nav="skills"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 3h9.6a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H3.2a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M5.2 6.2h5.6M5.2 9.2h3.6"/></svg><span>Skills</span></button>
-        <button data-nav="plugins"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 2.6v2.6M9.8 2.6v2.6M4.2 5.2h7.6v3.2a3.8 3.8 0 0 1-7.6 0zM8 12.2v1.6"/></svg><span>Plugins</span></button>
-      </nav>
-
-      <div class="nav-label">Observe</div>
-      <nav class="nav">
-        <button data-nav="usage"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3.2 13V8.4M8 13V3.4M12.8 13v-3.1"/></svg><span>Usage</span></button>
-        <button data-nav="traces"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 4.4h7.2M6.2 8h7.2M3.8 11.6h6.4"/><circle cx="11.8" cy="4.4" r="1.1"/><circle cx="4.2" cy="8" r="1.1"/><circle cx="12.2" cy="11.6" r="1.1"/></svg><span>Traces</span></button>
-        <button data-nav="health"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 8.4h2.6l1.7-3.8 2.8 7.2 1.8-3.4h2.7"/></svg><span>Health</span><em class="n nav-badge" id="health-n"></em></button>
-        <button data-nav="audit"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2 13 4.2v3.9c0 3-2.1 5-5 5.9-2.9-.9-5-2.9-5-5.9V4.2z"/><path d="m5.8 8.1 1.5 1.5 3-3.1"/></svg><span>Audit log</span></button>
-      </nav>
-
-      <div class="nav-label">App</div>
-      <nav class="nav">
-        <button data-nav="settings"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.1"/><path d="M8 1.9v1.6M8 12.5v1.6M3.7 3.7l1.1 1.1M11.2 11.2l1.1 1.1M1.9 8h1.6M12.5 8h1.6M3.7 12.3l1.1-1.1M11.2 4.8l1.1-1.1"/></svg><span>Settings</span></button>
+        <button data-hub="activity"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 4.4h7.2M6.2 8h7.2M3.8 11.6h6.4"/><circle cx="11.8" cy="4.4" r="1.1"/><circle cx="4.2" cy="8" r="1.1"/><circle cx="12.2" cy="11.6" r="1.1"/></svg><span>Traces &amp; Usage</span></button>
+        <button data-hub="settings"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.1"/><path d="M8 1.9v1.6M8 12.5v1.6M3.7 3.7l1.1 1.1M11.2 11.2l1.1 1.1M1.9 8h1.6M12.5 8h1.6M3.7 12.3l1.1-1.1M11.2 4.8l1.1-1.1"/></svg><span>Settings</span></button>
         <button type="button" id="nav-help"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><circle cx="8" cy="8" r="5.8"/><path d="M6.4 6.3a1.7 1.7 0 0 1 3.2.6c0 1.1-1.6 1.4-1.6 2.5M8 11.4v.1"/></svg><span>Help</span></button>
       </nav>
     </div>
@@ -86,6 +69,39 @@
       <div class="help-body" id="help-body"></div>
     </aside>
     <div class="app-banner msg-note" id="app-banner" hidden><span id="app-banner-text"></span><button type="button" class="linky" id="app-banner-close">dismiss</button></div>
+    <div class="hub-strip" id="hub-strip" hidden>
+      <div class="hub-bar" data-hub-bar="workspaces" hidden>
+        <button type="button" data-nav="projects"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M2 4.6A1.6 1.6 0 0 1 3.6 3h2.6l1.4 1.6h4.8A1.6 1.6 0 0 1 14 6.2v5.2a1.6 1.6 0 0 1-1.6 1.6H3.6A1.6 1.6 0 0 1 2 11.4z"/></svg><span class="hub-txt"><b>Projects</b><small>Folders, instructions &amp; lab scope</small></span></button>
+        <button type="button" data-nav="sessions"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M5 6.4h6M5 9.4h3.6"/></svg><span class="hub-txt"><b>Chat History</b><small>Saved conversations &amp; JSONL export</small></span></button>
+      </div>
+      <div class="hub-bar" data-hub-bar="models" hidden>
+        <button type="button" data-nav="recipes"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.4v7.4M5.2 5.2 8 2.4l2.8 2.8"/><path d="M2.6 10.6v1.6A1.4 1.4 0 0 0 4 13.6h8a1.4 1.4 0 0 0 1.4-1.4v-1.6"/></svg><span class="hub-txt"><b>Deploy</b><small>Serve models with dgx-serve</small></span></button>
+        <button type="button" data-nav="models"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.5" y="2.6" width="11" height="4.2" rx="1.3"/><rect x="2.5" y="9.2" width="11" height="4.2" rx="1.3"/></svg><span class="hub-txt"><b>Loaded Models</b><small>Live upstream catalog</small></span></button>
+        <button type="button" data-nav="gateways"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.2" cy="8" r="1.8"/><circle cx="11.8" cy="4.4" r="1.8"/><circle cx="11.8" cy="11.6" r="1.8"/><path d="M5.9 7.2 10.1 5.2M5.9 8.8l4.2 2"/></svg><span class="hub-txt"><b>Gateways &amp; Keys</b><small>Endpoints &amp; client API keys</small></span></button>
+        <button type="button" data-nav="evals"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="2.4" width="11" height="11.2" rx="1.8"/><path d="m5.3 8.3 1.8 1.8 3.6-3.8"/></svg><span class="hub-txt"><b>Evals</b><small>Benchmarks &amp; test sets</small></span></button>
+      </div>
+      <div class="hub-bar" data-hub-bar="cluster" hidden>
+        <button type="button" data-nav="cluster"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2.6" width="12" height="4.4" rx="1.3"/><rect x="2" y="9" width="12" height="4.4" rx="1.3"/><circle cx="4.7" cy="4.8" r="0.75" fill="currentColor" stroke="none"/><circle cx="4.7" cy="11.2" r="0.75" fill="currentColor" stroke="none"/></svg><span class="hub-txt"><b>Live Rack</b><small>GPUs, nodes &amp; local audit</small></span></button>
+        <button type="button" data-nav="health"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.2 8.4h2.6l1.7-3.8 2.8 7.2 1.8-3.4h2.7"/></svg><span class="hub-txt"><b>Health &amp; Alerts</b><small>30-day telemetry &amp; rules</small></span><em class="n nav-badge" id="health-n"></em></button>
+      </div>
+      <div class="hub-bar" data-hub-bar="automations" hidden>
+        <button type="button" data-nav="workflows"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.4" width="4.4" height="3.6" rx="1"/><rect x="9.6" y="10" width="4.4" height="3.6" rx="1"/><path d="M6.4 4.2h3.2a1.6 1.6 0 0 1 1.6 1.6V10"/></svg><span class="hub-txt"><b>Templates</b><small>Saved prompts with {{blanks}}</small></span></button>
+        <button type="button" data-nav="jobs"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.6"/><path d="M8 4.8V8l2.4 1.6"/></svg><span class="hub-txt"><b>Schedules</b><small>Cron &amp; recurring jobs</small></span></button>
+      </div>
+      <div class="hub-bar" data-hub-bar="extensions" hidden>
+        <button type="button" data-nav="mcp"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="11" height="10" rx="2"/><path d="M5.2 7l2 1.6-2 1.6M8.6 10.2h2.4"/></svg><span class="hub-txt"><b>MCP &amp; CLI Tools</b><small>Burp, Artex, HTTP/SSE &amp; wrappers</small></span></button>
+        <button type="button" data-nav="skills"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 3h9.6a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H3.2a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M5.2 6.2h5.6M5.2 9.2h3.6"/></svg><span class="hub-txt"><b>Skills</b><small>On-demand instructions</small></span></button>
+        <button type="button" data-nav="plugins"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6.2 2.6v2.6M9.8 2.6v2.6M4.2 5.2h7.6v3.2a3.8 3.8 0 0 1-7.6 0zM8 12.2v1.6"/></svg><span class="hub-txt"><b>Plugins</b><small>Bundled tool &amp; skill packs</small></span></button>
+      </div>
+      <div class="hub-bar" data-hub-bar="activity" hidden>
+        <button type="button" data-nav="traces"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 4.4h7.2M6.2 8h7.2M3.8 11.6h6.4"/><circle cx="11.8" cy="4.4" r="1.1"/><circle cx="4.2" cy="8" r="1.1"/><circle cx="12.2" cy="11.6" r="1.1"/></svg><span class="hub-txt"><b>Call &amp; Tool Traces</b><small>Every prompt, tool run &amp; span</small></span></button>
+        <button type="button" data-nav="usage"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M3.2 13V8.4M8 13V3.4M12.8 13v-3.1"/></svg><span class="hub-txt"><b>14-Day Usage</b><small>Tokens, speed &amp; error rates</small></span></button>
+      </div>
+      <div class="hub-bar" data-hub-bar="settings" hidden>
+        <button type="button" data-nav="settings"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.1"/><path d="M8 1.9v1.6M8 12.5v1.6M3.7 3.7l1.1 1.1M11.2 11.2l1.1 1.1M1.9 8h1.6M12.5 8h1.6M3.7 12.3l1.1-1.1M11.2 4.8l1.1-1.1"/></svg><span class="hub-txt"><b>App Settings</b><small>Sandbox, roles &amp; profiles</small></span></button>
+        <button type="button" data-nav="audit"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2 13 4.2v3.9c0 3-2.1 5-5 5.9-2.9-.9-5-2.9-5-5.9V4.2z"/><path d="m5.8 8.1 1.5 1.5 3-3.1"/></svg><span class="hub-txt"><b>Audit Log</b><small>Tamper-evident change history</small></span></button>
+      </div>
+    </div>
     <!-- Playground -->
     <section class="screen on" id="screen-playground">
       <header>
@@ -182,20 +198,22 @@
     </section>
 
     <section class="screen" id="screen-agents">
-      <header><h1>Agents</h1><span class="sub">Agents that persist, and a court of sandboxed workers · <span id="agents-sub">—</span></span><div class="grow"></div><button type="button" class="ghost-btn" id="agents-how" style="font-size:12px" title="On bytebunkerlabs.ai: how agents run, their sandbox and their access to your data">How agents run ↗</button></header>
-      <div class="screen-bar"><div class="seg-bar" id="agents-tabs"><button class="on" data-atab="agents">Agents</button><button data-atab="court">Court</button><button data-atab="settings">Settings</button></div></div>
+      <header><h1>Agents &amp; Court</h1><span class="sub">Persistent agents and sandboxed worker court · <span id="agents-sub">—</span></span><div class="grow"></div>
+        <div class="seg-bar" id="agents-tabs"><button class="on" data-atab="agents">Agents &amp; Court</button><button data-atab="court">Court</button><button data-atab="settings">Worker Setup</button></div>
+        <button type="button" class="ghost-btn" id="agents-how" style="font-size:12px" title="On bytebunkerlabs.ai: how agents run, their sandbox and their access to your data">How agents run ↗</button>
+      </header>
       <div class="scroll agents-grid">
         <div class="agents-left">
+        <div class="card" id="court-overview-box" data-apane="agents court">
+          <div class="skill-head"><div class="skill-id"><b>The Court</b><span class="src">a master agent and sandboxed workers for multi-step goals</span></div>
+            <span style="display:flex;gap:8px"><button class="ghost-btn" id="court-open-settings" type="button">Roles &amp; worker setup</button><button class="solid-btn" id="court-new-goal" type="button">New goal</button></span></div>
+          <div class="hint">Give the Court a complex goal in the right pane: the master plans, delegates parallel tasks to isolated workers, and synthesizes the final answer.</div>
+        </div>
         <div class="card" id="pa-box" data-apane="agents">
           <div class="skill-head"><div class="skill-id"><b>Your agents</b><span class="src" id="pa-sub">each has a purpose, rules, a budget and a memory</span></div>
             <span style="display:flex;gap:8px"><button class="ghost-btn" id="pa-ask-any" type="button" title="An ask to no agent in particular: the concierge answers, or hands it to the agent whose purpose fits">Ask anyone</button><button class="solid-btn" id="pa-new" type="button">New agent</button></span></div>
           <div id="pa-form"></div>
           <div id="pa-list" class="cards-col"></div>
-        </div>
-        <div class="card" id="court-overview-box" data-apane="court" hidden>
-          <div class="skill-head"><div class="skill-id"><b>The Court</b><span class="src">a master agent and sandboxed workers for multi-step goals</span></div>
-            <span style="display:flex;gap:8px"><button class="ghost-btn" id="court-open-settings" type="button">Roles &amp; worker setup</button><button class="solid-btn" id="court-new-goal" type="button">New goal</button></span></div>
-          <div class="hint">Give the Court a complex goal in the right pane: the master plans, delegates parallel tasks to isolated workers, and synthesizes the final answer.</div>
         </div>
         <div id="agents-live" data-apane="agents court">
           <div class="glabel" style="margin-bottom:8px">What the court is doing</div>
@@ -338,9 +356,7 @@
     </section>
 
     <section class="screen" id="screen-models">
-      <header><h1>Models</h1><span class="sub" id="models-sub">OpenAI-compatible upstream</span><div class="grow"></div>
-        <button type="button" class="ghost-btn" data-goto="gateways">Gateways</button>
-        <button type="button" class="ghost-btn" data-goto="evals">Run eval</button>
+      <header><h1>Loaded Models</h1><span class="sub" id="models-sub">OpenAI-compatible upstream</span><div class="grow"></div>
         <button type="button" class="solid-btn" data-goto="recipes">Deploy model</button>
       </header>
       <div class="scroll" style="display:flex;flex-direction:column;gap:22px">
@@ -362,10 +378,9 @@
     <!-- Cluster -->
     <section class="screen" id="screen-cluster">
       <header>
-        <h1>Cluster</h1><span class="sub" id="cluster-sub">—</span><div class="grow"></div>
+        <h1>Live Rack</h1><span class="sub" id="cluster-sub">—</span><div class="grow"></div>
         <span class="live mono" style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)" id="cluster-poll"><span class="dot"></span>—</span>
-        <button class="ghost-btn" data-goto="health" type="button" style="margin-left:8px">Health &amp; alerts</button>
-        <button class="ghost-btn" id="cluster-monitors-btn" type="button">Monitors</button>
+        <button class="ghost-btn" id="cluster-monitors-btn" type="button" style="margin-left:8px">Monitors</button>
       </header>
       <div class="scroll">
         <div id="cluster-monitors" hidden></div>
@@ -390,21 +405,19 @@
     <!-- Usage -->
     <!-- Scheduled jobs -->
     <section class="screen" id="screen-jobs">
-      <header><h1>Jobs</h1><span class="sub">Prompts and workflows that run on a schedule · <span id="jobs-sub">—</span></span><div class="grow"></div>
-        <button type="button" class="ghost-btn" data-goto="workflows">Templates</button>
-        <button type="button" class="solid-btn" id="jobs-header-new">＋ New job</button>
+      <header><h1>Schedules</h1><span class="sub">Prompts and workflows that run on a schedule · <span id="jobs-sub">—</span></span><div class="grow"></div>
+        <button type="button" class="solid-btn" id="jobs-header-new">＋ New schedule</button>
       </header>
       <div class="scroll agents-grid">
         <div class="agents-left" id="jobs-left"></div>
-        <aside class="agents-detail card" id="jobs-detail"><div class="empty-state"><b>Pick a job</b><span>Select a job on the left to see its runs and what the model produced. A chat job is one prompt with the app's tools and skills; Court and agent schedules appear here too. Times use this computer's local time.</span></div></aside>
+        <aside class="agents-detail card" id="jobs-detail"><div class="empty-state"><b>Pick a schedule</b><span>Select a scheduled job on the left to see its runs and what the model produced. A chat job is one prompt with the app's tools and skills (or a Workflow template); Court and agent schedules appear here too. Times use this computer's local time.</span></div></aside>
       </div>
     </section>
 
     <!-- Workflows -->
     <section class="screen" id="screen-workflows">
-      <header><h1>Workflows</h1><span class="sub">Saved prompts with blanks to fill · <span id="workflows-sub">—</span></span><div class="grow"></div>
-        <button type="button" class="ghost-btn" data-goto="jobs">Schedules</button>
-        <button type="button" class="solid-btn" id="wf-header-new">＋ New workflow</button>
+      <header><h1>Templates</h1><span class="sub">Saved prompts with blanks to fill · <span id="workflows-sub">—</span></span><div class="grow"></div>
+        <button type="button" class="solid-btn" id="wf-header-new">＋ New template</button>
       </header>
       <div class="scroll agents-grid">
         <div class="agents-left" id="workflows-left"></div>
@@ -414,7 +427,7 @@
 
     <!-- MCP servers -->
     <section class="screen" id="screen-mcp">
-      <header><h1>MCP servers</h1><span class="sub">Tool servers the model can call · <span id="mcp-sub">—</span></span></header>
+      <header><h1>MCP &amp; CLI Tools</h1><span class="sub">Zero-bloat tool servers, HTTP/SSE endpoints &amp; CLI/Docker wrappers · <span id="mcp-sub">—</span></span></header>
       <div class="scroll agents-grid">
         <div class="agents-left" id="mcp-left"></div>
         <aside class="agents-detail card" id="mcp-detail"><div class="empty-state"><b>Pick a server</b><span>Select an MCP server on the left to inspect its tools, or add one from the catalog. "Install locally" pre-installs the package (and for Playwright the Chromium build) on this host and streams the log here.</span></div></aside>
@@ -422,29 +435,25 @@
     </section>
 
     <section class="screen" id="screen-settings">
-      <header><h1>Settings</h1><span class="sub" id="settings-sub">—</span></header>
-      <div class="screen-bar" id="settings-bar"></div>
+      <header><h1>Settings</h1><span class="sub" id="settings-sub">—</span><div class="grow"></div><div id="settings-bar"></div></header>
       <div class="scroll"><div class="cards-col settings-col" id="settings-box"></div></div>
     </section>
 
     <section class="screen" id="screen-usage">
-      <header><h1>Usage</h1><span class="sub">Last 14 days of what went through ByteBunker · an engine's own totals, whoever called it, are on Cluster</span><div class="grow"></div>
-        <button type="button" class="ghost-btn" data-goto="traces">Call &amp; tool traces</button>
-      </header>
+      <header><h1>14-Day Usage</h1><span class="sub">Last 14 days of what went through ByteBunker · an engine's own totals, whoever called it, are on Cluster</span></header>
       <div class="scroll" style="display:flex;flex-direction:column;gap:14px" id="usage-box"></div>
     </section>
     <!-- Evals -->
     <section class="screen" id="screen-evals">
       <header><h1>Evals</h1><span class="sub">Measure a model on a set of tests · <span id="evals-sub">—</span></span><div class="grow"></div>
+        <div id="evals-bar"></div>
         <button type="button" class="solid-btn" id="evals-header-new-set">＋ New test set</button>
       </header>
-      <div class="screen-bar" id="evals-bar"></div>
       <div class="scroll" id="evals-box"></div>
     </section>
     <!-- Traces -->
     <section class="screen" id="screen-traces">
-      <header><h1>Traces</h1><span class="sub">Every model call and tool run, as it was sent and as it came back · <span id="traces-count">—</span></span><div class="grow"></div>
-        <button type="button" class="ghost-btn" data-goto="usage">14-day usage</button>
+      <header><h1>Call &amp; Tool Traces</h1><span class="sub">Every model call and tool run, as it was sent and as it came back · <span id="traces-count">—</span></span><div class="grow"></div>
         <button type="button" class="ghost-btn" id="traces-refresh" title="Read the log again">Refresh</button></header>
       <div class="filter-toolbar audit-bar traces-bar">
         <div class="btn-group" id="traces-kinds"></div>
@@ -461,9 +470,7 @@
     </section>
     <!-- Health -->
     <section class="screen" id="screen-health">
-      <header><h1>Health</h1><span class="sub">What every engine and machine did, kept for a month · <span id="health-sub">—</span></span><div class="grow"></div>
-        <button type="button" class="ghost-btn" data-goto="cluster">Live rack</button>
-      </header>
+      <header><h1>Health &amp; Alerts</h1><span class="sub">What every engine and machine did, kept for a month · <span id="health-sub">—</span></span></header>
       <div class="scroll" id="health-box"></div>
     </section>
     <!-- Audit log -->
@@ -569,7 +576,7 @@
   </aside>
 </div>
 
-<script type="module" src="/js/main.js"></script>
-<script src="/console.js"></script>
+<script type="module" src="/js/main.js?v=0.9.2a-clean"></script>
+<script src="/console.js?v=0.9.2a-clean"></script>
 </body>
 </html>
