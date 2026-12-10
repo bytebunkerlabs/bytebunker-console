@@ -36,6 +36,24 @@ def _default_state():
     }
 
 
+def _real(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _with_disk(recs, free_gb):
+    """Each recipe with disk_ok: whether its weights fit the free disk. None when either is not known."""
+    return [dict(r, disk_ok=(r["weights_gb"] <= free_gb) if _real(r.get("weights_gb")) and _real(free_gb) else None)
+            for r in recs]
+
+
+def _smallest_fit(recs):
+    """The recipe to suggest: the smallest that fits this computer's memory and its disk, or None.
+    The first one listed is never taken in its place: a list starts with whatever sorts first."""
+    ok = [r for r in recs if r.get("fits") is True and r.get("disk_ok") is not False]
+    ok.sort(key=lambda r: (not _real(r.get("weights_gb")), r["weights_gb"] if _real(r.get("weights_gb")) else 0))
+    return ok[0] if ok else None
+
+
 class SetupWizard:
     def __init__(self, data_dir, deps):
         self.path = os.path.join(data_dir, "setup_state.json")
@@ -127,8 +145,12 @@ class SetupWizard:
 
     def status(self, probe=True):
         here = self._here_info() if probe else (self._here_cache[1] or {})
-        recs = list(here.get("recipes") or []) if isinstance(here, dict) else []
-        suggested = next((r for r in recs if r.get("fits") is True), recs[0] if recs else None)
+        free = self._disk_free(here)
+        recs = _with_disk(list(here.get("recipes") or []) if isinstance(here, dict) else [], free)
+        suggested = _smallest_fit(recs)
+        shown = recs[:20]
+        if suggested and suggested not in shown:
+            shown = [suggested] + shown[:19]        # the page offers what is suggested, however long the list
         local_ent = self.deps["local_entry"]()
         with self._lock:
             snap = json.loads(json.dumps(self._data))
@@ -141,17 +163,26 @@ class SetupWizard:
             "eval": snap["eval"],
             "steps": self._step_list(),
             "installed": bool(local_ent.get("installed")),
+            # what rack serves here now: the page names it before anything is asked to take its place
+            "serving": self._local_serving() if probe else "",
             "here": {
                 "platform": here.get("platform") or "unsupported",
                 "description": here.get("description") or "",
                 "why_not": here.get("why_not") or "",
                 "budget_mb": here.get("budget_mb") or 0,
                 "needs": here.get("needs") or [],
+                "disk_free_gb": free,
             } if isinstance(here, dict) else {},
             "suggested": suggested,
-            "recipes": recs[:20],
+            "recipes": shown,
             "run": self.active_run_id(),
         }
+
+    @staticmethod
+    def _disk_free(here):
+        """Free disk on this computer in GB, as the probe measured it, or None when it could not."""
+        v = here.get("disk_gb") if isinstance(here, dict) else None
+        return v if _real(v) else None
 
     def _local_recipes(self):
         """Prefer live `rack recipes --json` once installed; fall back to catalog."""
@@ -185,9 +216,12 @@ class SetupWizard:
         except (OSError, subprocess.SubprocessError):
             return ""
 
-    def run_auto(self, run, emit, recipe="", approved=False, skip_eval=False):
+    def run_auto(self, run, emit, recipe="", approved=False, skip_eval=False, replace=""):
+        """replace: the recipe the request says may be stopped. It counts only when it is the one rack
+        serves here at the serve step."""
         say = lambda t: emit({"line": str(t)})
         recipe = str(recipe or "").strip()
+        replace = str(replace or "").strip()
         if recipe and not _RECIPE_RE.match(recipe):
             emit({"error": "invalid recipe name"})
             emit({"phase": "done", "exit": 1, "killed": False})
@@ -218,19 +252,25 @@ class SetupWizard:
 
         # ---- Step 1: Install dgx-serve locally from bundled rackcopy ----
         ent = self.deps["local_entry"]()
-        if ent.get("installed"):
+        with self._lock:
+            # an install that failed or was cut short may have put rack on the PATH before it stopped
+            # (rack init is its last step): it is run again, and says itself what is already there
+            unfinished = (self._data["steps"].get("install") or {}).get("status") in ("failed", "stopped", "running")
+        if ent.get("installed") and not unfinished:
             self._set_step("install", "done", "dgx-serve is installed on this computer", emit=emit)
             say("✓ dgx-serve is already on this computer")
         else:
             self._set_step("install", "running", "installing dgx-serve from this app's bundle…", emit=emit)
             say("== Step 1/4: Installing dgx-serve on this computer")
-            errors = []
+            errors, said = [], []
 
             def on_install_line(text):
                 clean = _ANSI.sub("", text)
                 if clean.startswith("BB_ERR "):
                     errors.append(clean[7:])
                 elif clean != "BB_INSTALLED":
+                    if clean.strip():
+                        said[:] = [clean.strip()]       # the last thing it said: its reason, when it stops there
                     say(clean)
 
             try:
@@ -244,24 +284,36 @@ class SetupWizard:
             if killed == "cancelled" or run.cancelled:
                 return fail("install", "stopped", stopped=True)
             if code != 0 or not self.deps["local_entry"]().get("installed"):
-                return fail("install", errors[0] if errors else ("install exited %s" % code))
+                return fail("install", errors[0] if errors else
+                            ("%s (install exited %s)" % (said[0], code) if said else "install exited %s" % code))
             self._set_step("install", "done", "installed in ~/dgx-serve", emit=emit)
 
         if run.cancelled:
             return fail("approve", "stopped", stopped=True)
 
         # ---- Step 2: Pick best fitting recipe & ask once for download approval ----
-        recs = self._local_recipes()
+        free = self._disk_free(self._here_info())
+        recs = _with_disk(self._local_recipes(), free)
         chosen = None
         want = recipe or self._data.get("recipe") or ""
         if want:
+            # a name from the request and one kept in setup_state.json are held to the same: a recipe's
+            # name, one of those this computer lists, and one that fits it
+            if not isinstance(want, str) or not _RECIPE_RE.match(want):
+                return fail("approve", "the recipe kept from before is not a recipe's name: choose one again")
             chosen = next((r for r in recs if r.get("name") == want), None)
             if chosen is None:
-                chosen = {"name": want, "weights_gb": None, "model": want, "fits": True}
+                return fail("approve", "%s is not one of the recipes this computer lists: choose another" % want)
+            if chosen.get("fits") is False:
+                return fail("approve", "%s does not fit this computer's memory: choose a smaller one" % want)
+            if chosen.get("disk_ok") is False:
+                return fail("approve", "%s needs %.1f GB of disk and %s GB is free: free some, or choose a smaller one"
+                            % (want, chosen["weights_gb"], free))
         else:
-            chosen = next((r for r in recs if r.get("fits") is True), recs[0] if recs else None)
+            chosen = _smallest_fit(recs)
         if not chosen or not chosen.get("name"):
-            return fail("approve", "no recipe fits this computer yet — check Deploy for custom models")
+            return fail("approve", "no recipe fits this computer's memory and disk: Deploy lists them all, "
+                                   "and serves on other machines")
 
         rname = chosen["name"]
         w_gb = chosen.get("weights_gb")
@@ -304,21 +356,28 @@ class SetupWizard:
         if serve_done and serving_now == rname and gw.models:
             say("✓ %s is already serving and connected" % rname)
         else:
+            if serving_now and serving_now != rname and replace != serving_now:
+                # what serves here now stops only when the request names it: never on the wizard's own say
+                return fail("serve", "%s is serving on this computer now, and serving %s would stop it: "
+                                     "say that it may stop, or stop it first on Deploy" % (serving_now, rname))
             self._set_step("serve", "running", "starting %s…" % rname, emit=emit)
             say("== Step 3/4: Serving %s on this computer" % rname)
-            ent = self.deps["local_entry"]()
-            try:
-                argv = self.deps["rack_cmd"](["up", rname, "--replace"], ent)
-                code, killed = self.deps["run_streaming"](
-                    argv, self.deps["root"], lambda ln: say(_ANSI.sub("", ln)),
-                    run.cancel_event, timeout_s=3600,
-                )
-            except Exception as e:   # noqa: BLE001
-                return fail("serve", str(e))
-            if killed == "cancelled" or run.cancelled:
-                return fail("serve", "stopped", stopped=True)
-            if code != 0:
-                return fail("serve", "rack up %s exited %s" % (rname, code))
+            if serving_now == rname:
+                say("%s is serving here already" % rname)
+            else:
+                ent = self.deps["local_entry"]()
+                try:
+                    argv = self.deps["rack_cmd"](["up", rname] + (["--replace"] if serving_now else []), ent)
+                    code, killed = self.deps["run_streaming"](
+                        argv, self.deps["root"], lambda ln: say(_ANSI.sub("", ln)),
+                        run.cancel_event, timeout_s=3600,
+                    )
+                except Exception as e:   # noqa: BLE001
+                    return fail("serve", str(e))
+                if killed == "cancelled" or run.cancelled:
+                    return fail("serve", "stopped", stopped=True)
+                if code != 0:
+                    return fail("serve", "rack up %s exited %s" % (rname, code))
             added = self.deps["connect_local"](emit)
             gw.refresh(force=True)
             if added:

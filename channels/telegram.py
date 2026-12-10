@@ -290,6 +290,15 @@ class Telegram:
             return str(seen[cid]["owner_id"])
         return None
 
+    def forget_owner(self, cid):
+        """The chat was unbound: who owned it is forgotten, so binding it again starts clean."""
+        cid = str(cid)
+
+        def forget(d):
+            (d.get("owners") or {}).pop(cid, None)
+            ((d.get("seen") or {}).get(cid) or {}).pop("owner_id", None)
+        self.d.state.update(forget)
+
     def handle(self, update):
         if update.get("callback_query"):
             return self._callback(update["callback_query"])
@@ -317,7 +326,10 @@ class Telegram:
             self._say(cid, "%s answers here. %s\n\nWrite what you want; /new starts a fresh conversation, /stop stops "
                            "what it is doing." % (agent["name"], agent["purpose"]))
             return
-        is_owner = True if not is_grp else bool(uid is not None and self._group_owner(cid, agent) == str(uid))
+        # a group nobody wrote /start in has no owner on record (it was bound before owners were kept): it is
+        # as it was then, every member trusted, until someone writes /start there
+        owner = self._group_owner(cid, agent) if is_grp else None
+        is_owner = owner is None or (uid is not None and owner == str(uid))
         if word in ("/new", "/stop") and not is_owner:
             self._say(cid, "Only %s's owner can use %s here." % (agent["name"], word))
             return
@@ -494,7 +506,7 @@ class Telegram:
                 rec = self._sent.get(parts[1])
             if rec is None or rec[0] != chat or chat not in self.chats():
                 answer = "Already answered, or it was not asked here."
-            elif self._is_group(msg_chat, chat) and (uid is None or self._group_owner(chat) != str(uid)):
+            elif self._is_group(msg_chat, chat) and self._group_owner(chat) not in (None, str(uid)):
                 answer = "Only this agent's owner can answer this."
             else:
                 done = self.d.approvals.answer(parts[1], parts[2], by="telegram:" + chat)

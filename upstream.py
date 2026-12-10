@@ -130,7 +130,12 @@ def open_chat(registry, payload, timeout=600):
             if e.code in (400, 422) and any(k in detail for k in RETRY_STRIP):
                 only_sampling = (any(k in detail for k in SAMPLING_EXTRAS)
                                  and not any(k in detail for k in ("reasoning_effort", "stream_options")))
-                for k in (SAMPLING_EXTRAS if only_sampling else RETRY_STRIP):
+                strip = SAMPLING_EXTRAS if only_sampling else RETRY_STRIP
+                if only_sampling and "chat_template_kwargs" not in detail:
+                    # it names top_k or repetition_penalty and nothing else: only what it names goes. An engine
+                    # that takes chat_template_kwargs keeps it (it carries the thinking switch)
+                    strip = [k for k in ("top_k", "repetition_penalty") if k in detail]
+                for k in strip:
                     payload.pop(k, None)
                 try:
                     return attempt(payload), gw

@@ -229,6 +229,24 @@ class RunnerTest(_Base):
         self.assertEqual(self.of(evts, "finished")[0]["state"], "error")
 
 
+class WhatASessionKeeps(unittest.TestCase):
+    def test_a_compare_keeps_both_answers_when_the_server_saves_the_session_again(self):
+        import runner
+        msg = {"role": "assistant", "kind": "compare", "content": "Answer from A",
+               "sides": [{"role": "assistant", "model": "a", "content": "Answer from A", "meta": "a · 3 tok"},
+                         {"role": "assistant", "model": "b", "content": "Answer from B", "error": ""}]}
+        kept = runner.serialize_msg(msg)
+        self.assertEqual(kept["kind"], "compare")
+        self.assertEqual([(s["model"], s["content"]) for s in kept["sides"]],
+                         [("a", "Answer from A"), ("b", "Answer from B")])
+        self.assertEqual(kept["sides"][0]["meta"], "a · 3 tok")
+        # saved twice is the same: the second turn after a compare loses nothing either
+        self.assertEqual(runner.serialize_msg(kept)["sides"], kept["sides"])
+        # an ordinary message gets no sides, and a compare with none is left as it is
+        self.assertNotIn("sides", runner.serialize_msg({"role": "assistant", "content": "x"}))
+        self.assertNotIn("sides", runner.serialize_msg({"role": "assistant", "kind": "compare", "content": "x"}))
+
+
 class ApprovalTest(_Base):
     """Tools that ask before they run, and tools the client runs itself."""
     ASKS = "fake__ping_client"          # no annotations: may change things, so it asks
@@ -903,6 +921,39 @@ class ABoundOnOneReply(_Base):
             rows = [json.loads(x) for x in f if json.loads(x).get("session") == r["session"]]
         self.assertEqual(rows[-1]["prompt_tokens"], 140)      # 50 + 90 across both hops
         self.assertEqual(rows[-1]["completion_tokens"], 18)
+
+    def test_a_new_id_on_every_fragment_and_an_index_used_again_are_still_whole_calls(self):
+        # one engine stamps a new id on each fragment of a call, another gives every call index 0: a fragment
+        # starts a new call only when it names a function, so each call runs whole, and the trace says the same.
+        # Two different ids are two calls, also of one function before any arguments came (the last two)
+        def frame(tc):
+            return "data: " + json.dumps({"choices": [{"delta": {"tool_calls": [tc]}}]}) + "\n\n"
+        self.eng.script([
+            {"raw_sse": [
+                frame({"index": 0, "id": "tool-1", "function": {"name": "fake__echo", "arguments": ""}}),
+                frame({"index": 0, "id": "tool-2", "function": {"arguments": "{\"text\":"}}),
+                frame({"index": 0, "id": "tool-3", "function": {"arguments": "\"one\"}"}}),
+                frame({"index": 0, "id": "tool-4", "function": {"name": "fake__echo", "arguments": ""}}),
+                frame({"index": 0, "function": {"arguments": "{\"text\":"}}),
+                frame({"index": 0, "function": {"arguments": "\"two\"}"}}),
+                frame({"index": 0, "id": "tool-5", "function": {"name": "fake__echo", "arguments": ""}}),
+                frame({"index": 0, "id": "tool-6", "function": {"name": "fake__echo", "arguments": ""}}),
+                'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":50,"completion_tokens":12}}\n\n',
+                'data: [DONE]\n\n',
+            ]},
+            {"content": "all echoed"},
+        ])
+        r, evts = self.turn("echo four times", yes=True)
+        done = self.of(evts, "done")[0]["message"]
+        self.assertEqual([t["result"] for t in done["toolUse"]], ["echo:one", "echo:two", "echo:None", "echo:None"])
+        self.assertEqual(self.of(evts, "notice"), [])                  # nothing was dropped as a cut-off call
+        lines = []
+        for path in glob.glob(os.path.join(self.data, "traces", "*.jsonl")):
+            with open(path, encoding="utf-8") as f:
+                lines += [json.loads(x) for x in f]
+        first = [t for t in lines if t.get("kind") == "chat" and t.get("turn") == done["turn"]][0]
+        self.assertEqual([(c["function"]["name"], c["function"]["arguments"]) for c in first["response"]["tool_calls"]],
+                         [("fake__echo", '{"text":"one"}'), ("fake__echo", '{"text":"two"}'), ("fake__echo", ""), ("fake__echo", "")])
 
 
 class Circles(unittest.TestCase):

@@ -29,19 +29,25 @@
       return Promise.resolve(window.confirm(message));
     }
     return new Promise((resolve) => {
+      // one question at a time: a new one answers the one it replaces with no
       const prev = document.getElementById("bb-confirm-dialog");
-      if (prev) prev.remove();
+      if (prev && prev._finish) prev._finish(false); else if (prev) prev.remove();
+      const back = document.activeElement;        // where focus was: it goes back there
       const wrap = document.createElement("div");
       wrap.id = "bb-confirm-dialog";
       wrap.className = "palette-wrap";
       wrap.setAttribute("role", "dialog");
       wrap.setAttribute("aria-modal", "true");
+      wrap.setAttribute("aria-labelledby", "bb-confirm-title");
+      wrap.setAttribute("aria-describedby", "bb-confirm-text");
       const box = document.createElement("div");
       box.className = "palette update-box";
       box.style.maxWidth = "460px";
       const h = document.createElement("h2");
+      h.id = "bb-confirm-title";
       h.textContent = opts.title || "Confirm";
       const body = document.createElement("div");
+      body.id = "bb-confirm-text";
       body.className = "hint";
       body.style.cssText = "white-space:pre-wrap;line-height:1.55;color:var(--fg);margin-top:4px";
       body.textContent = String(message || "");
@@ -61,10 +67,14 @@
         done = true;
         document.removeEventListener("keydown", onKey);
         wrap.remove();
+        if (back && back.focus && document.contains(back)) back.focus();
         resolve(!!ans);
       };
+      wrap._finish = finish;
       const onKey = (ev) => {
         if (ev.key === "Escape") { ev.preventDefault(); finish(false); }
+        // Tab stays in the dialog: it goes from one of its two buttons to the other
+        else if (ev.key === "Tab") { ev.preventDefault(); (document.activeElement === cancel ? ok : cancel).focus(); }
       };
       document.addEventListener("keydown", onKey);
       wrap.onclick = (ev) => { if (ev.target === wrap) finish(false); };
@@ -74,24 +84,32 @@
       box.append(h, body, row);
       wrap.appendChild(box);
       document.body.appendChild(wrap);
-      ok.focus();
+      // a question about removing something opens on Cancel: Enter alone removes nothing
+      (opts.danger ? cancel : ok).focus();
     });
   }
   function showNotice(message, opts) {
     opts = opts || {};
+    // a notice while one is up joins it: what the first said is not lost
     const prev = document.getElementById("bb-notice-dialog");
+    if (prev && prev._say) { prev._say(message); return; }
     if (prev) prev.remove();
+    const back = document.activeElement;          // where focus was: it goes back there
     const wrap = document.createElement("div");
     wrap.id = "bb-notice-dialog";
     wrap.className = "palette-wrap";
     wrap.setAttribute("role", "alertdialog");
     wrap.setAttribute("aria-modal", "true");
+    wrap.setAttribute("aria-labelledby", "bb-notice-title");
+    wrap.setAttribute("aria-describedby", "bb-notice-text");
     const box = document.createElement("div");
     box.className = "palette update-box";
     box.style.maxWidth = "460px";
     const h = document.createElement("h2");
+    h.id = "bb-notice-title";
     h.textContent = opts.title || "Notice";
     const body = document.createElement("div");
+    body.id = "bb-notice-text";
     body.className = "hint";
     body.style.cssText = "white-space:pre-wrap;line-height:1.55;color:var(--fg);margin-top:4px";
     body.textContent = String(message || "");
@@ -101,8 +119,15 @@
     ok.type = "button";
     ok.className = "solid-btn";
     ok.textContent = opts.okLabel || "OK";
-    const close = () => { document.removeEventListener("keydown", onKey); wrap.remove(); };
-    const onKey = (ev) => { if (ev.key === "Escape" || ev.key === "Enter") { ev.preventDefault(); close(); } };
+    const close = () => {
+      document.removeEventListener("keydown", onKey); wrap.remove();
+      if (back && back.focus && document.contains(back)) back.focus();
+    };
+    const onKey = (ev) => {
+      if (ev.key === "Escape" || ev.key === "Enter") { ev.preventDefault(); close(); }
+      else if (ev.key === "Tab") { ev.preventDefault(); ok.focus(); }      // Tab stays in the dialog, on its one button
+    };
+    wrap._say = (more) => { body.textContent += "\n\n" + String(more || ""); };
     document.addEventListener("keydown", onKey);
     wrap.onclick = (ev) => { if (ev.target === wrap) close(); };
     ok.onclick = close;
@@ -184,7 +209,6 @@
 
   /* ---------------- nav ---------------- */
   const screens = ["playground", "sessions", "projects", "video", "skills", "plugins", "mcp", "agents", "workflows", "jobs", "gateways", "models", "recipes", "evals", "cluster", "settings", "usage", "traces", "health", "audit"];
-  const GROUPS = { models: ["models", "recipes", "gateways", "evals"], tools: ["mcp", "skills", "plugins"], observe: ["usage", "traces", "health", "audit"] };
   function go(s) {
     // a screen whose nav entry is hidden (not set up here) is not reachable by link
     const nav = document.querySelector(`[data-nav="${s}"]`);
@@ -196,17 +220,6 @@
       $("screen-" + id).classList.toggle("on", id === s);
       document.querySelector(`[data-nav="${id}"]`).classList.toggle("on", id === s);
     });
-    // a grouped screen: its group lights up in the sidebar, and the group's tabs sit under its header
-    const grp = Object.keys(GROUPS).find((g) => GROUPS[g].includes(s));
-    document.querySelectorAll("[data-group]").forEach((b) => b.classList.toggle("on", b.dataset.group === grp));
-    for (const g of Object.keys(GROUPS)) {
-      const strip = $("group-" + g);
-      strip.hidden = g !== grp;
-      if (g === grp) {
-        $("screen-" + s).querySelector("header").insertAdjacentElement("afterend", strip);
-        try { localStorage.setItem("bb.group." + g, s); } catch (e) {}
-      }
-    }
     $("panel").classList.toggle("on", s === "playground" && panelWanted);
     if (s === "sessions") renderSessions();
     if (s === "projects") renderProjects();
@@ -231,12 +244,6 @@
   }
   document.querySelectorAll("[data-nav]").forEach((b) => (b.onclick = () => go(b.dataset.nav)));
   setTimeout(() => healthBadge(), 1500);              // an alert that fired while the app was closed shows at once
-  // the sidebar's Models, Tools and Observe open the screen of their group used last
-  document.querySelectorAll("[data-group]").forEach((b) => (b.onclick = () => {
-    let last = null;
-    try { last = localStorage.getItem("bb.group." + b.dataset.group); } catch (e) {}
-    go(GROUPS[b.dataset.group].includes(last) ? last : GROUPS[b.dataset.group][0]);
-  }));
 
   // the side panel: open in any window the app can be (960 px and up) unless you closed it; remembered
   let panelWanted = window.innerWidth >= 960;
@@ -557,6 +564,13 @@
     return d;
   }
 
+  // The turn being written now, its question and its answer: until it has
+  // ended they take no rating, test, retry, fork or edit (a click then would
+  // save half an answer over the chat the server is still writing).
+  function inFlight(m) {
+    return state.streaming && state.messages.indexOf(m) >= Math.max(0, state.messages.length - 2);
+  }
+
   function syncBotMessage(bot, m) {
     const toolsBox = bot._toolsBox, partsBox = bot._partsBox, tailBox = bot._tailBox;
     // 1. Tool activity drawer — preserve user toggle and expanded <pre> rows
@@ -650,7 +664,8 @@
       }
     }
     // 3. Notice, error, live status, and provenance/rating meta
-    const tailSig = JSON.stringify([m.notice || "", m.error || "", m.status || null, m.meta || "", m.rating || 0, m.turn || "", !!(m.content || "").trim()]);
+    const writing = inFlight(m);
+    const tailSig = JSON.stringify([m.notice || "", m.error || "", m.status || null, m.meta || "", m.rating || 0, m.turn || "", !!(m.content || "").trim(), writing]);
     if (bot._tailSig !== tailSig) {
       bot._tailSig = tailSig;
       tailBox.textContent = "";
@@ -691,7 +706,7 @@
         if ((m.content || "").trim()) {
           mt.appendChild(copyBtn(() => m.content || ""));
         }
-        if (m.turn && !m._compareChild) {
+        if (m.turn && !m._compareChild && !writing) {
           for (const [val, label] of [[1, "good"], [-1, "bad"]]) {
             const b = document.createElement("button");
             b.type = "button";
@@ -792,7 +807,7 @@
       fk.type = "button"; fk.className = "rate-btn"; fk.textContent = "fork";
       fk.title = "Fork chat up to here";
       fk.onclick = () => forkFromMessage(m);
-      uacts.append(ed, fk);
+      if (!inFlight(m)) uacts.append(ed, fk);
       u.appendChild(uacts);
       wrap.appendChild(u);
       return wrap;
@@ -1321,20 +1336,29 @@
                     Math.min(Math.floor(win * 0.8), win - reserve - 4096));
   }
 
-  async function send(text, fromComposer) {
-    const atts = (state.attachments || []).slice();
-    if ((!text || !text.trim()) && !atts.length) return;
-    if (state.streaming) return;
-    if (!state.model) {
+  // What send() refuses on: no model chosen and served, or pictures for a model
+  // not marked as seeing them, which it asks about. Edit and Retry ask this
+  // before they cut anything from the chat (resendFrom).
+  async function canSend(atts, model) {
+    if (!model) {
       servingLine("no model selected \u2014 pick or serve a model first");
       const ms = $("model-select");
       if (ms && !ms.disabled) ms.focus();
-      return;
+      return false;
     }
+    if (atts.some((a) => a.kind === "image") && !capsFor(model).vision) {
+      if (!(await askConfirm("The selected model is not marked as accepting images. Send anyway?", { okLabel: "Send anyway" }))) return false;
+    }
+    return true;
+  }
+  // resend: Edit or Retry is sending (resendFrom). It has asked what canSend
+  // asks, and resend.run gets the id of the run the server starts for the turn.
+  async function send(text, fromComposer, resend) {
+    const atts = (state.attachments || []).slice();
+    if ((!text || !text.trim()) && !atts.length) return;
+    if (state.streaming) return;
+    if (!resend && !(await canSend(atts, state.model))) return;
     text = (text || "").trim();
-    if (atts.some((a) => a.kind === "image") && !capsFor(state.model).vision) {
-      if (!(await askConfirm("The selected model is not marked as accepting images. Send anyway?", { okLabel: "Send anyway" }))) return;
-    }
     if (fromComposer) { $("input").value = ""; autosizeInput(); }
     const at = /^@([a-z][a-z0-9-]{0,31})\s+([\s\S]+)$/.exec(text);
     if (at && (state.pa.list || []).some((x) => x.id === at[1])) {
@@ -1348,7 +1372,7 @@
       await sendCompareViaServer(text, atts);
       return;
     }
-    if (serverRunner()) { await sendViaServer(text, atts); return; }
+    if (serverRunner()) { await sendViaServer(text, atts, resend); return; }
     await hydrateImages(state.messages);
     if (/^\/compress\b/i.test(text)) { await compress("manual"); return; }
     if (P.autoCompress) {
@@ -1544,6 +1568,7 @@
   // on unless turned off in Settings → Chats (0.8: the default; before, the browser ran turns)
   function serverRunner() { return ((state.cfg && state.cfg.features) || {}).server_runner !== false; }
   function stopTurn() {
+    state.turnStopped = true;       // (Edit and Retry put the chat back when their turn is stopped)
     if (state.turnRun) {
       fetch("/api/runs/" + encodeURIComponent(state.turnRun) + "/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => {});
     }
@@ -1576,12 +1601,93 @@
     goBtn.onclick = async () => {
       const nextText = ta.value.trim();
       if (!nextText && !(m.attachments || []).length) return;
-      state.messages = state.messages.slice(0, idx);
-      state.attachments = (m.attachments || []).slice();
-      await saveSessionNow({ allowEmpty: true });
-      renderMessages();
-      await send(nextText, false);
+      await resendFrom(m, nextText);
     };
+  }
+  // How a run ended ("done", "error", "cancelled"), whenever that is and
+  // wherever this page has gone by then; null when the server cannot be asked.
+  function runEnded(rid) {
+    return new Promise((resolve) => {
+      const es = followRun(rid, (e) => { if (e.topic === "runs" && e.type === "finished") resolve((e.data || {}).state || "done"); }, async (why) => {
+        if (why === "locked") { resolve(null); return; }
+        // its stream broke. A run the server lists as ended has ended: one that was cut off by a restart
+        // ("interrupted") has no last event to wait for.
+        try {
+          const me = ((await (await fetch("/api/runs?kind=chat&limit=50")).json()).runs || []).find((x) => x.id === rid);
+          if (me && ["done", "error", "cancelled", "interrupted"].includes(me.state)) { es.close(); resolve(me.state); }
+        } catch (e) {}
+      });
+    });
+  }
+  // Edit and Retry send a turn again from an earlier point. The chat must never
+  // end up with less than it had unless a whole new answer took the place of
+  // what was cut. So nothing is cut before send() would take the turn, a cut
+  // that loses later messages is asked about, and the chat is kept aside: it
+  // comes back when the cut cannot be saved, or when the new turn does not end
+  // in an answer (the server refused it, the engine failed, it was stopped).
+  async function resendFrom(m, text, model, apply) {
+    if (state.streaming || state.messages.indexOf(m) < 0) return;
+    const atts = (m.attachments || []).slice();
+    if (!(await canSend(atts, model || state.model))) return;
+    let end = state.messages.indexOf(m) + 1;
+    while (end > 0 && end < state.messages.length && state.messages[end].role !== "user") end++;
+    const later = end > 0 ? state.messages.length - end : 0;
+    if (later && !(await askConfirm("Sending this again removes the " + plural(later, "message") + " that came after it in this chat.\n\n" +
+                                    "Fork keeps them: cancel, fork the chat, and do this in the copy.",
+                                    { danger: true, title: "Remove the later messages?", okLabel: "Remove and send" }))) return;
+    const idx = state.messages.indexOf(m);
+    if (idx < 0 || state.streaming) return;           // the chat changed while the questions were up
+    const sid = state.session, before = state.messages;
+    // the chat as the server has it, to put back whole (as this page has it, when the server's cannot be read)
+    let whole = null;
+    try { const res = await fetch("/api/sessions?id=" + encodeURIComponent(sid)); if (res.ok) whole = await res.json(); } catch (e) {}
+    if (state.session !== sid || state.messages !== before || state.streaming) return;
+    if (!whole) whole = saveSessionPayload();
+    const putBack = async () => {
+      let ok = false;
+      try { ok = (await fetch("/api/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(whole) })).ok; } catch (e) {}
+      if (state.session === sid && !state.streaming) { state.messages = before; renderMessages(); }
+      return ok;
+    };
+    state.messages = before.slice(0, idx);
+    if (!(await saveSessionNow({ allowEmpty: true }))) {
+      // the server still has the whole chat: a turn sent now would be answered on top of all of it
+      state.messages = before;
+      if ($("msgs").childElementCount !== before.length) renderMessages();     // (an open edit box keeps what was typed)
+      try { await fetch("/api/sessions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(whole) }); } catch (e) {}
+      showNotice("This chat could not be saved, so nothing was sent and nothing was removed.");
+      return;
+    }
+    if (apply) apply();
+    state.attachments = atts;
+    renderMessages();
+    const sent = { run: null };
+    state.turnStopped = false;
+    await send(text, false, sent);
+    let why;
+    if (sent.run) {
+      // a turn the server ran: how its run ended and what it saved, wherever this page is by now. This is
+      // after the run's own last save, so what is put back here stays.
+      const how = await runEnded(sent.run);
+      if (!how) return;
+      let last = null;
+      try {
+        const res = await fetch("/api/sessions?id=" + encodeURIComponent(sid));
+        if (res.ok) { const all = (await res.json()).messages || []; last = all[all.length - 1] || null; }
+      } catch (e) {}
+      if (how === "done" && last && last.role !== "user" && !last.error && (last.content || "").trim()) return;
+      why = how === "cancelled" ? "it was stopped" : (last && last.role !== "user" && last.error) || "it gave no answer";
+    } else {
+      // (an agent's answer, @name, comes after send() has returned)
+      while (state.streaming && state.session === sid) await new Promise((r) => setTimeout(r, 250));
+      const last = state.session === sid ? state.messages[state.messages.length - 1] : null;
+      const fresh = !!last && last.role !== "user" && !before.includes(last);
+      if (fresh && !last.error && (last.content || "").trim() && !state.turnStopped) return;
+      why = state.turnStopped ? "it was stopped" : (fresh && last.error) || "it gave no answer";
+    }
+    const saved = await putBack();
+    showNotice("The new answer did not come (" + why + "), so " + (state.session === sid ? "this" : "that") + " chat is back as it was." +
+               (saved ? "" : " Saving it back failed, though: the server did not take it."));
   }
   function regenerateTurnDialog(botMsg) {
     if (state.streaming) return;
@@ -1614,15 +1720,12 @@
     wrap.onclick = (e) => { if (e.target === wrap) close(); };
     ok.onclick = async () => {
       close();
-      if (msel.value) { state.model = msel.value; $("model-select").value = msel.value; servingLine(); }
-      P.effort = +esel.value;
-      $("effort").value = String(P.effort);
-      $("effort-val").textContent = EFFORT_LABEL[P.effort];
-      state.messages = state.messages.slice(0, uIdx);
-      state.attachments = (uMsg.attachments || []).slice();
-      await saveSessionNow({ allowEmpty: true });
-      renderMessages();
-      await send(uMsg.content || "", false);
+      await resendFrom(uMsg, uMsg.content || "", msel.value, () => {
+        if (msel.value) { state.model = msel.value; $("model-select").value = msel.value; servingLine(); }
+        P.effort = +esel.value;
+        $("effort").value = String(P.effort);
+        $("effort-val").textContent = EFFORT_LABEL[P.effort];
+      });
     };
     acts.append(cancel, ok);
     box.append(h, formRow("model", msel), formRow("reasoning effort", esel), acts);
@@ -1635,7 +1738,8 @@
     if (idx < 0) return;
     state.messages = state.messages.slice(0, idx + 1).map((x) => JSON.parse(JSON.stringify(x)));
     state.session = "s-" + Date.now().toString(36) + "-fork";
-    await saveSessionNow({ allowEmpty: false });
+    // named: both chats start with the same message, and Sessions lists a chat by its first one
+    await saveSessionNow({ allowEmpty: false, name: "Fork of " + saveSessionPayload().title });
     renderMessages();
     appBanner((t) => { t.textContent = "Forked into a new chat session from that turn."; }, null);
   }
@@ -1662,6 +1766,9 @@
     state.streaming = true;
     $("send-btn").classList.add("stop");
     renderMessages();
+    // this compare, for leaveCompare: how to end each side that is running
+    const cmp = { left: false, ends: [] };
+    state.comparing = cmp;
 
     const startSide = async (modelId, slotKey, botObj) => {
       const req = Object.assign(turnRequest(text, atts), { model: modelId, ephemeral: true, history: prior });
@@ -1671,11 +1778,23 @@
       });
       const r = await res.json();
       if (!res.ok || r.error) throw new Error(r.error || ("HTTP " + res.status));
+      const cancel = () => fetch("/api/runs/" + encodeURIComponent(r.run) + "/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).catch(() => {});
+      if (cmp.left) { cancel(); return; }       // the chat was left while this side was being started
       if (slotKey === "a") state.turnRun = r.run; else state.compareRun = r.run;
       return new Promise((resolve) => {
         let settled = false;
         let raf = 0;
         const queue = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; renderMessages(true); }); };
+        // this side is over before its run is: nobody will read the rest, so the run is stopped
+        const drop = () => {
+          if (settled) return;
+          settled = true;
+          try { es.close(); } catch (x) {}
+          cancel();
+          botObj.status = null;
+          resolve();
+        };
+        cmp.ends.push(drop);
         const es = followRun(r.run, (e) => {
           if (settled) return;
           const d = e.data || {};
@@ -1699,7 +1818,13 @@
             return;
           } else return;
           queue();
-        }, () => { if (!settled) { settled = true; botObj.status = null; resolve(); } });
+        }, () => {
+          // its stream broke: the side ends here, and says so. The other side goes on.
+          if (settled) return;
+          botObj.error = "lost the connection to this answer, so it was stopped";
+          drop();
+          queue();
+        });
       });
     };
 
@@ -1707,6 +1832,8 @@
       startSide(modelA, "a", sideA).catch((e) => { sideA.error = e.message; }),
       startSide(modelB, "b", sideB).catch((e) => { sideB.error = e.message; }),
     ]);
+    if (cmp.left) return;           // its chat was left: what is on the page now is not this compare's to touch
+    state.comparing = null;
     state.streaming = false;
     state.turnRun = null;
     state.compareRun = null;
@@ -1714,6 +1841,17 @@
     cmpMsg.content = sideA.content || sideB.content || "";
     renderMessages();
     await saveSessionNow({ allowEmpty: false });
+  }
+  // A compare belongs to the chat it was asked in. When that chat is left
+  // (another session opened, New chat) both its runs are stopped, and nothing
+  // of it is drawn or saved into the chat that is open then.
+  function leaveCompare() {
+    const cmp = state.comparing;
+    if (!cmp) return;
+    state.comparing = null;
+    state.compareRun = null;
+    cmp.left = true;
+    for (const end of cmp.ends) end();
   }
   async function keepCompareSide(cmpMsg, sidx) {
     const idx = state.messages.indexOf(cmpMsg);
@@ -1737,7 +1875,7 @@
       access: state.access || "local",
     };
   }
-  async function sendViaServer(text, atts) {
+  async function sendViaServer(text, atts, resend) {
     if (!state.session) state.session = "s-" + Date.now().toString(36);
     state.attachments = []; renderAttachChips(); autosizeInput();
     const compressing = /^\/compress\b/i.test(text);
@@ -1747,6 +1885,7 @@
       const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(compressing ? { model: state.model } : turnRequest(text, atts)) });
       r = await res.json();
       if (!res.ok || r.error) throw new Error(r.error || ("HTTP " + res.status));
+      if (resend) resend.run = r.run;
     } catch (e) {
       state.messages.push({ role: "user", content: text, attachments: atts }, { role: "bot", content: "", model: state.model, error: "could not start the turn: " + e.message });
       renderMessages();
@@ -1763,6 +1902,8 @@
   function closeTurnStream() {
     if (state.turnStream) {
       try { state.turnStream.close(); } catch (e) {}
+      // whoever waits for that turn here goes on: this page no longer follows it
+      if (state.turnStream.onleft) state.turnStream.onleft();
       state.turnStream = null;
     }
   }
@@ -1830,8 +1971,10 @@
           const rr = await fetch("/api/runs?kind=chat&limit=20");
           if (rr.ok) {
             const rd = await rr.json();
-            const still = (rd.runs || []).find((x) => x.id === rid && (x.state === "running" || x.state === "queued"));
-            if (!still && !settled) {
+            // only a run the list shows as ended is over. One the list does not have (20 newer runs
+            // since) may well be running still, and so is one that waits for an approval.
+            const me = (rd.runs || []).find((x) => x.id === rid);
+            if (me && ["done", "error", "cancelled", "interrupted"].includes(me.state) && !settled) {
               settled = true; closeTurnStream();
               if (bot) bot.status = null;
               state.streaming = false; state.turnRun = null;
@@ -1841,6 +1984,7 @@
           }
         } catch (err) {}
       });
+      es.onleft = () => { if (!settled) { settled = true; resolve(); } };
       state.turnStream = es;
     });
   }
@@ -2163,6 +2307,7 @@
   // conversation appends to the first one forever. A "new chat" is simply:
   // drop the transcript and forget the id, so the next save mints a fresh one.
   function newChat() {
+    leaveCompare();
     if (state.streaming) stopTurn();
     closeTurnStream();
     state.streaming = false; state.turnRun = null;
@@ -2202,14 +2347,15 @@
   }
   async function saveSessionNow(opts) {
     opts = opts || {};
-    if (!state.messages.length && !opts.allowEmpty) return;
-    if (!state.session) return;
+    if (!state.messages.length && !opts.allowEmpty) return true;
+    if (!state.session) return true;
     try {
-      await fetch("/api/sessions", {
+      const res = await fetch("/api/sessions", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(saveSessionPayload()),
+        body: JSON.stringify(Object.assign(saveSessionPayload(), opts.name ? { name: opts.name } : {})),
       });
-    } catch (e) {}
+      return res.ok;
+    } catch (e) { return false; }
   }
   function saveSession() {
     if (!state.messages.length) return;
@@ -2680,10 +2826,10 @@
 
   function skillForm() {
     const card = document.createElement("div");
-    card.className = "card"; card.style.gap = "10px";
+    card.className = "card"; card.id = "skill-new-card"; card.style.gap = "10px";
     const head = document.createElement("div"); head.className = "skill-head";
     head.innerHTML = '<div class="skill-id"><b>New skill</b><span class="src mono">written as &lt;name&gt;/SKILL.md and mirrored to the agent worker</span></div>';
-    const tgl = document.createElement("button"); tgl.type = "button"; tgl.className = "solid-btn"; tgl.textContent = "\uff0b New skill";
+    const tgl = document.createElement("button"); tgl.type = "button"; tgl.className = "ghost-btn"; tgl.id = "skill-new-toggle"; tgl.textContent = "\uff0b New skill";
     head.appendChild(tgl); card.appendChild(head);
     const form = document.createElement("div"); form.hidden = true;
     form.style.cssText = "display:flex;flex-direction:column;gap:10px";
@@ -2739,7 +2885,14 @@
       ? state.skills.length + " available · " + state.activeSkills.length + " attached"
       : "none installed";
     box.textContent = "";
-    box.appendChild(skillForm());
+    const sf = skillForm();
+    box.appendChild(sf);
+    if ($("skills-header-new")) {
+      $("skills-header-new").onclick = () => {
+        const t = $("skill-new-toggle");
+        if (t) { sf.scrollIntoView({ block: "nearest" }); t.click(); }
+      };
+    }
     if (!state.skills.length) {
       const e = document.createElement("div");
       e.innerHTML = '<div class="empty-state"><b>No skills installed</b><span>' +
@@ -3024,14 +3177,16 @@
   async function renderSettings() {
     let d = {};
     try { d = await (await fetch("/api/settings")).json(); } catch (e) {}
+    if ($("brand-version") && d.version) $("brand-version").textContent = "v" + d.version;
     $("settings-sub").textContent = "ByteBunker " + (d.version || "") + (d.desktop ? " \u00b7 desktop" : " \u00b7 server") + " \u00b7 " + (d.platform || "") + " \u00b7 Python " + (d.python || "");
     const box = $("settings-box"); box.textContent = "";
-    const bar = document.createElement("div"); bar.className = "chat-tabs sub-tabs"; bar.id = "settings-tabs";
+    const barHost = $("settings-bar"); barHost.textContent = "";
+    const bar = document.createElement("div"); bar.className = "seg-bar"; bar.id = "settings-tabs";
     for (const [k, label] of SETTINGS_TABS) {
       const b = document.createElement("button"); b.type = "button"; b.dataset.stab = k; b.textContent = label;
       b.onclick = () => settingsTab(k); bar.appendChild(b);
     }
-    box.appendChild(bar);
+    barHost.appendChild(bar);
     const card = (title, sub) => { const c = document.createElement("div"); c.className = "card"; c.style.gap = "10px"; c.dataset.stab = SETTINGS_TAB_OF[title] || "general"; const h = document.createElement("div"); h.className = "skill-head"; h.innerHTML = '<div class="skill-id"><b></b><span class="src mono"></span></div>'; h.querySelector("b").textContent = title; h.querySelector(".src").textContent = sub || ""; c.appendChild(h); box.appendChild(c); return c; };
     const line = (c, k, v) => { const r = document.createElement("div"); r.className = "mono"; r.style.cssText = "font-size:12px;color:var(--muted);word-break:break-all"; r.textContent = k + "  " + v; c.appendChild(r); return r; };
     const api = window.pywebview && window.pywebview.api;
@@ -3613,6 +3768,20 @@
       host.append(why, depBtn);
       return;
     }
+    const recs = w.recipes || [];
+    // a recipe can be chosen when it is not known to be too big for this computer's memory or its disk
+    const usable = (r) => r.fits !== false && r.disk_ok !== false;
+    if (!w.suggested && !w.run) {
+      // nothing fits both: the first one listed is never offered in its place
+      const none = document.createElement("div");
+      none.className = "hint";
+      none.textContent = "No recipe is known to fit this computer's memory and free disk" + (here.disk_free_gb != null ? " (" + here.disk_free_gb + " GB free)" : "") + ". Deploy lists them all, and serves on your other machines.";
+      const depBtn = document.createElement("button");
+      depBtn.type = "button"; depBtn.className = "ghost-btn"; depBtn.textContent = "Open Deploy";
+      depBtn.onclick = () => go("recipes");
+      host.append(none, depBtn);
+      return;
+    }
     const pickRow = document.createElement("div");
     pickRow.style.cssText = "display:flex;gap:8px;align-items:center;flex-wrap:wrap";
     const pickLab = document.createElement("span");
@@ -3622,17 +3791,18 @@
     sel.className = "text-input";
     sel.id = "setup-recipe-select";
     sel.style.cssText = "flex:1;min-width:200px";
-    const recs = w.recipes || [];
     for (const r of recs) {
       const o = document.createElement("option");
       o.value = r.name;
       const sz = r.weights_gb ? r.weights_gb.toFixed(1) + " GB" : "size ?";
       const fit = r.fits === true ? "fits" : r.fits === false ? "too big" : "check fit";
-      o.textContent = r.name + "  \u00b7  " + sz + "  \u00b7  " + fit;
-      o.disabled = r.fits === false;
+      o.textContent = r.name + "  \u00b7  " + sz + "  \u00b7  " + fit + (r.disk_ok === false ? "  \u00b7  not enough free disk" : "");
+      o.disabled = !usable(r);
       sel.appendChild(o);
     }
-    if (w.recipe && recs.some((r) => r.name === w.recipe)) sel.value = w.recipe;
+    // the one chosen before when it can still be served here, else the suggestion; never just the first in the list
+    const pick = recs.find((r) => r.name === w.recipe && usable(r)) || w.suggested;
+    sel.value = pick ? pick.name : "";
     pickRow.append(pickLab, sel);
     host.appendChild(pickRow);
 
@@ -3714,21 +3884,30 @@
     }
 
     runBtn.onclick = async () => {
-      const chosenName = sel.value || w.recipe || "";
+      const chosenName = sel.value || "";
       const chosenObj = recs.find((r) => r.name === chosenName) || {};
+      // what this computer serves now, asked again at the click: the page may have been open a while
+      let serving = w.serving || "";
+      statusNote.textContent = "checking what this computer serves\u2026";
+      try { serving = ((await (await fetch("/api/setup?wizard=1")).json()).wizard || {}).serving || ""; } catch (e) {}
+      statusNote.textContent = "";
+      const stops = serving && serving !== chosenName ? serving : "";
       let approved = w.approved_recipe === chosenName && !!chosenName;
-      if (!approved && chosenName) {
+      if ((!approved || stops) && chosenName) {
         const sz = chosenObj.weights_gb ? chosenObj.weights_gb.toFixed(1) + " GB" : "its model weights";
         const ok = await askConfirm(
-          "Download " + sz + " and serve " + chosenName + " on this computer?\n\nByteBunker will install dgx-serve if needed, serve " + chosenName + ", connect it to the Playground, and run 10 quick maths tests.",
-          { title: "Download & serve " + chosenName, okLabel: "Download & serve" }
+          "Download " + sz + " and serve " + chosenName + " on this computer?" +
+          (stops ? "\n\n" + stops + " is serving on this computer now: it will be stopped, and chats using it stop answering." : "") +
+          "\n\nByteBunker will install dgx-serve if needed, serve " + chosenName + ", connect it to the Playground, and run 10 quick maths tests.",
+          { title: (stops ? "Stop " + stops + ", download" : "Download") + " & serve " + chosenName, okLabel: stops ? "Stop " + stops + " & serve" : "Download & serve" }
         );
         if (!ok) return;
         approved = true;
       }
       runBtn.disabled = true; sel.disabled = true; statusNote.textContent = "starting\u2026";
       try {
-        await postFrames("/api/setup", { action: "auto", recipe: chosenName, approved }, handleFrame);
+        // replace names what the person agreed to stop: the server goes on only when that is what serves
+        await postFrames("/api/setup", { action: "auto", recipe: chosenName, approved, replace: stops }, handleFrame);
       } catch (e) {
         statusNote.textContent = e.message;
         stopBtn.hidden = true; runBtn.disabled = false; sel.disabled = false;
@@ -3811,8 +3990,12 @@
     disc.appendChild(formRow("hosts", hosts)); disc.appendChild(drow); left.appendChild(disc);
     add.hidden = !(state.focusAddGateway || !d.gateways.length);
     disc.hidden = !state.autoDiscover;
-    addOpen.onclick = () => { add.hidden = !add.hidden; if (!add.hidden) url.focus(); };
-    findOpen.onclick = () => { disc.hidden = !disc.hidden; };
+    const toggleAdd = () => { add.hidden = !add.hidden; if (!add.hidden) { add.scrollIntoView({ block: "nearest" }); url.focus(); } };
+    const toggleFind = () => { disc.hidden = !disc.hidden; if (!disc.hidden) { disc.scrollIntoView({ block: "nearest" }); hosts.focus(); } };
+    addOpen.onclick = toggleAdd;
+    findOpen.onclick = toggleFind;
+    if ($("gw-header-add")) $("gw-header-add").onclick = toggleAdd;
+    if ($("gw-header-find")) $("gw-header-find").onclick = toggleFind;
     if (state.focusAddGateway) { state.focusAddGateway = false; url.focus(); }
     dbtn.onclick = async () => {
       dbtn.disabled = true; dnote.textContent = "probing\u2026";
@@ -3949,6 +4132,17 @@
     } else {
       left.textContent = "";
       const f = jobForm(null); f.classList.add("job-new"); left.appendChild(f);
+    }
+    if ($("jobs-header-new")) {
+      $("jobs-header-new").onclick = () => {
+        const card = left.querySelector(".job-new");
+        if (!card) return;
+        const btn = card.querySelector(".skill-head button");
+        if (btn) btn.click();
+        card.scrollIntoView({ block: "nearest" });
+        const inp = card.querySelector("input");
+        if (inp && !inp.closest("[hidden]")) inp.focus();
+      };
     }
     const on = d.jobs.filter((j) => j.enabled).length;
     const nrun = Object.keys(running).length;
@@ -4093,9 +4287,13 @@
         const ordered = /^\s*\d+\. /.test(l);
         const list = document.createElement(ordered ? "ol" : "ul");
         while (i < lines.length && /^\s*([-*+]|\d+\.) /.test(lines[i])) {
+          const num = /^\s*(\d{1,9})\. /.exec(lines[i]);
           let item = lines[i].replace(/^\s*([-*+]|\d+\.) /, ""); i++;
           while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !/^\s*([-*+]|\d+\.) /.test(lines[i])) item += "\n" + lines[i++].trim();
-          list.appendChild(helpInline(item, document.createElement("li"), true));
+          const li = helpInline(item, document.createElement("li"), true);
+          // a numbered item shows the number the text gave it: a list may start at 2, or go on after a code block
+          if (ordered && num) li.value = +num[1];
+          list.appendChild(li);
         }
         root.appendChild(list); continue;
       }
@@ -4400,6 +4598,7 @@
     let full = null;
     try { const res = await fetch("/api/sessions?id=" + encodeURIComponent(sid)); if (res.ok) full = await res.json(); } catch (e) {}
     if (!full) { showNotice("This session could not be opened: the server did not return it."); return false; }
+    leaveCompare();
     closeTurnStream();
     state.streaming = false; state.turnRun = null;
     $("send-btn").classList.remove("stop");
@@ -4610,6 +4809,17 @@
     const left = $("workflows-left");
     if (listOnly && left.querySelector(".wf-new")) left.querySelectorAll(".wf-item").forEach((e) => e.remove());
     else { left.textContent = ""; left.appendChild(workflowForm(null)); }
+    if ($("wf-header-new")) {
+      $("wf-header-new").onclick = () => {
+        const card = left.querySelector(".wf-new");
+        if (!card) return;
+        const btn = card.querySelector(".skill-head button");
+        if (btn) btn.click();
+        card.scrollIntoView({ block: "nearest" });
+        const inp = card.querySelector("input");
+        if (inp && !inp.closest("[hidden]")) inp.focus();
+      };
+    }
     const names = Object.keys(wfs).sort();
     $("workflows-sub").textContent = names.length + " workflow" + (names.length === 1 ? "" : "s");
     if (!names.length) { const e = document.createElement("div"); e.className = "hint wf-item"; e.textContent = "No workflows yet. A code review, a release-notes draft, a log triage: write it once with blanks, run it from here, from a job, or with bb run."; left.appendChild(e); }
@@ -4863,10 +5073,18 @@
   }
   async function reattachDeployRun() {
     if (activeDeployRunId) return;
+    // only into a pane nothing has been asked into: a Status or a recipe the user has just opened stays
+    const untouched = () => !$("recipes-detail").querySelector(".skill-head");
+    if (!untouched()) return;
     try {
-      const d = await (await fetch("/api/runs?limit=20")).json();
-      const live = (d.runs || []).find((r) => (r.state === "running" || r.state === "queued") && ["rack", "deploy", "install", "update"].includes(r.kind));
-      if (!live || activeDeployRunId) return;
+      // This screen's own runs, by the names the server gives them (its "update" is the app updating itself,
+      // and is not one). Asked kind by kind: the newest runs of every kind lose a serve behind 20 chat turns.
+      const lists = await Promise.all(["rack", "deploy", "install", "update-rack"].map((kind) =>
+        fetch("/api/runs?kind=" + kind + "&limit=50").then((r) => r.json()).catch(() => ({}))));
+      // (a Status or Logs run belongs to the tab that reads it, and ends with it)
+      const live = lists.flatMap((d) => d.runs || []).find((r) => (r.state === "running" || r.state === "queued") &&
+        !["logs", "status"].includes((r.meta || {}).action));
+      if (!live || activeDeployRunId || !untouched()) return;
       const pane = recipePane(live.title || ("Running \u00b7 " + live.kind));
       pane._setRun(live.id);
       const out = preBlock(pane, "output (re-attached)", "");
@@ -5228,6 +5446,17 @@
     return row;
   }
 
+  // What `rack fit --json` prints (dgx-serve's py/fit.py), in words: a verdict for
+  // each node count or, for a repo of GGUF files, one for each file. It fits
+  // when one of them does. null: nothing it prints that this knows.
+  function fitSays(f) {
+    const says = (v, usable) => "needs ~" + v.needs_gb + " GB of " + usable + " usable, " + (v.fits ? "fits" : "does not fit") +
+      (v.fits && v.max_context ? ", up to " + (v.max_context < 10000 ? v.max_context.toLocaleString() : Math.floor(v.max_context / 1000) + "k") + " tokens of context" : "");
+    const rows = (f.verdicts || []).map((v) => [!!v.fits, plural(v.nodes, "node") + ": " + says(v, v.usable_gb)])
+      .concat((f.quants || []).map((q) => [!!q.fits, q.file + ": " + says(q, f.usable_gb)]));
+    return rows.length ? { fits: rows.some((r) => r[0]), text: rows.map((r) => r[1]).join("\n") } : null;
+  }
+
   // Direct Hugging Face check/pull/scaffold: rack fit, rack pull, and rack new
   function hfPullBox(d, stream) {
     const box = document.createElement("div");
@@ -5269,16 +5498,17 @@
           body: JSON.stringify({ action: "fit", ref, rack: d.name }),
         })).json();
         if (res.error && !res.fit) throw new Error(res.error);
-        const f = res.fit || {};
-        if (f.fits === true) {
+        const f = fitSays(res.fit || {});
+        verdict.style.whiteSpace = "pre-wrap";      // (a line for each verdict)
+        if (f && f.fits) {
           verdict.style.color = "var(--ok)";
-          verdict.textContent = "\u2713 fits: " + (f.summary || ((f.weights_gb ? f.weights_gb.toFixed(1) + " GB weights" : ref) + (f.usable_gb ? " within " + f.usable_gb.toFixed(1) + " GB budget" : "")));
-        } else if (f.fits === false) {
+          verdict.textContent = "\u2713 fits here\n" + f.text;
+        } else if (f) {
           verdict.style.color = "var(--err)";
-          verdict.textContent = "\u2717 too large here: " + (f.summary || f.reason || res.text || "exceeds memory budget");
+          verdict.textContent = "\u2717 too large here\n" + f.text;
         } else {
           verdict.style.color = "var(--fg)";
-          verdict.textContent = res.text || JSON.stringify(f);
+          verdict.textContent = res.text || JSON.stringify(res.fit || {});
         }
       } catch (e) {
         verdict.style.color = "var(--err)";
@@ -6828,7 +7058,7 @@
     let d = { ok: false };
     try { d = await (await fetch("/api/agents/slaves")).json(); } catch (e) {}
     const live = $("agents-live");
-    if (live) { live.dataset.off = state.agentsOn === false ? "1" : ""; live.hidden = live.dataset.off === "1" || state.agentsTab !== "agents"; }
+    if (live) { live.dataset.off = state.agentsOn === false ? "1" : ""; live.hidden = live.dataset.off === "1" || !(live.dataset.apane || "").split(/\s+/).includes(state.agentsTab); }
     clearTimeout(state.slavesTimer);
     if (d.running) state.slavesTimer = setTimeout(() => {
       if (state.screen !== "agents") return;
@@ -7857,11 +8087,11 @@
     svg.append(fill, path);
     return svg;
   }
-  // the dot on Observe and the count on the Health tab: an alert that fires is seen from any screen
+  // the dot and firing count on Health in the sidebar: an alert that fires is seen from any screen
   async function healthBadge() {
     let n = 0;
     try { n = ((await (await fetch("/api/health/alerts")).json()).firing || []).length; } catch (e) { return; }
-    const b = document.querySelector('[data-group="observe"]'); if (b) b.classList.toggle("alerting", n > 0);
+    const b = document.querySelector('[data-nav="health"]'); if (b) b.classList.toggle("alerting", n > 0);
     const c = $("health-n"); if (c) c.textContent = n ? String(n) : "";
   }
   function healthAlertRow(a, cls) {
@@ -7897,12 +8127,13 @@
     } else if (!firing.length) al.appendChild(evalEl("div", "eval-note", "No alert has fired. The rules are below."));
     box.appendChild(al);
     // ---- the window
-    const tabs = evalEl("div", "chat-tabs sub-tabs"); tabs.id = "health-windows";
+    const wbar = evalEl("div", "health-toolbar");
+    const wlbl = evalEl("span", "toolbar-label", "Window");
+    const tabs = evalEl("div", "seg-bar"); tabs.id = "health-windows";
     for (const [w, label] of HEALTH_WINDOWS) { const b = evalBtn(label, w === health.window ? "on" : "", () => { health.window = w; renderHealth(); }); b.dataset.window = w; tabs.appendChild(b); }
     const span = evalEl("span", "eval-note", "Each chart runs from " + new Date(d.from * 1000).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) + ", on the left, to now.");
-    span.style.cssText = "align-self:center;margin-left:10px";
-    tabs.appendChild(span);
-    box.appendChild(tabs);
+    wbar.append(wlbl, tabs, span);
+    box.appendChild(wbar);
     if (!d.monitors) {
       const e = evalEl("div", "empty-state");
       e.append(evalEl("b", "", "No rack monitor to read"), evalEl("span", "", "Health keeps what a rack monitor reports about each engine and machine. Add a monitor on Cluster, or deploy a model with dgx-serve, which runs one. Failing model calls are watched without one."));
@@ -8042,12 +8273,19 @@
     evals.sig = d.runs.map((r) => r.id + ":" + r.state).join(",") + "|" + d.sets.map((s) => s.id + ":" + s.n).join(",");
     const keep = box.scrollTop;
     box.textContent = "";
-    const tabs = evalEl("div", "chat-tabs sub-tabs"); tabs.id = "evals-tabs";
+    const barHost = $("evals-bar"); barHost.textContent = "";
+    const tabs = evalEl("div", "seg-bar"); tabs.id = "evals-tabs";
     for (const [k, label] of [["runs", "Runs"], ["sets", "Test sets"]]) {
       const b = evalBtn(label, k === evals.tab ? "on" : "", () => { evals.tab = k; renderEvals(); }); b.dataset.etab = k;
       tabs.appendChild(b);
     }
-    box.appendChild(tabs);
+    barHost.appendChild(tabs);
+    if ($("evals-header-new-set")) {
+      $("evals-header-new-set").onclick = () => {
+        evals.tab = "sets"; evals.editSet = null; renderEvals();
+        setTimeout(() => { const n = $("eval-set-name"); if (n) n.focus(); }, 0);
+      };
+    }
     if (evals.tab === "sets") evalsSets(box, d); else evalsRuns(box, d);
     box.scrollTop = keep;
   }
@@ -8229,7 +8467,7 @@
     if (rr.problem) det.appendChild(evalEl("div", "eval-note bad", rr.problem));
     // filters, and another run of the same set to hold it against
     const tools = evalEl("div", "line");
-    const filt = evalEl("div", "chat-tabs sub-tabs");
+    const filt = evalEl("div", "filter-pills");
     for (const [k, label] of [["", "Every test"], ["failed", "Failed"], ["error", "Not scored"]].concat(cmp && !cmp.error ? [["changed", "Changed"]] : [])) {
       const b = evalBtn(label, evals.only === k ? "on" : "", () => { evals.only = k; renderEvals(); }); b.dataset.only = k;
       filt.appendChild(b);
@@ -8778,7 +9016,7 @@
     }
     const tabs = s.kind === "llm" ? [["prompt", "Prompt"], ["reply", "Reply"], ["raw", "As logged"]] : [["call", "Call"], ["raw", "As logged"]];
     if (!tabs.some(([k]) => k === traces.tab)) traces.tab = s.kind === "llm" ? (rec.response ? "reply" : "prompt") : "call";
-    const strip = document.createElement("div"); strip.className = "chat-tabs sub-tabs";
+    const strip = document.createElement("div"); strip.className = "inspector-tabs";
     const body = document.createElement("div");
     const show = (k) => {
       traces.tab = k;
@@ -9356,6 +9594,7 @@
   /* ---------------- boot ---------------- */
   (async () => {
     try { state.cfg = await (await fetch("/api/config")).json(); } catch (e) {}
+    if ($("brand-version") && state.cfg && state.cfg.version) $("brand-version").textContent = "v" + state.cfg.version;
     $("who-user").textContent = state.cfg.identity.user || "local";
     $("who-host").textContent = state.cfg.identity.host || "";
     $("avatar").textContent = (state.cfg.identity.user || "B")[0].toUpperCase();

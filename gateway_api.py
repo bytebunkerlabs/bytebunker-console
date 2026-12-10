@@ -33,6 +33,7 @@ import urllib.request
 import uuid
 
 import router as routermod
+import runner as runnermod
 import traces as tracemod
 import upstream as upstreammod
 
@@ -54,11 +55,6 @@ ANTHROPIC_ERRORS = {
     503: "overloaded_error",
     504: "api_error",
 }
-
-WINDOW_RE = re.compile(
-    r"maximum context length is (\d+) tokens.*?prompt contains at least (\d+) input tokens",
-    re.S | re.I,
-)
 
 
 def sha256_hex(value):
@@ -155,6 +151,26 @@ def verify_key(cfg, raw_key, touch=True):
     }
 
 
+_USE_SAVED = {}      # key id -> when its last_used was last written to config.json
+
+
+def save_last_used(client, env, now=None):
+    """A client key's last use, kept across a restart. config.json is written at most
+    once a minute per key, never once a request. True when it was written now."""
+    save = getattr(env, "save_config", None)
+    if (client or {}).get("kind") != "client_key" or save is None:
+        return False
+    now = time.time() if now is None else now
+    if now - _USE_SAVED.get(client.get("id"), 0) < 60:
+        return False
+    _USE_SAVED[client.get("id")] = now
+    try:
+        save()
+    except OSError:      # a folder that cannot be written does not fail the request
+        return False
+    return True
+
+
 def extract_api_key(headers):
     auth = (headers.get("Authorization") or "").strip()
     if auth.lower().startswith("bearer "):
@@ -239,6 +255,12 @@ def _pick_via_router(env, role_name=None):
             return picked
     except Exception:   # noqa: BLE001
         pass
+    if role_name == "vision":
+        # a model that cannot see never answers for the vision role: one that can, or none
+        for m in env.live_models():
+            if m.get("served", True) and (env.caps_for(m["id"]) or {}).get("vision"):
+                return m["id"]
+        return None
     return env.default_model()
 
 
@@ -271,6 +293,8 @@ def resolve_v1_model(asked, client, env):
             target = configured
         else:
             chosen = _pick_via_router(env, role)
+            if not chosen and role == "vision":
+                raise upstreammod.UpstreamError(404, "no vision model is served here: GET /v1/models lists what is served")
             if not chosen:
                 raise upstreammod.UpstreamError(503, "no live model available for %s" % raw)
             target = chosen
@@ -344,7 +368,30 @@ def _tool_result_text(block):
             elif x.get("type") == "json":
                 parts.append(json.dumps(x.get("json")))
         t = "\n".join(parts)
+    if not t.strip() and _tool_result_pictures(block):
+        t = "(the result is the picture that follows)"     # never an empty tool message
     return ("[error] " + t) if block.get("is_error") else t
+
+
+def _tool_result_pictures(block):
+    """The pictures inside a tool result, as image parts for a user message."""
+    c = block.get("content")
+    return [] if isinstance(c, str) else [_image_part(x) for x in _blocks_of(c) if x.get("type") == "image"]
+
+
+def refused_content(req):
+    """Why a Messages request cannot go to the engine, or None. A PDF (a document by base64
+    or by URL) has no place in a chat completion, and a document by file id is one the engine
+    cannot fetch: both are refused, never dropped unsaid."""
+    for m in (req.get("messages") or []):
+        for b in _blocks_of(m.get("content") if isinstance(m, dict) else None):
+            inner = b.get("content") if b.get("type") == "tool_result" else None
+            for d in [b] + ([] if isinstance(inner, str) else _blocks_of(inner)):
+                src = d.get("source")
+                if d.get("type") == "document" and isinstance(src, dict) and src.get("type") in ("base64", "url", "file"):
+                    what = "documents by file id" if src.get("type") == "file" else "PDF documents"
+                    return "this gateway cannot pass %s to the model: send the document's text instead" % what
+    return None
 
 
 def _set_dotted(body, dotted, value):
@@ -399,6 +446,7 @@ def to_openai(req, upstream_model, caps=None):
             continue
 
         # user turn: emit tool_result messages first, then user content parts
+        parts = []
         for b in blocks:
             if b.get("type") == "tool_result":
                 msgs.append({
@@ -406,7 +454,8 @@ def to_openai(req, upstream_model, caps=None):
                     "tool_call_id": b.get("tool_use_id") or "",
                     "content": _tool_result_text(b),
                 })
-        parts = []
+                # a tool message carries no picture: the turn's pictures go in the user message after them
+                parts += _tool_result_pictures(b)
         for b in blocks:
             btype = b.get("type")
             if btype == "text":
@@ -417,6 +466,7 @@ def to_openai(req, upstream_model, caps=None):
                 src = b.get("source") or {}
                 if src.get("type") == "text":
                     parts.append({"type": "text", "text": src.get("data") or ""})
+                # (a document given as content blocks is dropped here; a PDF or a file id was refused before this)
         if parts:
             only_text = all(p["type"] == "text" for p in parts)
             msgs.append({
@@ -552,7 +602,8 @@ class StreamTranslator:
         self.stops = stops or []
         self.index = -1
         self.kind = None
-        self.tools = {}
+        self.tools = {}             # an engine's index -> the call open under it
+        self.last_tool = None       # the most recent call: where a fragment with no index belongs
         self.finish = None
         self.matched = None
         self.usage = {}
@@ -632,12 +683,18 @@ class StreamTranslator:
                     "index": self.index,
                     "delta": {"type": "text_delta", "text": d["content"]},
                 }))
-            for pos, tc in enumerate(d.get("tool_calls") or []):
+            for tc in (d.get("tool_calls") or []):
                 slot = tc.get("index")
-                if slot is None:
-                    slot = tc.get("id") or pos
                 fn = tc.get("function") or {}
-                if slot not in self.tools:
+                call = self.tools.get(slot) if slot is not None else self.last_tool
+                # a fragment that names a function starts a new call, unless it is the open call
+                # said again: the same id, or, when either has no id, the same name before any
+                # arguments came. Two different ids are always two calls. Every other fragment
+                # belongs to the open call: an engine may send no index at all
+                again = call is not None and (
+                    (tc.get("id") and tc.get("id") == call["id"])
+                    or (not (tc.get("id") and call["id"]) and fn.get("name") == call["name"] and not call["args"]))
+                if call is None or (fn.get("name") and not again):
                     if self.first_token_at is None:
                         self.first_token_at = time.time()
                     self.used_tools = True
@@ -647,11 +704,15 @@ class StreamTranslator:
                         "name": fn.get("name") or "",
                         "input": {},
                     })
-                    self.tools[slot] = self.index
+                    call = {"block": self.index, "id": tc.get("id") or "", "name": fn.get("name") or "", "args": False}
+                    self.last_tool = call
+                    if slot is not None:
+                        self.tools[slot] = call
                 if fn.get("arguments"):
+                    call["args"] = True
                     out.append(("content_block_delta", {
                         "type": "content_block_delta",
-                        "index": self.tools[slot],
+                        "index": call["block"],
                         "delta": {"type": "input_json_delta", "partial_json": fn["arguments"]},
                     }))
             if ch.get("finish_reason"):
@@ -680,17 +741,22 @@ class StreamTranslator:
 def fit_max_tokens(body, ctx_len):
     if not ctx_len or int(ctx_len) <= 0:
         return
-    prompt = len(json.dumps(body.get("messages") or [])) // 3 + len(json.dumps(body.get("tools") or [])) // 3
+    msgs = body.get("messages") or []
+    if isinstance(msgs, list):
+        # a picture counts as a picture (the runner's estimate for one), never as its base64
+        msgs = [runnermod._prompt_shape([m])[0] if isinstance(m, dict) else m for m in msgs]
+    prompt = len(json.dumps(msgs)) // 3 + len(json.dumps(body.get("tools") or [])) // 3
     room = max(256, int(ctx_len) - prompt - 256)
     if int(body.get("max_tokens") or 0) > room:
         body["max_tokens"] = room
 
 
 def refit_after(err_text, body):
-    m = WINDOW_RE.search(err_text or "")
-    if not m:
+    # the engine's own words for a prompt that does not fit, in every phrasing the runner knows
+    got = runnermod.parse_ctx_error(str(upstreammod.message(err_text or "")))
+    if not got:
         return False
-    room = int(m.group(1)) - int(m.group(2)) - 16
+    room = got["win"] - got["prompt"] - 16
     if room < 1 or room >= int(body.get("max_tokens") or 0):
         return False
     body["max_tokens"] = room
@@ -757,7 +823,9 @@ def _open_upstream(gw, sub_path, payload, timeout=UPSTREAM_TIMEOUT):
         raise upstreammod.UpstreamError(502, str(e), gw)
 
 
-def _sse_json_chunks(resp):
+def _sse_json_chunks(resp, seen):
+    """The engine's stream, one JSON chunk at a time. seen["done"] is set when the engine
+    said [DONE]: a stream that just stops has not finished."""
     while True:
         line = resp.readline()
         if not line:
@@ -767,6 +835,7 @@ def _sse_json_chunks(resp):
             continue
         raw = s[5:].strip()
         if raw == b"[DONE]":
+            seen["done"] = True
             return
         try:
             yield json.loads(raw.decode("utf-8"))
@@ -809,6 +878,7 @@ def _record_turn(env, started, tid, gw_name, model_id, purpose, payload, respons
 
 def handle_models(handler, client, env):
     anth = bool(handler.headers.get("anthropic-version") or handler.headers.get("x-api-key"))
+    save_last_used(client, env)
     env.registry.refresh()
     ids = []
     seen = set()
@@ -846,6 +916,21 @@ def handle_post(handler, path, body, client, env):
     if not isinstance(body, dict):
         code, obj = error_envelope(400, "request body must be a JSON object", anthropic=anth)
         handler._json(obj, code, close=True)
+        return
+    save_last_used(client, env)
+
+    # what no engine can be sent is the caller's mistake: a 400 in the API's own shape
+    why = None
+    if body.get("max_tokens") is not None:
+        try:
+            int(body["max_tokens"])
+        except (TypeError, ValueError, OverflowError):
+            why = "max_tokens must be a number"
+    if why is None and anth:
+        why = refused_content(body)
+    if why:
+        code, obj = error_envelope(400, why, anthropic=anth)
+        handler._json(obj, code)
         return
 
     asked = str(body.get("model") or "").strip()
@@ -966,11 +1051,21 @@ def _handle_anthropic_messages(handler, req, public_model, upstream_model, gw, c
 
     with resp:
         if not req.get("stream"):
-            raw = resp.read().decode("utf-8", "replace")
+            failed, oai_resp = None, None
             try:
-                oai_resp = json.loads(raw)
+                oai_resp = json.loads(resp.read().decode("utf-8", "replace"))
             except ValueError:
-                code, obj = error_envelope(502, "upstream returned invalid JSON", anthropic=True)
+                failed = "upstream returned invalid JSON"
+            except Exception as e:   # noqa: BLE001 - the engine's reply ended before it was whole
+                failed = "upstream reply failed: " + str(e)[:200]
+            if failed is None and not isinstance(oai_resp, dict):
+                failed = "upstream returned invalid JSON"
+            elif failed is None and oai_resp.get("error"):
+                failed = str(upstreammod.message(oai_resp))[:1000]      # an error under a 200: the engine's own words
+            if failed:
+                # a reply that failed is an error status, never an empty message that ended well
+                _record_turn(env, started, tid, gw["name"], public_model, purpose, oai, None, status=502, error=failed)
+                code, obj = error_envelope(502, failed, anthropic=True)
                 handler._json(obj, code)
                 return
             anth_msg = from_openai(oai_resp, public_model, stops)
@@ -997,6 +1092,7 @@ def _handle_anthropic_messages(handler, req, public_model, upstream_model, gw, c
         handler.end_headers()
 
         translator = StreamTranslator(public_model, stops)
+        seen, failed = {}, None
 
         def write_events(events):
             if not events:
@@ -1009,9 +1105,26 @@ def _handle_anthropic_messages(handler, req, public_model, upstream_model, gw, c
             handler.wfile.flush()
 
         try:
-            for chunk in _sse_json_chunks(resp):
+            chunks = _sse_json_chunks(resp, seen)
+            while failed is None:
+                try:
+                    chunk = next(chunks)
+                except StopIteration:
+                    break
+                except Exception as e:   # noqa: BLE001 - the engine's side of the stream broke
+                    failed = "upstream stream failed: " + str(e)[:200]
+                    break
+                if isinstance(chunk, dict) and chunk.get("error"):
+                    failed = str(upstreammod.message(chunk))[:1000]     # the engine's error frame, in its own words
+                    break
                 write_events(translator.feed(chunk))
-            write_events(translator.end())
+            if failed is None and translator.finish is None and not seen.get("done"):
+                failed = "the model server closed the stream before the reply finished"
+            if failed:
+                # an Anthropic client reads this as a failed message: never as a turn that ended well
+                write_events([("error", {"type": "error", "error": {"type": "api_error", "message": failed}})])
+            else:
+                write_events(translator.end())
         finally:
             ended = time.time()
             ttft = round(translator.first_token_at - started, 3) if translator.first_token_at else None
@@ -1027,4 +1140,4 @@ def _handle_anthropic_messages(handler, req, public_model, upstream_model, gw, c
                 "ttft_s": ttft,
                 "decode_tok_s": tps,
             }
-            _record_turn(env, started, tid, gw["name"], public_model, purpose, oai, summary, status=200)
+            _record_turn(env, started, tid, gw["name"], public_model, purpose, oai, summary, status=200, error=failed)

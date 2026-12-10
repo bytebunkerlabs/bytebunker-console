@@ -91,6 +91,22 @@ class ChatProxyTest(unittest.TestCase):
         for k in ("reasoning_effort", "top_k", "stream_options"):
             self.assertNotIn(k, second)
 
+    def test_a_refusal_that_names_only_top_k_costs_only_top_k(self):
+        # the engine takes chat_template_kwargs (the thinking switch rides in it): it must not go with top_k
+        self.eng.script([{"status": 400, "error": "Unrecognized request argument supplied: top_k"},
+                         {"content": "still thinking as asked"}])
+        n = len(self.eng.requests)
+        r, raw, events = self.chat({"model": "fake-model", "reasoning_effort": "high", "top_k": 40,
+                                    "repetition_penalty": 1.05, "chat_template_kwargs": {"enable_thinking": False},
+                                    "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(self.text(events), "still thinking as asked")
+        second = self.eng.requests[n + 1]["body"]
+        self.assertNotIn("top_k", second)
+        self.assertEqual(second.get("chat_template_kwargs"), {"enable_thinking": False})
+        self.assertEqual((second.get("repetition_penalty"), second.get("reasoning_effort")), (1.05, "high"))
+        self.assertEqual(second.get("stream_options"), {"include_usage": True})
+
     def test_sampling_only_refusal_keeps_reasoning_effort_and_stream_options(self):
         self.eng.script([{"status": 422, "error": "Extra inputs are not permitted: top_k, chat_template_kwargs"},
                          {"content": "kept effort"}])

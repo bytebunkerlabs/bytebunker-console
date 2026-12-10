@@ -112,6 +112,108 @@ class OtlpAndParallelEvalsTest(unittest.TestCase):
         final = store.finish(rec, state)
         self.assertEqual((final["passed"], final["failed"], final["score"]), (8, 0, 1.0))
 
+    def test_calls_in_a_row_are_neighbours_in_the_sets_order_whatever_the_concurrency(self):
+        store = evalsmod.Store(self.tmp, os.path.join(ROOT, "evalsets"))
+        sid = store.save_set({"name": "In a row", "scorer": {"type": "number"}})
+        for idx in range(12):
+            store.add_item(sid, {"id": "m-%02d" % idx, "prompt": "%d + 1" % idx, "expect": str(idx + 1)})
+        got = store.get_set(sid)
+
+        def run(failing, concurrency):
+            rec = store.new_run(got["set"], "some-model", {"concurrency": concurrency})
+
+            def ask(i, item):
+                if i in failing:
+                    return {"error": "this prompt is longer than the model's window"}       # at once: its own trouble
+                time.sleep(0.1)
+                return {"text": "Final answer: %s" % item["expect"]}
+            state = evalsmod.run_items(store, rec, got["set"], got["items"], ask, concurrency=concurrency)
+            return state, len(store.results(rec["id"])), rec.get("problem") or ""
+        for concurrency in (1, 4, 16):
+            # three tests that fail, with tests that answer between them: every test still gets its turn
+            self.assertEqual(run((1, 2, 4), concurrency)[:2], ("done", 12), concurrency)
+            self.assertEqual(run((0, 6, 11), concurrency)[:2], ("done", 12), concurrency)
+            # three neighbours fail: the engine is taken to be down, as it is one at a time
+            state, scored, problem = run((3, 4, 5), concurrency)
+            self.assertEqual(state, "error", concurrency)
+            self.assertIn("calls in a row failed", problem)
+
+    def collector(self, status=200, delay=0.0):
+        """A stand-in collector on this computer: (server, what it was sent). The caller shuts it down."""
+        received = []
+
+        class Collector(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                pass
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                received.append(json.loads(self.rfile.read(n).decode("utf-8")))
+                time.sleep(delay)
+                self.send_response(status)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        srv = HTTPServer(("127.0.0.1", 0), Collector)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return srv, received
+
+    @staticmethod
+    def line(i, kind="chat", turn="t-1"):
+        """A line of the trace log, as the app writes one."""
+        return {"ts": time.time(), "kind": kind, "id": "%016x" % i, "turn": turn, "session": "s-1", "ms": 20, "name": "fs__read",
+                "request": {"model": "some-model", "messages": [{"role": "user", "content": "hi"}]},
+                "response": {"content": "hello"}, "arguments": {"path": "a"}, "result": "x"}
+
+    def test_a_span_sent_on_its_own_names_no_parent_the_collector_never_gets(self):
+        srv, received = self.collector()
+        cfg = {"observability": {"otlp_endpoint": "http://127.0.0.1:%d" % srv.server_address[1]}}
+        exp = otlpmod.OtlpExporter(lambda: cfg, lambda: "0.9.3")
+        for i, kind in enumerate(("chat", "tool", "chat")):
+            self.assertTrue(exp.enqueue(self.line(i, kind), start_worker=False))
+        self.assertEqual(exp.flush(), 3)
+        spans = [s for body in received for s in body["resourceSpans"][0]["scopeSpans"][0]["spans"]]
+        sent = {s["spanId"] for s in spans}
+        self.assertEqual([s["parentSpanId"] for s in spans if s.get("parentSpanId") and s["parentSpanId"] not in sent], [])
+        self.assertEqual(len({s["traceId"] for s in spans}), 1)             # one turn is still one trace
+
+    def test_spans_a_failing_collector_loses_are_counted_as_dropped(self):
+        srv, received = self.collector(status=500)
+        cfg = {"observability": {"otlp_endpoint": "http://127.0.0.1:%d" % srv.server_address[1]}}
+        exp = otlpmod.OtlpExporter(lambda: cfg, lambda: "0.9.3")
+        for i in range(3):
+            exp.enqueue(self.line(i), start_worker=False)
+        self.assertEqual(exp.flush(), 0)
+        st = exp.status()
+        self.assertEqual((st["sent"], st["dropped"], st["queued"]), (0, 3, 0), st)
+        self.assertIn("500", st["last_error"])
+
+    def test_flush_keeps_to_the_time_it_is_given_and_waits_for_a_batch_on_its_way(self):
+        srv, received = self.collector(delay=0.4)
+        cfg = {"observability": {"otlp_endpoint": "http://127.0.0.1:%d" % srv.server_address[1]}}
+        exp = otlpmod.OtlpExporter(lambda: cfg, lambda: "0.9.3", batch_size=1)
+        for i in range(6):
+            exp.enqueue(self.line(i), start_worker=False)
+        t0 = time.time()
+        sent = exp.flush(1.0)                               # six batches of 0.4 s each do not fit in a second
+        took = time.time() - t0
+        self.assertLess(took, 1.9)
+        self.assertGreaterEqual(sent, 1)
+        self.assertEqual((sent + exp.status()["dropped"], exp.status()["queued"]), (6, 0))
+        # a batch the worker is sending is waited for: when flush comes back, it has gone
+        exp2 = otlpmod.OtlpExporter(lambda: cfg, lambda: "0.9.3", batch_size=1, flush_interval_s=0.05)
+        exp2.enqueue(self.line(9))
+        deadline = time.time() + 5
+        while exp2.status()["queued"] and time.time() < deadline:
+            time.sleep(0.01)                                # the worker has taken it
+        time.sleep(0.05)
+        exp2.flush(5.0)
+        self.assertEqual(exp2.status()["sent"], 1)
+        exp2.stop()
+
 
 class CliParityTest(unittest.TestCase):
     @classmethod
@@ -153,6 +255,14 @@ class CliParityTest(unittest.TestCase):
         r_hl = self.bb("health", "--json")
         self.assertEqual(r_hl.returncode, 0, r_hl.stderr)
         self.assertIn("alerts", json.loads(r_hl.stdout))
+
+    def test_a_temperature_that_is_not_a_number_is_refused(self):
+        before = len(self.srv.request("GET", "/api/evals")[1]["runs"])
+        for bad in ("nan", "NaN", "hot"):
+            r = self.bb("evals", "run", "maths", "-m", "cli-model", "-n", "1", "--temp", bad, "--detach")
+            self.assertEqual(r.returncode, 2, (bad, r.stdout, r.stderr))
+            self.assertIn("a number", r.stderr)
+        self.assertEqual(len(self.srv.request("GET", "/api/evals")[1]["runs"]), before)        # nothing was started
 
 
 if __name__ == "__main__":

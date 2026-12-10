@@ -27,6 +27,7 @@ The times and thresholds are DEFAULTS, changed in config "alerts". To be
 told away from the app, give an agent a rack wake: the same monitors, and
 it writes to you where it is connected.
 """
+import contextlib
 import gzip
 import hashlib
 import json
@@ -36,8 +37,10 @@ import re
 import shutil
 import threading
 import time
+import zlib
 
 from channels import rack as rackmod
+from traces import day_lines
 
 KEEP_DAYS = 30
 SAMPLE_S = 60
@@ -214,11 +217,18 @@ class Health:
                     os.remove(path)
                 elif name.endswith(".jsonl") and day < today:
                     tmp = path + ".gz.tmp"
-                    with open(path, "rb") as f, gzip.open(tmp, "wb") as g:
-                        shutil.copyfileobj(f, g)
+                    if os.path.exists(path + ".gz"):
+                        # the day has a zipped file already: the new one holds the whole day, a sample both
+                        # hold once, so that nothing only the old one held is lost
+                        with gzip.open(tmp, "wb") as g:
+                            for line in day_lines(path, raw=True):
+                                g.write(line if line.endswith(b"\n") else line + b"\n")
+                    else:
+                        with open(path, "rb") as f, gzip.open(tmp, "wb") as g:
+                            shutil.copyfileobj(f, g)
                     os.replace(tmp, path + ".gz")           # whole, or not there: a reader never meets half a day
                     os.remove(path)
-            except OSError:
+            except (OSError, EOFError, zlib.error):
                 pass
 
     def _trim_alerts(self):
@@ -435,7 +445,8 @@ class Health:
         acc = {}
         for path in self._files(t0, now):
             try:
-                with (gzip.open if path.endswith(".gz") else open)(path, "rt", encoding="utf-8") as f:
+                # (a day that has its zipped file beside the plain one is read whole, a sample both hold once)
+                with contextlib.closing(day_lines(path)) as f:
                     for raw in f:
                         try:
                             s = json.loads(raw)

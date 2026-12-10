@@ -3,6 +3,130 @@
 What changed in each version of ByteBunker, newest first. After an update the
 app opens on the new version's section, and Settings → What's new shows them all.
 
+## 0.9.2a — 2026-12-06
+
+### New
+- **ByteBunker as a model server for your other tools.** The app now answers
+  the OpenAI API (`/v1/chat/completions`, `/v1/completions`, `/v1/embeddings`,
+  `/v1/models`) and the Anthropic Messages API (`/v1/messages`) at its own
+  address, so a coding tool, a script or an SDK on this computer can use the
+  models ByteBunker reaches. Make a **client key** on Gateways first: it
+  starts with `sk-bb-`, is shown once, and opens those routes only, never
+  your chats, settings or tools. **Revoke** ends it at once. Ask for a model
+  by name, for `auto`, or for a role such as `role:big`; a name that begins
+  with `claude-` goes to your big model. Chat calls made this way show in
+  Traces and count in Usage. A request that carries a PDF is refused with a
+  message that says so: a local engine cannot read one.
+- **Set up a computer in one go.** On a computer with no model server, the
+  Playground offers **Serve a model on this computer**. It puts dgx-serve
+  there from the app itself, downloads the model you pick, serves it,
+  connects it and asks it ten maths questions as a first check. It suggests
+  the smallest model that fits the computer's memory and disk, asks before
+  any download, and says first when serving would stop a model the computer
+  already serves. **Stop** ends it, a download included, and **Resume setup**
+  picks it up where it stopped.
+- **The app carries dgx-serve.** Install on Deploy, on this computer or on a
+  machine over ssh, puts dgx-serve there from a copy inside the app, checked
+  file by file: the same dgx-serve whatever the day, and no download. Deploy
+  says how a machine's dgx-serve stands against the app's copy and offers
+  **Update dgx-serve** when it is older; `bb deploy update` does the same.
+  What is serving keeps serving. A dgx-serve that git keeps is left to
+  `git pull`.
+- **Edit, retry, fork and compare.** Under a message of yours, **edit** sends
+  it again changed. Under an answer, **retry** asks again, with another model
+  or effort if you like, and **fork** starts a new chat from there. When
+  later messages would go, the app says how many and asks first; and if the
+  new answer does not come, the chat goes back to what it was. **Compare**
+  sends your next message to two models side by side, with **Keep this
+  answer** to choose; until you do, both stay in the chat.
+- **Tables in answers.** Answers draw Markdown tables with their alignment,
+  headings, quotes, strikethrough and rules, as they stream, and an opened
+  thinking or tool block stays open while the answer grows.
+- **A model from Hugging Face.** On Deploy, type `org/model`: **Check fit**
+  asks whether it fits the machine, **Pull weights** downloads it there, and
+  **New recipe** writes a recipe for it. A serve in progress has **Stop**,
+  and coming back to Deploy picks its log up again.
+- **More in `bb`**: `bb evals`, `bb traces`, `bb health`, `bb update` and
+  `bb completion` for bash, zsh and fish. The commands that list take
+  `--json` and print one JSON value for scripts. The chat prompt keeps its
+  history between sessions.
+- **Evals, several at a time.** A run can ask 2, 4 or 8 tests in parallel,
+  and at a temperature of its own.
+- **Traces sent on as they happen.** With `observability.otlp_endpoint` in
+  `config.json`, every model call and tool run is posted to an OpenTelemetry
+  collector of yours, in the background.
+- **The Court has its own tab** on Agents, with what it is doing now.
+- **Old records can be removed by themselves.** `retention_days` in
+  `config.json` removes run logs and traces older than that many days. It is
+  off unless you set it, and never touches sessions or the audit log.
+
+### Safer
+- **An attachment is a file, never a page of the app.** An uploaded HTML or
+  SVG file is handed over as a download, and a file name cannot lead out of
+  its folder. Files the app saves for you go to Downloads and never over a
+  file that is there.
+- **A sandboxed command never gets your whole home folder.** A terminal whose
+  folder is your home folder, or a folder above it, runs its sandboxed
+  commands in the app's workspace folder and says so. Pick a project folder,
+  or Full access, to work elsewhere. In WSL, a sandboxed command no longer
+  sees the Windows drives.
+- **A command that runs past its time is ended with everything it started.**
+  So is a deploy or a setup you stop.
+- **Secrets stay out of sight.** The Tools screen shows that an MCP server's
+  secret is set, never the secret; leave the field blank to keep it. The
+  audit log hides credentials inside addresses and command flags.
+- **In a Telegram group, only its owner is trusted.** Whoever wrote `/start`
+  owns the group for that agent: only their messages count as yours, and only
+  they can answer its questions or stop it. A group bound before this
+  version works as before until someone writes `/start` in it.
+- **What nobody vouches for cannot rewrite what you told an agent.** A mail,
+  a feed or a stranger's message cannot replace or remove a fact you gave an
+  agent, or start a goal, without your yes; and a fact that came from such a
+  source says so when the agent recalls it.
+- **The app's token goes to its own jobs tool only**, never to a plugin's
+  server, and a plugin cannot point at files outside its own folder.
+- **A request that is too large is refused** with a message, and a
+  repository address that looks like an option is not handed to git. A git
+  host's token is offered to that host only.
+- Settings, keys and state files are private from the first byte written.
+
+### Better
+- **The app asks in its own dialogs**, not the browser's. Escape cancels, and
+  a delete opens with Cancel in focus.
+- **What you typed stays** when a send is refused, and the Playground's
+  context meter counts again for chats that run on the server.
+- **Engines are met half way.** An engine that refuses one sampling setting
+  loses only that one. A gateway at an IPv6 address works. Tool calls from an
+  engine that numbers them oddly, or not at all, are put together rightly.
+  Usage counts the prompt of every step of a turn. After an engine restarts
+  with another window, a size the app had learned for the old one waits.
+- **A pinned model on a gateway that is down** is said to be missing, and the
+  router no longer takes it for live because another gateway serves it.
+- **Evals read more answers rightly**: a final answer in bold, a negative
+  fraction, thin spaces in a number, thinking that the template opened, and
+  code after a block of shell. Scores of runs made before this version can
+  differ on such answers.
+- **A page in the background rests**: it stops asking for the cluster and
+  the models, and catches up when you come back.
+- **Deploy opens faster on a machine over ssh**: its three questions are
+  asked at once.
+- `bb agents rm` asks, or wants `--yes` when nobody can answer. A prompt of
+  `bb` goes to the terminal, not into a file you redirect to.
+
+### Fixed
+- A tab that reconnects after the app restarted starts over cleanly instead
+  of missing what happened, and shows the access-link page when its link no
+  longer works.
+- Opening a workflow's session no longer carries Full access over from the
+  chat before it.
+- A mail reply to a message with long, folded headers is sent; a file that
+  could not be read from a drop folder is tried again instead of skipped.
+- A rack's own outage is acted on for that rack, not the first one.
+- `install.sh` says which flag lacks its value, and its first check no longer
+  needs the access token.
+- The Mac release build no longer leaves a stray archive among the files it
+  publishes.
+
 ## 0.9.2 — 2026-12-02
 
 ### New

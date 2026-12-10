@@ -62,8 +62,11 @@ JUDGE_SYSTEM = ("You are grading one answer. Read the question, what a passing a
 # ------------------------------------------------------------------ scoring --
 _FINAL = re.compile(r"final answer[*_\s]*[:：][*_\s]*(.+)", re.IGNORECASE)
 _NUMBER = re.compile(r"-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?(?:/\d+)?")
-_FRAC = re.compile(r"(-?)\s*\\[dt]?frac\s*\{\s*(-?[\d.]+)\s*\}\s*\{\s*(-?[\d.]+)\s*\}")
-_FENCE_BLOCK = re.compile(r"^[ \t]*```([^\r\n`]*)\r?\n(.*?)^[ \t]*```[ \t]*$", re.DOTALL | re.MULTILINE)
+# a minus is the fraction's own sign only when it stands straight before it and after nothing it could be taken
+# from (a digit, a letter, a closing bracket): "- \frac" is a list's dash, "1-\frac" a difference
+_FRAC = re.compile(r"((?<![0-9A-Za-z})])-)?\\[dt]?frac\s*\{\s*(-?[\d.]+)\s*\}\s*\{\s*(-?[\d.]+)\s*\}")
+# (the closing line is taken whole, whatever follows the fence on it: "``` hope it helps" closes a block too)
+_FENCE_BLOCK = re.compile(r"^[ \t]*```([^\r\n`]*)\r?\n(.*?)^[ \t]*```[^\r\n]*$", re.DOTALL | re.MULTILINE)
 _VERDICT = re.compile(r'"pass"\s*:\s*(true|false)\b', re.IGNORECASE)
 PATTERN_SECONDS = 5          # how long a test's own pattern may search one answer
 PATTERN_START = 60           # how long the app may take to start the process that tries it
@@ -83,20 +86,23 @@ def strip_think(text):
     as <think>…</think> first, or closes a <think> the chat template opened). A <think> further in is
     the answer's own text and is left alone."""
     text = text or ""
+    opened = re.search(r"(?i)<think>", text) is not None
     while True:
         m = re.match(r"(?i)\s*<think>[\s\S]*?(</think>|\Z)", text)
         if not m:
             break
         text = text[m.end():]
-    close = re.search(r"(?i)</think>", text)
-    if close and not re.search(r"(?i)<think>", text[:close.start()]):
+    # a </think> with no <think> anywhere closes thinking the template opened, and such a one ends its line.
+    # One with words after it on the line is the answer speaking of the tag: nothing is dropped for it.
+    close = None if opened else re.search(r"(?i)</think>[ \t]*(?:\r?\n|\Z)", text)
+    if close:
         text = text[close.end():]
     return text.strip()
 
 
 def _frac_sub(m):
     neg, top, bot = m.group(1), m.group(2), m.group(3)
-    if neg == "-":
+    if neg:
         top = top[1:] if top.startswith("-") else ("-" + top)
     return " %s/%s " % (top, bot)
 
@@ -302,7 +308,7 @@ def _raw_decode(text, pos):
 
 
 def find_json(text, anywhere=True):
-    """The JSON value in an answer: the whole of it, or a fenced block; with anywhere, also the first object or
+    """The JSON value in an answer: the whole of it, or a fenced block; with anywhere, also the last object or
     list in the prose that parses. (found, value)."""
     fenced = _fenced_blocks(text)
     tries = ([text.strip()]
@@ -316,17 +322,23 @@ def find_json(text, anywhere=True):
         except ValueError:
             continue
     if anywhere:
+        # the last whole value: what an answer settles on comes after its drafts and its asides ("[1]",
+        # "{}"). A bracket inside a value already read is part of that value, not a value of its own.
         snippet = (text or "")[:REPLY_LOOKED_AT]
-        seen = 0
+        seen, upto, found, last = 0, 0, False, None
         for m in re.finditer(r"[\[{]", snippet):
+            if m.start() < upto:
+                continue
             seen += 1
             if seen > 64:
                 break
             try:
-                val, _ = _raw_decode(snippet, m.start())
-                return True, val
+                last, upto = _raw_decode(snippet, m.start())
+                found = True
             except ValueError:
                 continue
+        if found:
+            return True, last
     return False, None
 
 
@@ -369,8 +381,10 @@ def _score_json(item, reply, spec):
 # change how results are compared, and cannot end the run early with a pass: the verdict is whether the checking
 # process, which runs none of the model's code, finished.
 
-# What a test's checks stand on. HumanEval+ compares with numpy; this is the same comparison in plain Python,
-# so a test needs nothing installed.
+# What a test's checks stand on. HumanEval+ compares with numpy; this is that comparison in plain Python, so a
+# test needs nothing installed. As there, True equals 1 and a tuple of floats may answer for a list of them. It
+# is more lenient in one place: a list that mixes whole numbers with floats, or holds lists of floats, is
+# compared within the tolerance too (there, only a flat list of floats is).
 CODE_HELPER = '''
 import math as _m
 
@@ -382,22 +396,13 @@ def _floats(x):
             (not isinstance(i, bool) and isinstance(i, (int, float))) or _floats(i) for i in x)
     return False
 
-def _same_boolness(out, exp):
-    if isinstance(out, bool) != isinstance(exp, bool):
-        return False
-    if type(out) is list and type(exp) is list and len(out) == len(exp):
-        return all(_same_boolness(o, e) for o, e in zip(out, exp))
-    if type(out) is tuple and type(exp) is tuple and len(out) == len(exp):
-        return all(_same_boolness(o, e) for o, e in zip(out, exp))
-    return True
-
 def _close(out, exp, atol, rtol=1e-07):
     if isinstance(exp, (list, tuple)):
-        assert type(out) is type(exp) and len(out) == len(exp), "shapes differ"
+        assert isinstance(out, (list, tuple)) and len(out) == len(exp), "shapes differ"
         for o, e in zip(out, exp):
             _close(o, e, atol, rtol)
         return
-    assert not isinstance(out, bool) and not isinstance(exp, bool) and isinstance(out, (int, float)) and isinstance(exp, (int, float)), "not numbers"
+    assert isinstance(out, (int, float)) and isinstance(exp, (int, float)), "not numbers"
     if _m.isnan(exp) or _m.isnan(out):
         assert _m.isnan(exp) and _m.isnan(out)
         return
@@ -407,7 +412,6 @@ def _close(out, exp, atol, rtol=1e-07):
     assert abs(out - exp) <= atol + rtol * abs(exp), "not close"
 
 def assertion(out, exp, atol):
-    assert _same_boolness(out, exp), "bool and number differ"
     if atol == 0 and _floats(exp):
         atol = 1e-6
     if out != exp and atol != 0:
@@ -1516,7 +1520,10 @@ def run_items(store, rec, meta, items, ask, judge=None, emit=lambda *a: None, ca
 
         # Parallel execution across `workers` threads
         state_lock = threading.Lock()
-        streak = [0]
+        # "in a row" is neighbours in the set's order, as it is one at a time. Calls that fail at once finish
+        # together whatever answers lie between them, so the order they finish in says nothing of the engine.
+        place = {it["id"]: n for n, it in enumerate(group)}
+        failed = {}        # a test's place in the group -> whether its call failed
         outcome = [None]   # "stopped" or "error"
 
         def run_one(item):
@@ -1552,12 +1559,17 @@ def run_items(store, rec, meta, items, ask, judge=None, emit=lambda *a: None, ca
                     return
                 if outcome[0] is not None:
                     return
-                streak[0] = streak[0] + 1 if v.get("engine") else 0
+                lo = hi = place[item["id"]]
+                failed[lo] = bool(v.get("engine"))
                 store.append_result(rec["id"], row)
                 emit("scored", dict({"id": item["id"], "ok": v["ok"], "why": v["why"], "index": i, "total": len(items)},
                                     **summarize(store.results(rec["id"]))))
-                if fresh and streak[0] >= ENGINE_FAILS:
-                    rec["problem"] = "%d calls in a row failed, so the run stopped. The last: %s" % (streak[0], v["note"])
+                while failed.get(lo - 1):
+                    lo -= 1
+                while failed.get(hi + 1):
+                    hi += 1
+                if fresh and failed[place[item["id"]]] and hi - lo + 1 >= ENGINE_FAILS:
+                    rec["problem"] = "%d calls in a row failed, so the run stopped. The last: %s" % (hi - lo + 1, v["note"])
                     outcome[0] = "error"
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:

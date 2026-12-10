@@ -109,7 +109,7 @@ def prepare_home():
         os.makedirs(d, exist_ok=True)
     cfg = os.path.join(home, "config.json")
     if not os.path.exists(cfg):
-        tmp = cfg + ".tmp"
+        tmp = "%s.tmp.%d" % (cfg, os.getpid())      # its own: two first starts at once shared one and one of them died
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(first_run_config(home), f, indent=2)

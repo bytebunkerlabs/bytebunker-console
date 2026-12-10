@@ -256,6 +256,14 @@ def builtin_terminal(servers):
     return None
 
 
+def terminal_args(old, new):
+    """The built-in terminal's args with another folder: every arg up to and including its script stays
+    (an interpreter's own flags may stand before it), what follows is the new entry's."""
+    old = list(old or [])
+    at = next((n for n, a in enumerate(old) if os.path.basename(str(a)) == "mcp_terminal.py"), 0)
+    return old[:at + 1] + list(new[1:])
+
+
 def render(entry, params):
     """Fill {placeholders} in args and env defaults from the submitted params."""
     p = {x["name"]: str(params.get(x["name"]) or param_default(x)) for x in entry.get("params", [])}

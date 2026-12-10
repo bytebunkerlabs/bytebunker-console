@@ -55,6 +55,20 @@ class TerminalTest(unittest.TestCase):
         self.assertIn("killed after 1s", text)
         self.assertLess(time.time() - t0, 4.0)
 
+    @unittest.skipIf(term.WINDOWS, "a process that leaves its group: POSIX")
+    def test_a_killed_command_keeps_what_it_said_when_a_detached_process_holds_the_pipe(self):
+        import time
+        # the detached process is not in the group that is killed, and keeps the command's stdout open
+        with open(os.path.join(self.dir, "detach.py"), "w", encoding="utf-8") as f:
+            f.write("import os, time\nif os.fork():\n    os._exit(0)\nos.setsid()\ntime.sleep(8)\n")
+        t0 = time.time()
+        text, err = term.run({"command": "echo said-before-the-kill; %s detach.py; sleep 30" % sys.executable,
+                              "timeout_s": 1, "__bb_mode": "full"})
+        self.assertTrue(err)
+        self.assertIn("killed after 1s", text)
+        self.assertIn("said-before-the-kill", text)
+        self.assertLess(time.time() - t0, 12.0)
+
     def test_the_tool_names_this_os_and_shell(self):
         desc = term.TOOLS[0]["description"]
         self.assertIn({"darwin": "macOS", "linux": "Linux", "win32": "Windows"}[sys.platform], desc)

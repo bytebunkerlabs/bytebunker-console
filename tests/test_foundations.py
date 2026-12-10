@@ -244,6 +244,91 @@ class ConcurrencyAndRolloverTest(unittest.TestCase):
         self.assertEqual(hist.get("chat-1"), "interrupted")
         self.assertEqual(hist.get("chat-2"), "done")
 
+    def test_a_record_appended_after_a_torn_last_line_survives(self):
+        import events
+        import runs
+        idx = os.path.join(self.dir, "runs", "index.jsonl")
+        os.makedirs(os.path.dirname(idx), exist_ok=True)
+        with open(idx, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"id": "chat-1", "kind": "chat", "state": "running", "started": 1.0}) + "\n")
+            f.write('{"id": "chat-2", "state": ')        # a crash mid-line: nothing ends it
+        reg = runs.RunRegistry(events.EventBus(), index_path=idx)
+        # the first line written after it (chat-1, interrupted) starts on a line of its own and is read back
+        self.assertEqual({r["id"]: r["state"] for r in reg.history()}, {"chat-1": "interrupted"})
+        with open(idx, encoding="utf-8") as f:
+            self.assertEqual(json.loads(f.read().splitlines()[-1])["state"], "interrupted")
+
+    def test_a_day_with_a_plain_and_a_zipped_file_is_read_whole_and_each_line_once(self):
+        import gzip
+        import health
+        import traces
+        tl = traces.TraceLog(self.dir)
+        tl.close()
+        day = "2025-01-03"
+
+        def line(n):
+            return json.dumps({"ts": 1735862400.0 + n, "kind": "tool", "id": "t%d" % n, "name": "x"}) + "\n"
+        # zipped: the day as it was when it was zipped. Plain: one of those lines again, and one written later
+        with gzip.open(os.path.join(tl.dir, day + ".jsonl.gz"), "wt", encoding="utf-8") as g:
+            g.write(line(1) + line(2))
+        with open(os.path.join(tl.dir, day + ".jsonl"), "w", encoding="utf-8") as f:
+            f.write(line(2) + line(3))
+        self.assertEqual([e["id"] for e in tl.events(day, day)], ["t1", "t2", "t3"])
+
+        hdir = os.path.join(self.dir, "health_whole")
+        os.makedirs(os.path.join(hdir, "health"), exist_ok=True)
+        ts = time.mktime(time.strptime(day + " 12:00:00", "%Y-%m-%d %H:%M:%S"))
+
+        def sample(n, running):
+            return json.dumps({"t": ts + n, "k": "engine", "id": "vllm@n1", "node": "n1", "ok": True, "running": running}) + "\n"
+        with gzip.open(os.path.join(hdir, "health", day + ".jsonl.gz"), "wt", encoding="utf-8") as g:
+            g.write(sample(1, 2) + sample(2, 6))
+        with open(os.path.join(hdir, "health", day + ".jsonl"), "w", encoding="utf-8") as f:
+            f.write(sample(2, 6) + sample(3, 4))
+        deps = type("D", (), {"data": hdir, "cluster": staticmethod(lambda: None), "rules": staticmethod(lambda: {}),
+                              "rows": staticmethod(lambda d: []), "audit": staticmethod(lambda *a, **k: None),
+                              "publish": staticmethod(lambda *a, **k: None), "log": staticmethod(lambda *a: None)})()
+        got = health.Health(deps).series(window=600, now=ts + 60)["engines"][0]["stats"]["running"]
+        self.assertEqual(got, {"mean": 4.0, "max": 6})       # 2, 6 and 4: all three samples, the shared one once
+
+    def test_the_tidy_zips_a_day_that_has_both_files_whole(self):
+        import gzip
+        import health
+        import traces
+        day = "2025-01-04"
+        ts = time.mktime(time.strptime(day + " 12:00:00", "%Y-%m-%d %H:%M:%S"))
+
+        def both(folder, line):
+            # zipped: the day as it was when it was zipped. Plain: one of its lines again, and one written later
+            with gzip.open(os.path.join(folder, day + ".jsonl.gz"), "wt", encoding="utf-8") as g:
+                g.write(line(1) + line(2))
+            with open(os.path.join(folder, day + ".jsonl"), "w", encoding="utf-8") as f:
+                f.write(line(2) + line(3))
+
+        def zipped(folder):
+            self.assertFalse(os.path.exists(os.path.join(folder, day + ".jsonl")))
+            with gzip.open(os.path.join(folder, day + ".jsonl.gz"), "rt", encoding="utf-8") as g:
+                return [json.loads(x) for x in g]
+        # the trace log: the new zip holds what only the old one held too, and the shared line once
+        tl = traces.TraceLog(self.dir)
+        tl.close()
+        both(tl.dir, lambda n: json.dumps({"ts": ts + n, "kind": "tool", "id": "t%d" % n, "name": "x"}) + "\n")
+        tl.compress_old()
+        self.assertEqual([e["id"] for e in zipped(tl.dir)], ["t1", "t2", "t3"])
+        self.assertEqual([e["id"] for e in tl.events(day, day)], ["t1", "t2", "t3"])
+        # health's samples: the same
+        hdir = os.path.join(self.dir, "health_tidy")
+        os.makedirs(os.path.join(hdir, "health"), exist_ok=True)
+        both(os.path.join(hdir, "health"), lambda n: json.dumps(
+            {"t": ts + n, "k": "engine", "id": "vllm@n1", "node": "n1", "ok": True, "running": {1: 2, 2: 6, 3: 4}[n]}) + "\n")
+        deps = type("D", (), {"data": hdir, "cluster": staticmethod(lambda: None), "rules": staticmethod(lambda: {}),
+                              "rows": staticmethod(lambda d: []), "audit": staticmethod(lambda *a, **k: None),
+                              "publish": staticmethod(lambda *a, **k: None), "log": staticmethod(lambda *a: None)})()
+        hl = health.Health(deps)
+        hl.tidy(now=ts + 2 * 86400)
+        self.assertEqual([s["running"] for s in zipped(os.path.join(hdir, "health"))], [2, 6, 4])
+        self.assertEqual(hl.series(window=3 * 86400, now=ts + 2 * 86400)["engines"][0]["stats"]["running"], {"mean": 4.0, "max": 6})
+
     def test_tracelog_and_health_deduplicate_coexisting_day_files(self):
         import gzip
         import health

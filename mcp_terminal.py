@@ -110,6 +110,42 @@ def _from_wsl(p):
     return "%s:\\%s" % (m.group(1).upper(), m.group(2).replace("/", "\\")) if m else p
 
 
+def _within(path, folder):
+    try:
+        return os.path.commonpath([os.path.realpath(path), folder]) == folder
+    except ValueError:
+        return False
+
+
+def _said(raw):
+    return raw.decode("utf-8", "replace") if isinstance(raw, bytes) else (raw or "")
+
+
+_TMP_LEFT = []      # (process group, temp folder) of commands that left something running
+
+
+def _tidy_tmp(tmp, proc):
+    """A command's temp folder is removed when no process of the command's group is left: a job it
+    started and left behind still has TMPDIR there. One that stays is looked at again after each
+    later command."""
+    if tmp:
+        if proc is not None:
+            proc.poll()                         # (the shell itself, once ended, is no longer in its group)
+        _TMP_LEFT.append((proc.pid if proc is not None else None, tmp))
+    for item in list(_TMP_LEFT):
+        group, folder = item
+        if group is not None and hasattr(os, "killpg"):
+            try:
+                os.killpg(group, 0)
+                continue                        # something of it still runs
+            except ProcessLookupError:
+                pass
+            except OSError:
+                continue
+        shutil.rmtree(folder, ignore_errors=True)
+        _TMP_LEFT.remove(item)
+
+
 def run(args):
     cmd = str(args.get("command") or "").strip()
     if not cmd:
@@ -120,15 +156,25 @@ def run(args):
     if args.get("__bb_outside_ok"):
         mode = "full"                       # you said yes to this one command, outside the sandbox
     root = os.path.realpath(args.get("__bb_root") or STATE["root"])
-    if mode != "full" and cmdbox.is_home_root(root):
-        return ("refusing to sandbox the entire home folder (%s): pick a project or workspace subfolder on the MCP "
-                "screen, or call again with outside_sandbox=true so the user can approve running outside the sandbox."
-                % root), True
     box = None if mode == "full" else cmdbox.kind()
     if mode != "full" and box is None:
         return ("this computer has no sandbox for commands%s. Run it outside the sandbox (outside_sandbox=true: "
                 "the user is asked), or the user turns on full access for this chat." % (
                     " (enable WSL2 in the app's Settings to get one)" if WINDOWS else "")), True
+    # The home folder is never a sandbox's writable folder (your keys are in it), nor is a folder that holds
+    # it. A sandboxed command whose folder is one runs in the app's workspace instead, and its reply says
+    # so first. It keeps a place of its own there: what runs outside the sandbox stays where it was.
+    moved, here = "", "cwd"
+    if box and cmdbox.is_home_root(root):
+        root, here = _default_workspace(), "cwd_moved"
+        try:
+            os.makedirs(root, exist_ok=True)
+        except OSError as e:
+            return "run: the folder sandboxed commands run in could not be made (%s): %s" % (root, e), True
+        root = os.path.realpath(root)
+        if not (os.path.isdir(STATE.get(here) or "") and _within(STATE[here], root)):
+            STATE[here] = root
+        moved = "the home folder is not opened to sandboxed commands: this one ran in %s\n" % STATE[here]
     try:
         timeout = int(args.get("timeout_s") or DEFAULT_TIMEOUT)
     except (TypeError, ValueError):
@@ -149,7 +195,7 @@ def run(args):
         argv = [SHELL, "-c", script]
         extra = {"start_new_session": True}
     env = None
-    cwd = STATE["cwd"]
+    cwd = STATE[here]
     tmp = None
     if box:
         if box == "wsl":
@@ -164,6 +210,7 @@ def run(args):
         if box == "wsl":
             cwd = None
     extra.pop("encoding", None)
+    proc = None
     try:
         try:
             proc = subprocess.Popen(
@@ -192,17 +239,24 @@ def run(args):
                     proc.kill()
             try:
                 out_raw, err_raw = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired as e:
+                # a process that left the group still holds the pipe: what the command said before the
+                # kill was read all the same (the library hands it over as bytes, where it kept any)
+                out_raw, err_raw = _said(e.stdout), _said(e.stderr)
+                if not WINDOWS:                 # (there a thread of the library's is still reading them)
+                    proc.stdout.close()
+                    proc.stderr.close()
+                    proc.poll()
             except Exception:   # noqa: BLE001
                 out_raw, err_raw = "", ""
-            text = "killed after %ds (timeout_s)\n" % timeout
+            text = moved + "killed after %ds (timeout_s)\n" % timeout
             if (out_raw or "").strip():
                 text += "--- stdout ---\n" + elide(out_raw)
             if (err_raw or "").strip():
                 text += "\n--- stderr ---\n" + elide(err_raw)
             return text, True
     finally:
-        if tmp:
-            shutil.rmtree(tmp, ignore_errors=True)
+        _tidy_tmp(tmp, proc)
     stdout = out_raw or ""
     i = stdout.rfind(CWD_MARK)
     if i >= 0:
@@ -211,9 +265,9 @@ def run(args):
         if box == "wsl":
             new_cwd = _from_wsl(new_cwd)
         if new_cwd and os.path.isdir(new_cwd):
-            STATE["cwd"] = new_cwd
-    text = "exit %d  (cwd: %s%s)\n" % (proc.returncode, STATE["cwd"], "" if mode == "full" else
-                                         ", sandboxed%s" % (", web" if mode == "web" else ", no network"))
+            STATE[here] = new_cwd
+    text = moved + "exit %d  (cwd: %s%s)\n" % (proc.returncode, STATE[here], "" if mode == "full" else
+                                                 ", sandboxed%s" % (", web" if mode == "web" else ", no network"))
     if stdout.strip():
         text += "--- stdout ---\n" + elide(stdout)
     if (err_raw or "").strip():

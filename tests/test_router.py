@@ -283,6 +283,54 @@ class Learned(unittest.TestCase):
         pool_plan = router.route(("fast",), {}, c, live(QWEN, MAC), shape="goal", default_slots=8)
         self.assertEqual([e["slots"] for e in pool_plan["roles"]["fast"]["pool"]], [8, 8])
 
+    def test_a_picture_ask_is_offered_a_vision_recipe_from_a_rack_whose_recipes_name_no_tier(self):
+        # a rack's recipes say what a model does (chat, tools, reasoning, vision, code), never big or fast: the
+        # master's wish for a big model must not hide every one of them
+        recipes = [{"name": "text-big", "rack": "rack-1", "roles": ["chat", "tools", "reasoning"], "fits": True},
+                   {"name": "eyes", "rack": "rack-1", "roles": ["chat", "tools", "reasoning", "vision"], "fits": True}]
+        seen = router.card("seer", {"tools": True, "vision": True, "ctx": 131072}, {"tier": "big", "last_live": 1.0})
+        need = {"master": {"vision": True}}
+
+        def plan(last, recipes):
+            lv = live(recipes=recipes, last=last)
+            return router.route(("master",), need, {"seer": seen}, lv, shape="goal", pins={"master": "seer"})
+        # the recipe that served the wanted model last is a vision recipe: proposed, once the rack's list is asked for
+        last = {"rack": "rack-1", "recipe": "eyes", "names": ["seer"]}
+        self.assertEqual(plan(last, [])["move"], "park")
+        got = plan(last, recipes)
+        self.assertEqual((got["move"], got.get("propose")), ("ask", {"recipe": "eyes", "rack": "rack-1", "why": "it served seer last"}))
+        # the last recipe has no eyes: not that one, but one that has
+        got = plan({"rack": "rack-1", "recipe": "text-big", "names": ["seer"]}, recipes)
+        self.assertEqual((got["move"], (got.get("propose") or {}).get("recipe")), ("ask", "eyes"))
+        # a rack with no recipe that has eyes proposes none, least of all the last one
+        self.assertEqual(plan({"rack": "rack-1", "recipe": "text-big", "names": ["seer"]}, recipes[:1])["move"], "park")
+        # an ask with no picture is as it was: the last recipe, with or without the rack's list
+        for rl in ([], recipes):
+            text = router.route(("master",), {}, {"seer": seen}, live(recipes=rl, last={"rack": "rack-1", "recipe": "text-big", "names": ["seer"]}),
+                                shape="goal", pins={"master": "seer"})
+            self.assertEqual((text["move"], text["propose"]["recipe"]), ("ask", "text-big"))
+
+    def test_a_learned_window_waits_while_another_window_is_served(self):
+        import shutil
+        import tempfile
+        import model_facts
+        d = tempfile.mkdtemp()
+        try:
+            path = os.path.join(d, "facts.json")
+            f = model_facts.ModelFacts(path)
+            f.learn_ctx("m", 100000, served_ctx=131072)
+            self.assertEqual(f.ctx("m", served_ctx=131072), 100000)
+            # one look is told another window (a restart, or a gateway that missed a refresh): the figure is
+            # not that window's, for this look and for the runner's own that follows it
+            self.assertIsNone(f.ctx("m", served_ctx=262144))
+            self.assertEqual(f.caps("m", {"ctx": 262144})["ctx"], 262144)
+            # and it was not thrown away: the window it was learned under is served again
+            self.assertEqual(f.ctx("m", served_ctx=131072), 100000)
+            self.assertEqual(f.caps("m", {"ctx": 131072})["ctx"], 100000)
+            self.assertEqual(model_facts.ModelFacts(path).ctx("m", served_ctx=131072), 100000)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
     def test_model_facts_nan_guard_card_merge_and_per_rack_serving(self):
         import shutil
         import tempfile

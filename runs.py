@@ -107,8 +107,17 @@ class RunRegistry:
         line = json.dumps(summary, ensure_ascii=False) + "\n"
         with self._ilock:
             os.makedirs(os.path.dirname(self.index_path), exist_ok=True)
+            # a crash can leave the last line unfinished: this record starts on a line of its own, or it
+            # would be read as the end of that one and lost with it
+            torn = False
+            try:
+                with open(self.index_path, "rb") as f:
+                    f.seek(-1, os.SEEK_END)
+                    torn = f.read(1) != b"\n"
+            except OSError:                    # no file yet, or an empty one
+                pass
             with open(self.index_path, "a", encoding="utf-8") as f:
-                f.write(line)
+                f.write(("\n" if torn else "") + line)
 
     def history(self, limit=100, kind=None):
         """Recent runs, including those from before this server started."""

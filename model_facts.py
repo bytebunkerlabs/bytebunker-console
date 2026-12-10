@@ -25,6 +25,7 @@ class ModelFacts:
     def __init__(self, path):
         self.path = path
         self._lock = threading.Lock()
+        self._served = {}       # model -> the window its engine said it serves, at the last look that named one
         self.facts = {}
         try:
             with open(path, encoding="utf-8") as f:
@@ -36,19 +37,23 @@ class ModelFacts:
 
     def ctx(self, model, served_ctx=None):
         with self._lock:
+            if not isinstance(served_ctx, bool) and isinstance(served_ctx, int) and served_ctx > 0:
+                self._served[model] = served_ctx
+            else:
+                served_ctx = self._served.get(model)        # (a look that names no window goes by the last that did)
             rec = self.facts.get(model)
             if not isinstance(rec, dict):
                 return None
             v = rec.get("ctx")
             if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
                 return None
-            if not isinstance(served_ctx, bool) and isinstance(served_ctx, int) and served_ctx > 0:
+            if served_ctx is not None:
                 at_learn = rec.get("served_ctx")
-                # if the engine was restarted with a different window (or a smaller one than learned), drop the stale figure
+                # learned under another window (the engine was restarted with one), or larger than the one served
+                # now: not this window's figure. It is kept, not thrown away: one look that was told another
+                # window (a gateway that missed a refresh) must not cost what the engine said, and the engine
+                # may serve that window again
                 if (isinstance(at_learn, int) and not isinstance(at_learn, bool) and at_learn != served_ctx) or v > served_ctx:
-                    for k in ("ctx", "served_ctx", "learned"):
-                        rec.pop(k, None)
-                    self._save()
                     return None
             return v
 

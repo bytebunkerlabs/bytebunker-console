@@ -39,6 +39,14 @@ Click a line. Beside the list you get:
 
 **Copy as OpenTelemetry** puts the whole turn on the clipboard as an OpenTelemetry trace in OTLP JSON. Model calls, tool runs and the turn itself carry OpenInference's attribute names (`llm.input_messages`, `llm.token_count.prompt`, `tool.name` and the rest), so a tool that reads OpenTelemetry traces shows the messages and the token counts without any mapping. Nothing is sent anywhere: it is a copy, and you choose where it goes.
 
+To send every model call and tool run to a collector of your own as it happens, set its address in `config.json`:
+
+```
+"observability": {"otlp_endpoint": "http://127.0.0.1:4318"}
+```
+
+ByteBunker posts each span to its `/v1/traces` in the same OTLP JSON, a few at a time and in the background, so a collector that is slow or down never holds a chat. Spans it could not deliver are counted and dropped, not kept for later. Leave the setting out and nothing is sent. → [Settings](help:settings)
+
 ## What is not here
 
 - An agents goal that runs on a worker calls its models from the worker, so those calls are in the worker's own log. The goal itself is on [Agents](#agents).

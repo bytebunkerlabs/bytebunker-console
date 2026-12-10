@@ -35,6 +35,30 @@ import zlib
 from collections import OrderedDict
 
 
+def day_lines(path, errors=None, raw=False):
+    """The lines of one day's file. The day's zipped file may stand beside the plain one: a zip
+    that was not followed by the removal (the same lines twice), or lines written for the day
+    after it was zipped. The day is then read whole, the zipped part first, and a line both
+    hold is given once. raw: each line's bytes as they are, for the tidy that zips the day
+    anew; a part that cannot be read is then an error, so that the day is left as it is."""
+    both = not path.endswith(".gz") and os.path.exists(path + ".gz")
+    seen = set()
+    for p in ([path + ".gz", path] if both else [path]):
+        try:
+            opener = gzip.open if p.endswith(".gz") else open
+            with (opener(p, "rb") if raw else opener(p, "rt", encoding="utf-8", errors=errors)) as f:
+                for line in f:
+                    if both:
+                        key = hashlib.sha256(line if raw else line.encode("utf-8", "replace")).digest()
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                    yield line
+        except (OSError, EOFError, zlib.error):
+            if raw or not both:
+                raise                           # (of two, the one that can be read is still read)
+
+
 class TraceLog:
     def __init__(self, root):
         self.dir = os.path.join(root, "traces")
@@ -103,11 +127,18 @@ class TraceLog:
                 src = os.path.join(self.dir, name)
                 tmp = src + ".gz.tmp"
                 try:
-                    with open(src, "rb") as f, gzip.open(tmp, "wb") as g:
-                        shutil.copyfileobj(f, g)
+                    if os.path.exists(src + ".gz"):
+                        # the day has a zipped file already: the new one holds the whole day, a line both
+                        # hold once, so that nothing only the old one held is lost
+                        with gzip.open(tmp, "wb") as g:
+                            for line in day_lines(src, raw=True):
+                                g.write(line if line.endswith(b"\n") else line + b"\n")
+                    else:
+                        with open(src, "rb") as f, gzip.open(tmp, "wb") as g:
+                            shutil.copyfileobj(f, g)
                     os.replace(tmp, src + ".gz")
                     os.remove(src)
-                except OSError:
+                except (OSError, EOFError, zlib.error):
                     try:
                         os.unlink(tmp)
                     except OSError:
@@ -124,21 +155,19 @@ class TraceLog:
                 continue
             if day_to and day > day_to:
                 continue
-            # if .jsonl and .jsonl.gz briefly coexist during compression, prefer .jsonl and read the day once
+            # a day is named once, by its plain file when it has both (day_lines reads the zipped one with it)
             if day not in by_day or name.endswith(".jsonl"):
                 by_day[day] = os.path.join(self.dir, name)
         return list(by_day.values())
 
     def events(self, day_from=None, day_to=None):
         for path in self.files(day_from, day_to):
-            opener = gzip.open if path.endswith(".gz") else open
             try:
-                with opener(path, "rt", encoding="utf-8", errors="replace") as f:
-                    for line in f:
-                        try:
-                            yield json.loads(line)
-                        except ValueError:
-                            continue
+                for line in day_lines(path, "replace"):
+                    try:
+                        yield json.loads(line)
+                    except ValueError:
+                        continue
             except OSError:
                 continue
 
@@ -184,6 +213,15 @@ class TraceLog:
                 return []
             gz = path.endswith(".gz")
             stamp = [INDEX_V, os.path.basename(path), st.st_size if gz else 0, int(st.st_mtime) if gz else 0]
+            beside = None
+            if not gz:
+                # the day's zipped file may stand beside the plain one (see day_lines): the day is then read
+                # whole, as events() reads it, and what is kept is good for that zipped file only
+                try:
+                    zst = os.stat(path + ".gz")
+                    beside, stamp = path + ".gz", stamp[:2] + [zst.st_size, int(zst.st_mtime)]
+                except OSError:
+                    pass
             c = self._idx.get(day)
             if c and c["stamp"] == stamp and (gz or c["size"] == st.st_size):
                 self._idx.move_to_end(day)
@@ -196,8 +234,16 @@ class TraceLog:
                 if saved is not None:
                     self._keep(day, {"stamp": stamp, "size": 0, "rows": saved})
                     return saved
-            rows, size, whole = _scan_spans(path, start, rows)
-            if whole or not gz:
+            if beside and not rows:
+                # the zipped lines first, then the plain file's without the ones the zipped file has too
+                known = set()
+                rows, _, zipped = _scan_spans(beside, 0, rows, known, True)
+                rows, size, whole = _scan_spans(path, start, rows, known)
+                keep = whole and zipped
+            else:
+                rows, size, whole = _scan_spans(path, start, rows)
+                keep = whole or not gz
+            if keep:
                 # (a plain file read part of the way is kept up to the byte it reached: the next look goes on from there)
                 self._keep(day, {"stamp": stamp, "size": size, "rows": rows})
             if whole and gz:
@@ -343,16 +389,20 @@ class TraceLog:
         if not path:
             return []
         got = {}
-        try:
-            with (gzip.open if path.endswith(".gz") else open)(path, "rb") as f:
-                for off in sorted(set(offs)):
-                    f.seek(off)
-                    try:
-                        got[off] = json.loads(f.readline())
-                    except ValueError:
-                        continue
-        except (OSError, EOFError, zlib.error):
-            pass
+        # (a row of the zipped file that stands beside a day's plain one says so: its place is below zero)
+        for p, mine in ((path, [o for o in set(offs) if o >= 0]), (path + ".gz", [-1 - o for o in set(offs) if o < 0])):
+            if not mine:
+                continue
+            try:
+                with (gzip.open if p.endswith(".gz") else open)(p, "rb") as f:
+                    for off in sorted(mine):
+                        f.seek(off)
+                        try:
+                            got[off if p == path else -1 - off] = json.loads(f.readline())
+                        except ValueError:
+                            continue
+            except (OSError, EOFError, zlib.error):
+                pass
         return [got[o] for o in offs if o in got]
 
     def turn_events(self, day, turn):
@@ -424,10 +474,14 @@ def span_row(evt, off, length):
     return row
 
 
-def _scan_spans(path, start, rows):
+def _scan_spans(path, start, rows, known=None, beside=False):
     """Read a day's log from a byte on, adding its spans to rows. Returns the
     rows, the byte reached (the end of the last whole line), and whether the
-    file was read to its end: a file that could not be opened, or broke off, was not."""
+    file was read to its end: a file that could not be opened, or broke off, was not.
+    known, for a day whose zipped file stands beside the plain one: the lines of the
+    zipped file. Reading that one (beside) fills it, and its rows say where they are
+    (off is below zero: -1 less the byte the line starts at); reading the plain one
+    passes over the lines in it."""
     off, whole = start, False
     try:
         with (gzip.open if path.endswith(".gz") else open)(path, "rb") as f:
@@ -436,11 +490,18 @@ def _scan_spans(path, start, rows):
             for line in f:
                 if not line.endswith(b"\n"):
                     break                           # a line still being written: next time
+                if known is not None:
+                    key = hashlib.sha256(line).digest()
+                    if beside:
+                        known.add(key)
+                    elif key in known:
+                        off += len(line)
+                        continue
                 head = line[:160]
                 # most lines are not spans: tell from the start of the line, which log() writes first
                 if b'"kind": "chat"' in head or b'"kind": "tool"' in head or b'"kind"' not in head:
                     try:
-                        row = span_row(json.loads(line), off, len(line))
+                        row = span_row(json.loads(line), -1 - off if beside else off, len(line))
                     except (ValueError, AttributeError, TypeError):
                         row = None
                     if row:
@@ -684,6 +745,40 @@ class StreamCapture:
         self.first_at = None
         self.error = None
         self.done = False        # saw [DONE]
+        self._open = {}          # fold's own: the call each engine index has open, and the newest
+
+    @staticmethod
+    def fold(calls, where, tc, key="arguments"):
+        """One streamed tool-call fragment into calls ({slot: {"id", "name", key}}); where is
+        kept between fragments. Engines differ: some send no index, some no id, some index 0
+        for every call, some a new id with every fragment. One rule serves them all, here and
+        in the runner, so a trace shows what ran: a fragment that carries a function name
+        starts a new call, unless it says the open call again: it has the open call's id, or
+        (one of the two has no id) the open call's name before any arguments came. So two
+        different ids are always two calls. Every other fragment appends to the open call of
+        its index, or to the newest call when it has no index."""
+        fn = tc.get("function") or {}
+        name, cid, idx = fn.get("name") or "", tc.get("id") or "", tc.get("index")
+        opened = where.setdefault("open", {})
+        slot = opened.get(idx) if idx is not None else where.get("last")
+        if slot is None and not name:
+            slot = where.get("last")            # (an index not seen before, naming nothing: the newest call's)
+        c = calls.get(slot) if slot is not None else None
+        again = c is not None and (cid == c["id"] if cid and c["id"] else name == c["name"] and not c[key])
+        if c is None or (name and not again):
+            # the engine's own index where it is free, so calls keep the order the engine gave them
+            slot = idx if type(idx) is int and idx not in calls else (max(calls) + 1 if calls else 0)
+            c = calls[slot] = {"id": "", "name": "", key: ""}
+            where["last"] = slot
+        if idx is not None:
+            opened[idx] = slot
+        if cid:
+            c["id"] = cid
+        if name and name != c["name"]:
+            c["name"] += name
+        if fn.get("arguments"):
+            c[key] += fn["arguments"]
+        return c
 
     def feed(self, chunk):
         self.buf += chunk
@@ -718,15 +813,7 @@ class StreamCapture:
                 self.reasoning.append(r); got = True
             for tc in d.get("tool_calls") or []:
                 got = True
-                i = tc.get("index") or 0
-                slot = self.calls.setdefault(i, {"id": "", "name": "", "arguments": ""})
-                if tc.get("id"):
-                    slot["id"] = tc["id"]
-                fn = tc.get("function") or {}
-                if fn.get("name"):
-                    slot["name"] += fn["name"]
-                if fn.get("arguments"):
-                    slot["arguments"] += fn["arguments"]
+                self.fold(self.calls, self._open, tc)
             if got:
                 self.chunks += 1
                 if self.first_at is None:

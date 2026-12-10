@@ -388,6 +388,10 @@ def serialize_msg(m):
          "hops": m.get("hops") or None}
     if m.get("kind"):
         o.update(kind=m["kind"], archive=m.get("archive") or "", count=m.get("count") or 0)
+        if m["kind"] == "compare" and isinstance(m.get("sides"), list):
+            # two models' answers to one question, side by side: both are kept when a later turn saves
+            # the session again (the Playground's serializeMsg keeps them too)
+            o["sides"] = [serialize_msg(s) for s in m["sides"] if isinstance(s, dict)]
     for k in ("turn", "traces", "rating", "notice", "stamp"):
         if m.get(k):
             o[k] = m[k]
@@ -502,7 +506,7 @@ class Runner:
         st = {"phase": "connect", "first": None, "last": None, "kind": "text", "tool_chars": 0,
               "tool_name": "", "shown": ""}
         calls = {}
-        id_slot = {}
+        where = {}                   # StreamCapture.fold's own, between fragments
         usage, finish, chunks = None, None, 0
         done = threading.Event()
 
@@ -685,32 +689,12 @@ class Runner:
                         delta = (c0 or {}).get("delta")
                         if not delta:
                             continue
-                        tc_list = delta.get("tool_calls") or []
-                        for pos, tc in enumerate(tc_list):
-                            fn = tc.get("function") or {}
-                            tc_id = tc.get("id") or ""
-                            raw_idx = tc.get("index")
-                            if tc_id and tc_id in id_slot:
-                                i = id_slot[tc_id]
-                            elif raw_idx is not None:
-                                if raw_idx in calls and tc_id and calls[raw_idx]["id"] and calls[raw_idx]["id"] != tc_id:
-                                    i = max(calls) + 1
-                                else:
-                                    i = raw_idx
-                            elif not calls:
-                                i = 0
-                            elif pos > 0 or tc_id or (fn.get("name") and calls[max(calls)]["args"]):
-                                i = max(calls) + 1
-                            else:
-                                i = max(calls)
-                            c = calls.setdefault(i, {"id": "", "name": "", "args": ""})
-                            if tc_id:
-                                c["id"] = tc_id
-                                id_slot[tc_id] = i
-                            if fn.get("name"):
-                                c["name"] += fn["name"]
-                            if fn.get("arguments"):
-                                c["args"] += fn["arguments"]
+                        # One rule, the trace's too (StreamCapture.fold): a fragment that carries a function name starts
+                        # a new call, unless it says the open call again (its id, or, where one of the two has no id, its
+                        # name before any arguments came). Two different ids are always two calls. Every other fragment
+                        # appends to the open call of its index, or to the newest call when it has no index.
+                        for tc in delta.get("tool_calls") or []:
+                            StreamCapture.fold(calls, where, tc, "args")
                         if delta.get("tool_calls"):
                             # argument fragments ARE tokens: a model writing a
                             # file into a call streams for minutes with no text

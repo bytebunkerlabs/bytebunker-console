@@ -2043,11 +2043,13 @@ def render_skill_md(meta, body):
 
 
 _MCP_SECRET_ENV = re.compile(r"(token|secret|password|passwd|api[_-]?key|access[_-]?key|private|auth|bearer|credential)", re.I)
-_MCP_ARG_CRED = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:)([^@\s/]+)(@)")
 
 
-def _is_secret_mcp_env(spec, key):
+def _is_secret_mcp_env(spec, key, value=None):
     if _MCP_SECRET_ENV.search(str(key or "")):
+        return True
+    # a value with a credential inside it (postgres://user:password@host) is one under any name
+    if isinstance(value, str) and auditmod.scrub(value) != value:
         return True
     entry = catmod.get((spec or {}).get("catalog") or "") if isinstance(spec, dict) else None
     if entry:
@@ -2060,7 +2062,8 @@ def _is_secret_mcp_env(spec, key):
 def masked_mcp_servers(servers):
     """MCP server configs safe to hand out over the API: secret env values become
     '' with has_env listing which secret keys are set, and credentials inside
-    URL arguments are scrubbed."""
+    the arguments are scrubbed (audit.scrub: in a URL, after a --token= style
+    flag, after "Authorization: Bearer")."""
     out = {}
     for name, spec in (servers or {}).items():
         if not isinstance(spec, dict):
@@ -2069,7 +2072,7 @@ def masked_mcp_servers(servers):
         raw_env = spec.get("env") if isinstance(spec.get("env"), dict) else {}
         env_out, has_env = {}, []
         for k, v in raw_env.items():
-            if _is_secret_mcp_env(spec, k) and str(v or ""):
+            if _is_secret_mcp_env(spec, k, v) and str(v or ""):
                 env_out[k] = ""
                 has_env.append(str(k))
             else:
@@ -2078,7 +2081,7 @@ def masked_mcp_servers(servers):
         if has_env:
             cp["has_env"] = sorted(has_env)
         if isinstance(spec.get("args"), list):
-            cp["args"] = [_MCP_ARG_CRED.sub(r"\1***\3", str(a)) if isinstance(a, str) else a for a in spec["args"]]
+            cp["args"] = [auditmod.scrub(a) if isinstance(a, str) else a for a in spec["args"]]
         out[name] = cp
     return out
 
@@ -2377,9 +2380,12 @@ def launch_eval(set_id, model, opts=None, source="app", resume=None, check_only=
     temp_override = None
     if opts.get("temperature") not in (None, ""):
         try:
-            temp_override = max(0.0, min(2.0, float(opts["temperature"])))
+            temp_override = float(opts["temperature"])
         except (TypeError, ValueError):
             raise ValueError("temperature is a number from 0 to 2")
+        if temp_override != temp_override or temp_override in (float("inf"), float("-inf")):
+            raise ValueError("temperature is a number from 0 to 2")      # (NaN compares as neither: min() kept 2.0)
+        temp_override = max(0.0, min(2.0, temp_override))
     if limit:
         items = items[:limit]
     if not items:
@@ -2918,18 +2924,23 @@ def install_cli():
         custom_data = os.path.normcase(os.path.realpath(DATA)) != os.path.normcase(os.path.realpath(default_data))
     except OSError:
         custom_data = False
+    # what a bb in another terminal needs to find this app and not start one of its own: the app's home when
+    # it was started with one (BYTEBUNKER_HOME), and its data folder when that is not the home's own
+    carried = ([("BYTEBUNKER_HOME", _paths.home_dir())] if os.environ.get("BYTEBUNKER_HOME") else []) + \
+              ([("BYTEBUNKER_DATA", DATA)] if custom_data else [])
     if os.name == "nt":
         bindir = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "ByteBunker", "bin")
         exe = sys.executable
         twin = os.path.join(os.path.dirname(exe), "ByteBunker-cli.exe")    # the console build: a terminal needs it
         if frozen and os.path.exists(twin):
             exe = twin
-        env_pre = ('if not defined BYTEBUNKER_DATA set "BYTEBUNKER_DATA=%s"\r\n' % DATA) if custom_data else ""
+        env_pre = "".join('if not defined %s set "%s=%s"\r\n' % (k, k, v) for k, v in carried)
         target = ('"%s" --cli %%*' % exe) if frozen else ('"%s" "%s" %%*' % (exe, os.path.join(ROOT, "bb.py")))
         body, ext = "@echo off\r\nrem ByteBunker's command line (written by the app)\r\n" + env_pre + target + "\r\n", ".cmd"
     else:
         bindir = os.path.expanduser("~/.local/bin")
-        env_pre = (': "${BYTEBUNKER_DATA:=%s}"\nexport BYTEBUNKER_DATA\n' % shlex.quote(DATA)) if custom_data else ""
+        # a folder the terminal already names wins; ours is assigned quoted, so one with a space stays whole
+        env_pre = "".join('[ -n "${%s:-}" ] || { %s=%s; export %s; }\n' % (k, k, shlex.quote(v), k) for k, v in carried)
         target = ('"%s" --cli "$@"' % sys.executable) if frozen else ('"%s" "%s" "$@"' % (sys.executable, os.path.join(ROOT, "bb.py")))
         body, ext = "#!/bin/sh\n# ByteBunker's command line (written by the app)\n" + env_pre + "exec " + target + "\n", ""
     os.makedirs(bindir, exist_ok=True)
@@ -2994,6 +3005,7 @@ def gateway_api_env():
         cfg=CFG, registry=GW, trace=TRACE, append_usage=append_usage,
         caps_for=caps_for, live_models=live_models, router_cards=router_cards,
         router_live=router_live, default_model=default_model,
+        save_config=save_config,                 # a client key's last use, kept across a restart
     )
 
 
@@ -4042,7 +4054,10 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"error": "expected " + want}, 415, close=True)
                 return False
         if path.startswith("/v1/"):
-            client = gw_apimod.authenticate_request(self.headers, CFG, local_token(), self._cookie_token())
+            # an app that is leaving lets no one in: its token is cleared first, and with no token
+            # and no client key every caller would count as the app's own
+            client = None if STOPPING.is_set() else \
+                gw_apimod.authenticate_request(self.headers, CFG, local_token(), self._cookie_token())
             if client is None:
                 self._drain()
                 anth = path.startswith("/v1/messages") or bool(self.headers.get("anthropic-version") or self.headers.get("x-api-key"))
@@ -4076,6 +4091,8 @@ class Handler(BaseHTTPRequestHandler):
         by bb and the built-in tools, or as the cookie a one-time link set."""
         token = local_token()
         path = urllib.parse.urlparse(self.path).path
+        if STOPPING.is_set() and path.startswith("/api/") and path not in OPEN_API:
+            return False        # the app is leaving and its token left first: nothing passes for want of one
         if not token or not path.startswith("/api/") or path in OPEN_API:
             return True
         sent = (self.headers.get("X-BB-Token") or "") or self._cookie_token()
@@ -4125,17 +4142,35 @@ class Handler(BaseHTTPRequestHandler):
     def _drain(self):
         try:
             n = int(self.headers.get("Content-Length") or 0)
-            if n < 0 or n > 1024 * 1024:
+            # a body a route would have taken is read and dropped, so the connection carries the
+            # next request; a longer one, or one that does not come, closes the connection
+            if n < 0 or n > 36 * 1024 * 1024 or not self._discard(n):
                 self.close_connection = True
-                return
-            while n > 0:
-                chunk = self.rfile.read(min(n, 65536))
-                if not chunk:
-                    self.close_connection = True
-                    break
-                n -= len(chunk)
         except (ValueError, OSError):
             self.close_connection = True
+
+    def _discard(self, n, seconds=5):
+        """Read and drop n bytes of a body nobody will parse, for at most `seconds`.
+        True when all of it came."""
+        end = time.time() + seconds
+        try:
+            while n > 0:
+                left = end - time.time()
+                if left <= 0:
+                    return False
+                self.connection.settimeout(left)
+                chunk = self.rfile.read(min(n, 65536))
+                if not chunk:
+                    return False
+                n -= len(chunk)
+            return True
+        except (ValueError, OSError):
+            return False
+        finally:
+            try:
+                self.connection.settimeout(self.timeout)
+            except OSError:
+                pass
 
     def do_OPTIONS(self):
         self._json({"error": "forbidden"}, 403, close=True)
@@ -4679,6 +4714,9 @@ class Handler(BaseHTTPRequestHandler):
             return None
         if n > cap:
             self._json({"error": "request body too large (over %d KB)" % (cap // 1024)}, 413, close=True)
+            # the caller is still sending: read on, within a bound, so that it gets to read this
+            # answer (a connection closed on unread bytes is reset, and the answer lost with it)
+            self._discard(min(n, 256 * 1024 * 1024))
             return None
         try:
             self._audit_body = json.loads(self.rfile.read(n) or b"{}")
@@ -4686,6 +4724,27 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, json.JSONDecodeError, OSError):
             self._json({"error": "invalid JSON body"}, 400, close=True)
             return None
+
+    def _download_file(self, name, mode):
+        """A new file in ~/Downloads for the app to fill: (fd, path). The folder is made when it
+        is missing and nothing is written anywhere else. A name that starts with a dot loses its
+        dots (a download is no hidden file). The file is made new, never through a link and never
+        over a file that is there: a taken name becomes name-2, name-3, ..."""
+        import errno
+        folder = os.path.expanduser("~/Downloads")
+        os.makedirs(folder, exist_ok=True)
+        name = os.path.basename(name).lstrip(".") or "download"
+        stem, ext = os.path.splitext(name)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        n = 1
+        while True:
+            dest = os.path.join(folder, name if n == 1 else "%s-%d%s" % (stem, n, ext))
+            try:
+                return os.open(dest, flags, mode), dest
+            except OSError as e:
+                if not isinstance(e, FileExistsError) and e.errno != errno.ELOOP:
+                    raise
+                n += 1
 
     # ---- video (MiniMax-H3 via vLLM-Omni) ----
     # /v1/videos is multipart form in, MP4 out, with async job polling. The
@@ -4796,6 +4855,8 @@ class Handler(BaseHTTPRequestHandler):
                 "warnings": CONFIG_WARNINGS[-5:],
                 "features": CFG.get("features") or {},
                 "roles": CFG.get("roles") or {},
+                # only whether they are on: the page polls the worker from its first screen, not from Agents
+                "agents": {"enabled": bool((CFG.get("agents") or {}).get("enabled"))},
             })
         elif path == "/api/models":
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -4824,7 +4885,7 @@ class Handler(BaseHTTPRequestHandler):
                         "updated": UPDATE_STATE.get("updated"), "update_failed": UPDATE_STATE.get("update_failed"),
                         "tls": tls_info(),
                         "otlp": OTLP.status(),
-                        "retention_days": int(CFG.get("retention_days") or 0),
+                        "retention_days": cfgstoremod.retention_days(CFG.get("retention_days")),
                         "sandbox": {"kind": cmdbox.kind(), "wsl": cmdbox.wsl_status(),
                                     "wsl_restart_pending": bool(CFG.get("wsl_restart_pending"))}})
         elif path == "/api/gateways":
@@ -5357,6 +5418,10 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:   # noqa: BLE001
                     ann = {}
                 pol = approvalsmod.policy_for(name, ann, rules)
+            # a deny in the config or the profile is final: the request's own policy can ask for
+            # more care, or answer an ask, and cannot lift it
+            if approvalsmod.policy_for(name, {"readOnlyHint": True}, rules[:2]) == "deny":
+                pol = "deny"
             if pol == "deny":
                 text = "this tool is turned off here (its policy is deny)"
                 TRACE.log("tool", session=sid, turn=self.headers.get("X-BB-Turn"), name=name,
@@ -5364,8 +5429,41 @@ class Handler(BaseHTTPRequestHandler):
                           ms=int((time.time() - t0) * 1000))
                 self._json({"content": text, "isError": True})
                 return
-            if pol == "ask":
-                decision = APPROVALS.ask(_CallRun(), name, args, session=sid)
+            import select
+            import socket
+            from mcp import SEP
+            # a tool the host does not know is not asked about: the call below fails with the host's own words
+            known = is_term or (SEP in name and name.split(SEP, 1)[0] in mcp_host().servers)
+            call_run, asked = _CallRun(), []
+
+            def caller_gone():
+                # the caller hung up (its socket reads as closed): nobody is left to hear the answer
+                try:
+                    return bool(select.select([self.connection], [], [], 0)[0]) and \
+                        self.connection.recv(1, socket.MSG_PEEK) == b""
+                except ValueError:                  # a socket that cannot be looked at: never guess
+                    return False
+                except OSError:
+                    return True
+
+            def ask(shown, kind="tool"):
+                # while the question is up, a caller who hangs up withdraws it: Approvals.ask
+                # looks at the run's cancelled every quarter second, and its answer is then no
+                asked.append(kind)
+                answered = threading.Event()
+
+                def watch():
+                    while not answered.wait(0.25):
+                        if caller_gone():
+                            call_run.cancelled = True
+                            return
+                threading.Thread(target=watch, name="tool-call-caller", daemon=True).start()
+                try:
+                    return APPROVALS.ask(call_run, name, shown, session=sid, kind=kind)
+                finally:
+                    answered.set()
+            if pol == "ask" and known:
+                decision = ask(args)
                 if decision == "always":
                     always_allow(name)
                 if decision not in ("allow", "always"):
@@ -5376,15 +5474,21 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"content": text, "isError": True})
                     return
             if is_term:
-                denied, args = terminal_call(args, sid, self.headers.get("X-BB-Access"),
-                                             lambda shown, kind: APPROVALS.ask(_CallRun(), name, shown, session=sid,
-                                                                               kind=kind))
+                denied, args = terminal_call(args, sid, self.headers.get("X-BB-Access"), ask)
                 if denied:
                     TRACE.log("tool", session=sid, turn=self.headers.get("X-BB-Turn"), name=name,
                               arguments=body.get("arguments") or {}, result=denied[0], is_error=True,
                               ms=int((time.time() - t0) * 1000))
                     self._json({"content": denied[0], "isError": True})
                     return
+            if asked and (call_run.cancelled or caller_gone()):
+                # allowed in the moment the caller left: a call nobody waits for never runs
+                text = "the caller left before the question was answered: the tool did not run"
+                TRACE.log("tool", session=sid, turn=self.headers.get("X-BB-Turn"), name=name,
+                          arguments=body.get("arguments") or {}, result=text, is_error=True,
+                          ms=int((time.time() - t0) * 1000))
+                self._json({"content": text, "isError": True})
+                return
             text, is_err = mcp_host().call(name, args)
             TRACE.log("tool", session=sid,
                       turn=self.headers.get("X-BB-Turn"), name=name,
@@ -5470,12 +5574,9 @@ class Handler(BaseHTTPRequestHandler):
                 rated=g("rated"), include_errors=str(g("errors", "")) in ("1", "true", "True"),
                 do_redact=str(g("redact", "1")) not in ("0", "false", "False"),
                 source=g("source", "all"), purpose=g("purpose"))
-            folder = os.path.expanduser("~/Downloads")
-            folder = folder if os.path.isdir(folder) else os.path.expanduser("~")
-            dest = os.path.join(folder, "bytebunker-train-%s.jsonl" % time.strftime("%Y%m%d-%H%M%S"))
             n = 0
             try:
-                fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                fd, dest = self._download_file("bytebunker-train-%s.jsonl" % time.strftime("%Y%m%d-%H%M%S"), 0o600)
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
                     for line in gen:
                         f.write(line)
@@ -5504,16 +5605,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not inside or not os.path.isfile(fp):
                     self._json({"error": "no such file"}, 404)
                     return
-                folder = os.path.expanduser("~/Downloads")
-                folder = folder if os.path.isdir(folder) else os.path.expanduser("~")
-                stem, ext = os.path.splitext(parts[1])
-                dest = os.path.join(folder, parts[1])
-                idx = 1
-                while os.path.exists(dest):
-                    idx += 1
-                    dest = os.path.join(folder, "%s-%d%s" % (stem, idx, ext))
                 try:
-                    shutil.copyfile(fp, dest)
+                    fd, dest = self._download_file(parts[1], 0o666)
+                    with os.fdopen(fd, "wb") as out, open(fp, "rb") as src:
+                        shutil.copyfileobj(src, out)
                 except OSError as e:
                     self._json({"error": str(e)[:200]}, 500)
                     return
@@ -5758,13 +5853,16 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         obs.pop("otlp_endpoint", None)
                 if "retention_days" in body:
-                    try:
-                        CFG["retention_days"] = max(0, min(3650, int(body.get("retention_days") or 0)))
-                    except (TypeError, ValueError):
+                    asked_days = body.get("retention_days")
+                    days = cfgstoremod.retention_days(asked_days)
+                    # (null turns it off; true, a string, a fraction or a negative number is a mistake, not a 0)
+                    if asked_days is not None and (isinstance(asked_days, bool) or days != asked_days):
                         self._json({"error": "retention_days must be an integer >= 0"}, 400)
                         return
+                    CFG["retention_days"] = min(3650, days)
                 save_config()
-                self._json({"ok": True, "otlp": OTLP.status(), "retention_days": int(CFG.get("retention_days") or 0)})
+                self._json({"ok": True, "otlp": OTLP.status(),
+                            "retention_days": cfgstoremod.retention_days(CFG.get("retention_days"))})
                 return
             ident = CFG.setdefault("identity", {})
             if "user" in body:
@@ -6109,6 +6207,8 @@ class Handler(BaseHTTPRequestHandler):
                         chans = chans + [{"kind": "telegram", "chat": chat}]
                     if chans != (a.get("channels") or []):
                         AGENTS.save({"id": a["id"], "channels": chans}, create=False)
+                if action == "telegram_unbind":
+                    TELEGRAM.forget_owner(chat)             # binding it again starts clean
                 self._json({"ok": True, "telegram": TELEGRAM.status()})
             elif action == "telegram_forget":
                 chat = str(body.get("chat") or "")
@@ -6175,13 +6275,18 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": str(e)}, 400)
 
     def _setup_admin(self, body):
-        """POST /api/setup {action: auto|reset|status, recipe?, approved?, skip_eval?}."""
+        """POST /api/setup {action: auto|reset|status, recipe?, approved?, skip_eval?, replace?}."""
         if not isinstance(body, dict):
             self._json({"error": "expected object"}, 400)
             return
         action = str(body.get("action") or "auto")
         wiz = setup_wizard()
         if action == "reset":
+            live = RUNS.active("setup")
+            if live:
+                # a run that is going writes its progress into the record a reset would empty
+                self._json({"error": "the setup is running: stop it first", "run": live[0].id}, 409)
+                return
             self._json({"ok": True, "wizard": wiz.reset()})
             return
         if action == "status":
@@ -6193,10 +6298,12 @@ class Handler(BaseHTTPRequestHandler):
         recipe = str(body.get("recipe") or "").strip()
         approved = bool(body.get("approved"))
         skip_eval = bool(body.get("skip_eval"))
+        replace = str(body.get("replace") or "").strip()     # what serves here now and may be stopped, named by the person
         self._run_streamed(
             "setup",
             "set up ByteBunker on this computer" + (" (" + recipe + ")" if recipe else ""),
-            lambda run, emit: wiz.run_auto(run, emit, recipe=recipe, approved=approved, skip_eval=skip_eval),
+            lambda run, emit: wiz.run_auto(run, emit, recipe=recipe, approved=approved, skip_eval=skip_eval,
+                                           replace=replace),
             meta={"action": "auto", "recipe": recipe},
             key="setup:local",
             detach=True,
@@ -6235,7 +6342,12 @@ class Handler(BaseHTTPRequestHandler):
             except racksmod.PairError as e:
                 self._json({"error": str(e)}, 400)
                 return
-            out = subprocess.run(cmd, capture_output=True, text=True, timeout=35)
+            try:
+                out = subprocess.run(cmd, capture_output=True, text=True, timeout=35)
+            except subprocess.TimeoutExpired:
+                # rack fit asks the hub: a slow answer is the hub's or the machine's, not a fault of this app
+                self._json({"error": "rack fit %s did not answer in 35 s on %s: try again" % (ref, r["name"])}, 504)
+                return
             parsed = None
             try:
                 parsed = json.loads(out.stdout)
@@ -6265,7 +6377,13 @@ class Handler(BaseHTTPRequestHandler):
             except racksmod.PairError as e:
                 self._json({"error": str(e)}, 400)
                 return
-            out = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+            try:
+                out = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+            except subprocess.TimeoutExpired:
+                _rack_cache.pop(r["name"], None)       # it may have written the recipe before it stalled
+                self._json({"error": "rack new %s did not answer in 25 s on %s: look at its recipes before trying again"
+                                     % (recipe, r["name"])}, 504)
+                return
             _rack_cache.pop(r["name"], None)
             text = _ANSI.sub("", (out.stdout or "") + ("\n" + out.stderr if out.stderr else "")).strip()
             if out.returncode != 0:
@@ -6345,11 +6463,16 @@ class Handler(BaseHTTPRequestHandler):
             if code == 0 and action in ("up", "switch") and body.get("smoke_eval"):
                 try:
                     GW.refresh(force=True)
-                    smoke_model = default_model()
+                    # the model this deploy just served: what its own gateway lists, never the one used last
+                    # (that may be another machine's, or a provider's)
+                    served = added.get("gateway") if r.get("local") else (rack_named(r["name"]) or {}).get("gateway")
+                    smoke_model = next((m["id"] for m in GW.models if served and m.get("gateway") == served), "")
                     if smoke_model:
                         erun, erec = launch_eval("maths", smoke_model, {"limit": 10}, source="deploy-smoke")
                         emit({"line": "started 10-question smoke eval (%s) on %s" % (erec["id"], smoke_model)})
                         emit({"smoke_eval": {"id": erec["id"], "run": erun.id, "model": smoke_model}})
+                    else:
+                        emit({"line": "smoke eval skipped: this app sees no model on %s yet" % (served or r["name"])})
                 except Exception as e:   # noqa: BLE001
                     emit({"line": "smoke eval skipped: %s" % str(e)[:160]})
             emit({"phase": "done", "exit": code, "killed": killed})
@@ -6908,6 +7031,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             rec = {"token": token, "user": user, "kind": "pat"}
             if url:        # validate against the very repo they are adding
+                head, sep, rest = url.partition("://")
+                if sep and head.lower() in ("http", "https", "ssh"):
+                    url = head.lower() + sep + rest      # HTTPS://host is the same address; git wants it in small letters
                 if url.startswith("-") or not url.startswith(("http://", "https://", "git@", "ssh://")):
                     self._json({"error": "url must be an http(s) or ssh repository URL"}, 400)
                     return
@@ -7122,7 +7248,7 @@ class Handler(BaseHTTPRequestHandler):
             builtin = catmod.builtin_terminal(servers) if entry.get("single") else None
             if builtin:
                 # one terminal: adding it turns the built-in on, in the folder asked for
-                servers[builtin]["args"] = [servers[builtin]["args"][0]] + args[1:]
+                servers[builtin]["args"] = catmod.terminal_args(servers[builtin]["args"], args)
                 servers[builtin]["enabled"] = True
                 name = builtin
                 TRACE.log("mcp", action="catalog_add", name=name, catalog=entry["id"], builtin=True)
@@ -7157,7 +7283,7 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 if str(v).strip():
                     env[sk] = str(v)
-                elif _is_secret_mcp_env(spec, sk) and env.get(sk):
+                elif _is_secret_mcp_env(spec, sk, env.get(sk)) and env.get(sk):
                     continue                    # blank secret input preserves the stored value unless cleared
                 else:
                     env.pop(sk, None)
@@ -7351,9 +7477,10 @@ def serve(bind=None, port=None, idle_exit=None):
     srv.server_address[1]."""
     bind = bind or CFG.get("bind", "127.0.0.1")
     if bind not in ("127.0.0.1", "localhost", "::1"):
-        # There is no auth on any route. Loopback-only is the security model;
-        # a wider bind turns the rack into an open inference gateway for the
-        # whole LAN. Refuse rather than warn — reach it over SSH or the overlay.
+        # The API's token and the client keys keep out other accounts on this computer,
+        # not a network: they travel in the clear, and the app's own page is served to
+        # anyone. Loopback only is the security model; a wider bind would put the rack
+        # on the whole LAN. Refuse rather than warn — reach it over SSH or the overlay.
         raise SystemExit(
             "refusing to bind %s: the console has no auth and is loopback-only "
             "by design. Reach it via SSH tunnel or overlay network." % bind)
@@ -7575,6 +7702,10 @@ def release_instance():
         for ch in (TICKER, TELEGRAM):
             if ch is not None:
                 ch.stop()
+        try:
+            OTLP.flush(2.0)                      # spans not yet sent to a collector: two seconds, no more
+        except Exception:   # noqa: BLE001
+            pass
     if INSTANCE is not None:
         INSTANCE.release()
         INSTANCE = None

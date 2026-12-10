@@ -19,7 +19,7 @@ function snippetRow(label, codeText) {
     el("span", { className: "hint", style: "min-width:110px", text: label }),
     el("code", {
       className: "mono",
-      style: "font-size:11.5px;padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--panel-2);flex:1;min-width:220px;overflow-x:auto",
+      style: "font-size:11.5px;padding:4px 8px;border:1px solid var(--line);border-radius:6px;background:var(--panel-2);flex:1;min-width:220px;overflow-wrap:anywhere",
       text: codeText,
     }),
     copyBtn
@@ -29,7 +29,8 @@ function snippetRow(label, codeText) {
 export async function mount(container, revealedKey = null) {
   if (!container) return;
   const seq = loadSeq.next();
-  const r = await apiJson("/api/client-keys");
+  let r;
+  try { r = await apiJson("/api/client-keys"); } catch (e) { r = { ok: false, data: {}, error: e.message }; }
   if (!loadSeq.isCurrent(seq)) return;
   clear(container);
 
@@ -52,12 +53,16 @@ export async function mount(container, revealedKey = null) {
       ),
       el(
         "span",
-        { className: "pill" },
+        { className: "pill", style: "flex:none;white-space:nowrap" },
         el("span", { className: "d" }),
-        el("span", { className: "pt", text: keys.length + (keys.length === 1 ? " client key" : " client keys") })
+        el("span", { className: "pt", text: !r.ok ? "keys not read" : keys.length + (keys.length === 1 ? " client key" : " client keys") })
       )
     )
   );
+  if (!r.ok) {
+    // not "0 client keys": the keys that exist still work
+    card.appendChild(el("div", { className: "hint", style: "color:var(--err)", text: "The client keys could not be read: " + (r.error || "no answer") + "." }));
+  }
 
   card.appendChild(
     el("div", {

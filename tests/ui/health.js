@@ -39,8 +39,9 @@ const monitor = http.createServer((req, res) => {
   // ---- with no monitor: the screen says what Health reads, and the rules are there
   await page.goto(BASE + "/");
   await sleep(1000);
-  await page.click('[data-group="observe"]'); await sleep(200);
-  check("sidebar: Observe has Usage, Traces, Health and the Audit log", (await page.locator("#group-observe").innerText()).replace(/\s+/g, " ").trim() === "Usage Traces Health Audit log");
+  check("sidebar: Observe lists Usage, Traces, Health and Audit log directly",
+        await page.locator('.side [data-nav="usage"]').isVisible() && await page.locator('.side [data-nav="traces"]').isVisible()
+        && await page.locator('.side [data-nav="health"]').isVisible() && await page.locator('.side [data-nav="audit"]').isVisible());
   await page.click('[data-nav="health"]'); await sleep(900);
   let text = (await page.locator("#health-box").innerText()).replace(/\s+/g, " ");
   check("health: with no monitor it says what it reads", await page.locator("#screen-health.on").count() === 1 && text.includes("No rack monitor to read") && text.includes("All clear"), text.slice(0, 200));
@@ -74,8 +75,8 @@ const monitor = http.createServer((req, res) => {
   const fired = await until(async () => { const d = await get("/api/health/alerts"); return d.firing.length ? d : null; });
   check("health: an engine that stops answering fires an alert", fired && fired.firing[0].rule === "engine_down" && fired.firing[0].target === "journey-box", JSON.stringify(fired));
   await page.click('[data-nav="playground"]'); await sleep(1200);
-  check("sidebar: a dot on Observe while an alert fires", await until(async () => await page.locator('[data-group="observe"].alerting').count() === 1, 8000));
-  await page.click('[data-group="observe"]'); await page.click('[data-nav="health"]'); await sleep(900);
+  check("sidebar: a badge on Health while an alert fires", await until(async () => await page.locator('[data-nav="health"].alerting').count() === 1, 8000));
+  await page.click('[data-nav="health"]'); await sleep(900);
   text = (await page.locator("#health-alerts").innerText()).replace(/\s+/g, " ");
   check("health: the alert at the top, in words", text.includes("1 alert now") && text.includes("journey-box serves journey-model and no engine there answers."), text.slice(0, 300));
   check("health: the tab counts it", (await page.locator("#health-n").innerText()) === "1");
@@ -89,7 +90,7 @@ const monitor = http.createServer((req, res) => {
   await page.click('[data-nav="health"]'); await sleep(900);
   text = (await page.locator("#health-alerts").innerText()).replace(/\s+/g, " ");
   check("health: all clear, with what happened lately", text.includes("All clear") && /cleared .*lasted/i.test(text) && /fired/i.test(text), text.slice(0, 300));
-  check("sidebar: the dot is gone", await until(async () => await page.locator('[data-group="observe"].alerting').count() === 0, 8000) && (await page.locator("#health-n").innerText()) === "");
+  check("sidebar: the alert badge clears", await until(async () => await page.locator('[data-nav="health"].alerting').count() === 0, 8000) && (await page.locator("#health-n").innerText()) === "");
 
   // ---- the rules: one switched off and one number changed, from the screen
   await page.click("#health-rules-toggle"); await sleep(300);

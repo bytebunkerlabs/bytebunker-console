@@ -44,6 +44,14 @@ With tools on, the model can call the [MCP servers](help:mcp) you added. In chat
 
 Drop files on the box. Images go to models that read images; text files go inline; anything else is saved and its path given to the model, so a file tool can open it.
 
+## Edit, retry, fork and compare
+
+Under a message of yours, **edit** changes it and sends it again from there. Under an answer, **retry** asks again, with another model or effort if you like, and **fork** starts a new chat from that point and leaves this one as it is.
+
+Edit and retry replace what came after. When later messages exist, ByteBunker says how many will go and asks first; fork first to keep them. If the new answer does not come, because the engine failed or you pressed Stop, the chat goes back to what it was.
+
+**Compare** sends your next message to two models side by side. **Keep this answer** makes one of them the answer the chat goes on from. Until you choose, both stay in the chat.
+
 ## Long conversations
 
 The window is shared by the prompt and the answer. When a conversation passes 80% of the model's window (sooner if a pinned Max tokens needs the room, but never more than half the window is held for the answer), auto-compress writes a summary of the older turns and keeps the originals in the archive. Type `/compress` to do it yourself. If an engine refuses a prompt as too long, its answer names its real window, and ByteBunker believes it from then on.

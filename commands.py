@@ -124,7 +124,7 @@ COMMANDS = [
     {"cli": "serve", "slash": None, "args": "", "route": None, "help": "run the server in this terminal"},
     {"cli": "open", "slash": None, "args": "[--print]", "route": "POST /api/handoff",
      "help": "open the app in your browser with a one-time link"},
-    {"cli": "update", "slash": None, "args": "[--check|--apply] [--json]", "route": "GET /api/update/check",
+    {"cli": "update", "slash": None, "args": "[--check|--apply] [--yes] [--json]", "route": "GET /api/update/check",
      "help": "check for a newer ByteBunker release, or apply an update"},
     {"cli": "completion", "slash": None, "args": "[bash|zsh|fish]", "route": None,
      "help": "print shell tab-completion script for bash, zsh, or fish"},

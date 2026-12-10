@@ -100,7 +100,7 @@ def test_worker(ssh, directory, python="uv run", script="scripts/run_master.py")
              "$(grep -q plan_effort src/bytebunker_agents/runspec.py 2>/dev/null && echo ' --plan')"
              "$(grep -q agent_context src/bytebunker_agents/runspec.py 2>/dev/null && "
              "grep -q proto_key src/bytebunker_agents/runspec.py 2>/dev/null && echo ' --agentctx'); "
-             "uname -sm") % (_rq(d), shlex.quote(script), shlex.quote(lbin), shlex.quote(script))
+             "uname -sm") % (_rq(d), shlex.quote(script), _lq(lbin), shlex.quote(script))
     try:
         r = subprocess.run(ssh_base() + ["-o", "ConnectTimeout=8", ssh, probe],
                            capture_output=True, text=True, timeout=30)
@@ -491,7 +491,7 @@ def build_command(CFG, goal, run_id=None, spec_len=0, spec_path=None, caps=None,
             lwords = shlex.split(launcher) or ["uv", "run"]
         except ValueError:
             lwords = launcher.split() or ["uv", "run"]
-        qlauncher = " ".join(shlex.quote(w) for w in lwords)
+        qlauncher = " ".join(_lq(w) for w in lwords)
         launch = "%s%s %s --goal %s%s%s" % (env_prefix, qlauncher, shlex.quote(script), shlex.quote(goal),
                                           "".join(" " + shlex.quote(x) for x in extra),
                                           ' --spec "$SPEC"' if caps.get("spec") and spec_len else "")
@@ -1030,6 +1030,13 @@ def _rq(path):
     return shlex.quote(path)
 
 
+def _lq(word):
+    """One word of the launcher, quoted for the worker's shell with a leading ~/ or $HOME/ left for
+    that shell to expand: uv is installed in ~/.local/bin, which a shell reached over ssh may not
+    have on its PATH, so a launcher is written with its folder."""
+    return _rq("~/" + word[6:] if word.startswith("$HOME/") else word)
+
+
 WORKER_DEFAULTS = (("master", "master_model"), ("thinking", "thinking_model"), ("fast", "default_slave_model"))
 
 
@@ -1232,12 +1239,18 @@ def run_streaming(cmd, cwd, on_line, stop_event, timeout_s=3600, stdin_first="",
     only read: a run's cancel event can be passed as it is. answers: {line:
     text}; when the command prints that line the text is written to its stdin
     (once), and the line is not passed on: how a script asks for a file."""
+    import signal
+    # A command on this computer runs in a process group of its own, so that Stop and the time limit can
+    # end what it started too (a shell that is ended leaves its child going for the rest of its life).
+    # Over ssh the remote sidecar does that, and ssh itself is started as before.
+    over_ssh = bool(cmd) and os.path.basename(str(cmd[0])).lower().startswith("ssh")
+    own_group = {"start_new_session": True} if os.name != "nt" and not over_ssh else {}
     # stdin stays open for the life of the run: over ssh the remote sidecar
     # reads it, and closing it is how a stop reaches the remote process group
     proc = subprocess.Popen(
         cmd, cwd=cwd or None, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, encoding="utf-8", errors="replace",
-        bufsize=1, stdin=subprocess.PIPE,
+        bufsize=1, stdin=subprocess.PIPE, **own_group
     )
     try:
         proc.stdin.reconfigure(newline="\n")        # Windows: keep \n as \n over ssh to a Linux or Mac worker
@@ -1266,6 +1279,41 @@ def run_streaming(cmd, cwd, on_line, stop_event, timeout_s=3600, stdin_first="",
             except (OSError, ValueError):
                 pass
 
+    def left():
+        """Whether anything of a local command's process group still runs."""
+        proc.poll()                         # (the command itself, once it has ended, is not counted)
+        try:
+            os.killpg(proc.pid, 0)
+            return True
+        except OSError:
+            return False
+
+    def end_local():
+        """Stop or the limit, on this computer: what is left of the command is ended, what it started
+        included. Its process group gets TERM, then KILL; on Windows its process tree is ended."""
+        if os.name == "nt":
+            if proc.poll() is None:
+                try:
+                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=10,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                except Exception:   # noqa: BLE001
+                    pass
+                try:
+                    proc.wait(5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+            return
+        for sig, wait in ((signal.SIGTERM, 5), (signal.SIGKILL, 0)):
+            if not left():
+                return
+            try:
+                os.killpg(proc.pid, sig)
+            except OSError:
+                return
+            until = time.time() + wait
+            while time.time() < until and left():
+                time.sleep(0.1)
+
     def watchdog():
         deadline = time.time() + timeout_s
         wrapped = False
@@ -1280,10 +1328,16 @@ def run_streaming(cmd, cwd, on_line, stop_event, timeout_s=3600, stdin_first="",
                     if wrap_file:
                         with open(wrap_file, "w", encoding="utf-8") as f:
                             f.write("1")
-                    else:
-                        with stdin_lock:
+                    elif stdin_lock.acquire(False):
+                        try:
                             proc.stdin.write("wrapup\n")
                             proc.stdin.flush()
+                        finally:
+                            stdin_lock.release()
+                    else:
+                        # a write that is still going, or stuck, holds stdin: said at the next look instead,
+                        # so that this thread is never held and Stop and the limit still work
+                        wrapped = False
                 except (OSError, ValueError):
                     pass
             if stop_event.wait(max(0.0, min(1.0, deadline - time.time()))):
@@ -1299,15 +1353,18 @@ def run_streaming(cmd, cwd, on_line, stop_event, timeout_s=3600, stdin_first="",
                         proc.stdin.close()  # remote: sidecar kills the group
             except Exception:
                 pass
-            grace = 9 if (cmd and os.path.basename(str(cmd[0])).lower().startswith("ssh")) else 3
+            grace = 9 if over_ssh else 6
             try:
                 proc.wait(grace)            # over ssh: lets the remote sidecar's 8 s grace + container sweep finish
             except subprocess.TimeoutExpired:
-                proc.terminate()
-                try:
-                    proc.wait(5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
+                if over_ssh:
+                    proc.terminate()
+                    try:
+                        proc.wait(5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+            if not over_ssh:
+                end_local()                 # also when the command itself went in time: its children may not have
         except Exception:
             pass
 
