@@ -1,4 +1,6 @@
 // Accessible non-blocking confirm & notice modals (delegating to console modal host when present).
+// What follows the delegation is the page's own dialog (console.js askConfirm, showNotice), kept in
+// step with it: the same boxes, focus, keys and names.
 import { el } from "./dom.js";
 
 export function askConfirm(message, opts = {}) {
@@ -9,38 +11,55 @@ export function askConfirm(message, opts = {}) {
     return Promise.resolve(window.confirm(String(message || "")));
   }
   return new Promise((resolve) => {
-    const prevFocus = document.activeElement;
-    const back = el("div", { className: "modal-back", role: "dialog", "aria-modal": "true" });
-    const card = el("div", { className: "modal confirm-modal" });
-    if (opts.title) card.appendChild(el("div", { className: "modal-title", text: opts.title }));
-    card.appendChild(el("div", { className: "confirm-msg", text: String(message || "") }));
-    const cancelBtn = el("button", { type: "button", className: "ghost-btn", text: opts.cancelLabel || "Cancel" });
-    const okBtn = el("button", {
+    // one question at a time: a new one answers the one it replaces with no
+    const prev = document.getElementById("bb-confirm-dialog");
+    if (prev && prev._finish) prev._finish(false); else if (prev) prev.remove();
+    const back = document.activeElement;        // where focus was: it goes back there
+    const cancel = el("button", { type: "button", className: "ghost-btn", text: opts.cancelLabel || "Cancel" });
+    const ok = el("button", {
       type: "button",
       className: opts.danger ? "ghost-btn danger" : "solid-btn",
-      text: opts.okLabel || "Confirm",
+      text: opts.okLabel || "Continue",
     });
-    const acts = el("div", { className: "confirm-actions" }, cancelBtn, okBtn);
-    card.appendChild(acts);
-    back.appendChild(card);
-    const finish = (val) => {
-      document.removeEventListener("keydown", onKey, true);
-      back.remove();
-      if (prevFocus && typeof prevFocus.focus === "function") {
-        try { prevFocus.focus(); } catch (_) {}
-      }
-      resolve(val);
+    const wrap = el(
+      "div",
+      { id: "bb-confirm-dialog", className: "palette-wrap", role: "dialog", "aria-modal": "true",
+        "aria-labelledby": "bb-confirm-title", "aria-describedby": "bb-confirm-text" },
+      el(
+        "div",
+        { className: "palette update-box", style: "max-width:460px" },
+        el("h2", { id: "bb-confirm-title", text: opts.title || "Confirm" }),
+        el("div", {
+          id: "bb-confirm-text",
+          className: "hint",
+          style: "white-space:pre-wrap;line-height:1.55;color:var(--fg);margin-top:4px",
+          text: String(message || ""),
+        }),
+        el("div", { className: "update-actions" }, cancel, ok)
+      )
+    );
+    let done = false;
+    const finish = (ans) => {
+      if (done) return;
+      done = true;
+      document.removeEventListener("keydown", onKey);
+      wrap.remove();
+      if (back && back.focus && document.contains(back)) back.focus();
+      resolve(!!ans);
     };
+    wrap._finish = finish;
     const onKey = (ev) => {
-      if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); finish(false); }
-      else if (ev.key === "Enter" && document.activeElement !== cancelBtn) { ev.preventDefault(); ev.stopPropagation(); finish(true); }
+      if (ev.key === "Escape") { ev.preventDefault(); finish(false); }
+      // Tab stays in the dialog: it goes from one of its two buttons to the other
+      else if (ev.key === "Tab") { ev.preventDefault(); (document.activeElement === cancel ? ok : cancel).focus(); }
     };
-    document.addEventListener("keydown", onKey, true);
-    cancelBtn.onclick = () => finish(false);
-    okBtn.onclick = () => finish(true);
-    back.onclick = (ev) => { if (ev.target === back) finish(false); };
-    document.body.appendChild(back);
-    (opts.danger ? cancelBtn : okBtn).focus();
+    document.addEventListener("keydown", onKey);
+    wrap.onclick = (ev) => { if (ev.target === wrap) finish(false); };
+    cancel.onclick = () => finish(false);
+    ok.onclick = () => finish(true);
+    document.body.appendChild(wrap);
+    // a question about removing something opens on Cancel: Enter alone removes nothing
+    (opts.danger ? cancel : ok).focus();
   });
 }
 
@@ -48,30 +67,42 @@ export function showNotice(message, opts = {}) {
   if (typeof window !== "undefined" && typeof window.__bbShowNotice === "function") {
     return window.__bbShowNotice(message, opts);
   }
-  return new Promise((resolve) => {
-    const prevFocus = document.activeElement;
-    const back = el("div", { className: "modal-back", role: "alertdialog", "aria-modal": "true" });
-    const card = el("div", { className: "modal confirm-modal" });
-    if (opts.title) card.appendChild(el("div", { className: "modal-title", text: opts.title }));
-    card.appendChild(el("div", { className: "confirm-msg", text: String(message || "") }));
-    const okBtn = el("button", { type: "button", className: "solid-btn", text: opts.okLabel || "OK" });
-    card.appendChild(el("div", { className: "confirm-actions" }, okBtn));
-    back.appendChild(card);
-    const finish = () => {
-      document.removeEventListener("keydown", onKey, true);
-      back.remove();
-      if (prevFocus && typeof prevFocus.focus === "function") {
-        try { prevFocus.focus(); } catch (_) {}
-      }
-      resolve();
-    };
-    const onKey = (ev) => {
-      if (ev.key === "Escape" || ev.key === "Enter") { ev.preventDefault(); ev.stopPropagation(); finish(); }
-    };
-    document.addEventListener("keydown", onKey, true);
-    okBtn.onclick = finish;
-    back.onclick = (ev) => { if (ev.target === back) finish(); };
-    document.body.appendChild(back);
-    okBtn.focus();
+  // a notice while one is up joins it: what the first said is not lost
+  const prev = document.getElementById("bb-notice-dialog");
+  if (prev && prev._say) { prev._say(message); return; }
+  if (prev) prev.remove();
+  const back = document.activeElement;          // where focus was: it goes back there
+  const body = el("div", {
+    id: "bb-notice-text",
+    className: "hint",
+    style: "white-space:pre-wrap;line-height:1.55;color:var(--fg);margin-top:4px",
+    text: String(message || ""),
   });
+  const ok = el("button", { type: "button", className: "solid-btn", text: opts.okLabel || "OK" });
+  const wrap = el(
+    "div",
+    { id: "bb-notice-dialog", className: "palette-wrap", role: "alertdialog", "aria-modal": "true",
+      "aria-labelledby": "bb-notice-title", "aria-describedby": "bb-notice-text" },
+    el(
+      "div",
+      { className: "palette update-box", style: "max-width:460px" },
+      el("h2", { id: "bb-notice-title", text: opts.title || "Notice" }),
+      body,
+      el("div", { className: "update-actions" }, ok)
+    )
+  );
+  const close = () => {
+    document.removeEventListener("keydown", onKey); wrap.remove();
+    if (back && back.focus && document.contains(back)) back.focus();
+  };
+  const onKey = (ev) => {
+    if (ev.key === "Escape" || ev.key === "Enter") { ev.preventDefault(); close(); }
+    else if (ev.key === "Tab") { ev.preventDefault(); ok.focus(); }      // Tab stays in the dialog, on its one button
+  };
+  wrap._say = (more) => { body.textContent += "\n\n" + String(more || ""); };
+  document.addEventListener("keydown", onKey);
+  wrap.onclick = (ev) => { if (ev.target === wrap) close(); };
+  ok.onclick = close;
+  document.body.appendChild(wrap);
+  ok.focus();
 }

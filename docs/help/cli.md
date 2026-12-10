@@ -52,9 +52,16 @@ bb agents memory ops                what an agent remembers; add "…" / forget 
 bb agents rules ops rack=deny       what it may do alone, its budget and quiet hours
 bb agents ask court "goal"          a goal for the Court: in its inbox, as one asked in the app
 bb agents "goal"                    give the court a goal, with no agent around it, and follow it
+bb evals ls                         test sets and runs; run SET -m MODEL, show RUN, compare A B
+bb traces --errors                  recent model calls and tool runs; --slow, -m MODEL, -q TEXT
+bb health                           engines and machines now, and the alerts that fire; -w to keep watching
+bb update                           is there a newer ByteBunker; --apply installs it
+bb completion zsh                   tab completion for bash, zsh or fish: load what it prints
 bb doctor                           what is reachable, and what to do if not
 bb open                             the app in your browser, with a one-time link
 ```
+
+Most commands that list something take `--json` and then print one JSON value and nothing else, for scripts: `bb models --json`, `bb sessions --json`, `bb traces --json`, `bb health --json` and the rest.
 
 ## Projects
 

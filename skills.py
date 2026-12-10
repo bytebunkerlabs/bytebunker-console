@@ -215,7 +215,9 @@ def _parse_skill(path, source, rank, warnings):
                  model=meta.get("model"), rank=rank)
 
 
-def scan_skills_dir(root, source, rank, cat, warnings):
+def scan_skills_dir(root, source, rank, cat, warnings, inside=False):
+    """inside: a plugin's skills. The folder may itself be a link (it is read where it really is); a
+    skill folder or SKILL.md in it that leads out of that place is not loaded, and a warning says so."""
     if not os.path.isdir(root):
         return
     for entry in sorted(os.listdir(root)):
@@ -223,8 +225,14 @@ def scan_skills_dir(root, source, rank, cat, warnings):
         if os.path.isdir(full):
             f = os.path.join(full, "SKILL.md")
             if os.path.isfile(f):
+                if inside and _inside_root(root, os.path.join(entry, "SKILL.md")) is None:
+                    warnings.append("%s: links outside the plugin's skills folder" % f)
+                    continue
                 _add_skill(cat, _parse_skill(f, source, rank, warnings), entry, warnings)
         elif entry.endswith(".md") and entry != "README.md":
+            if inside and _inside_root(root, entry) is None:
+                warnings.append("%s: links outside the plugin's skills folder" % full)
+                continue
             _add_skill(cat, _parse_skill(full, source, rank, warnings), entry[:-3], warnings)
 
 
@@ -262,7 +270,8 @@ def load_catalog(roots):
     """roots: list of (dir, source_label). Earlier roots win duplicate names."""
     cat = SkillCatalog()
     for rank, (root, source) in enumerate(roots):
-        scan_skills_dir(os.path.expanduser(root), source, rank, cat, cat.warnings)
+        # (the server names a plugin's skills plugin:<name>; your own skills folders may link where they like)
+        scan_skills_dir(os.path.expanduser(root), source, rank, cat, cat.warnings, inside=str(source).startswith("plugin:"))
     return cat
 
 
@@ -274,6 +283,18 @@ def _inside_root(root, rel):
         return full if os.path.commonpath([real_root, full]) == real_root else None
     except ValueError:
         return None
+
+
+def _skills_root(root, rel):
+    """A plugin's skills folder: inside the plugin's folder, or a link that stands there (a shared
+    folder linked in loads as it always did; what it holds is checked against where it really is).
+    None when the path leads out of the plugin's folder any other way."""
+    safe = _inside_root(root, rel)
+    if safe is None:
+        link = os.path.normpath(os.path.join(os.path.realpath(root), str(rel)))
+        if os.path.islink(link) and _inside_root(root, os.path.dirname(link)) is not None:
+            return link
+    return safe
 
 
 class Plugin:
@@ -289,13 +310,13 @@ class Plugin:
         sd = manifest.get("skills")
         self.skills_dir = None
         if isinstance(sd, str):
-            safe_sd = _inside_root(root, sd)
+            safe_sd = _skills_root(root, sd)
             if safe_sd is None:
                 warnings.append("%s: skills path %r escapes plugin root" % (name, sd))
             else:
                 self.skills_dir = safe_sd
         elif os.path.isdir(os.path.join(root, "skills")):
-            self.skills_dir = _inside_root(root, "skills")
+            self.skills_dir = _skills_root(root, "skills")
         # mcp servers: inline map, or a referenced json file (Claude Code: .mcp.json)
         self.mcp_servers = {}
         m = manifest.get("mcp_servers") or manifest.get("mcpServers")
@@ -322,7 +343,7 @@ class Plugin:
         skills = []
         if self.skills_dir and os.path.isdir(self.skills_dir):
             tmp = SkillCatalog()
-            scan_skills_dir(self.skills_dir, self.name, 0, tmp, [])
+            scan_skills_dir(self.skills_dir, self.name, 0, tmp, [], inside=True)
             skills = tmp.names()
         return {"name": self.name, "description": self.description, "version": self.version,
                 "author": self.author, "enabled": enabled, "root": self.root,

@@ -271,6 +271,11 @@ def _recipe_for(need, live, wanted=None):
         tags.add("vision")
     if need.get("speed") == "fast" and need.get("tier") != "big":
         tags.add("fast")
+    # a tier or a speed is asked of a recipe only where recipes say such things of themselves: a rack whose
+    # recipes name what a model does (chat, tools, reasoning, vision, code) and never big or fast would have
+    # none that fits. Vision is always asked for: a recipe that does not say it cannot read a picture
+    said = set(t for r in live.get("recipes") or [] for t in r.get("roles") or [])
+    tags = set(t for t in tags if t == "vision" or t in said)
     candidates = []
     if isinstance(live.get("last_recipe"), dict) and live["last_recipe"].get("recipe"):
         candidates.append(live["last_recipe"])

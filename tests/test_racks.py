@@ -1097,6 +1097,81 @@ class Asking(unittest.TestCase):
         self.assertEqual((code, killed, lines), (3, False, ["bye"]))
 
 
+@unittest.skipIf(sys.platform == "win32", "a POSIX shell plays the command")
+class Stopping(unittest.TestCase):
+    """agents.run_streaming, stopped: a command on this computer takes what it started with it."""
+
+    @staticmethod
+    def alive(pid):
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+
+    def test_stop_ends_what_the_command_started_too(self):
+        import signal
+        import time
+        sys.path.insert(0, os.path.join(HERE, ".."))
+        import agents
+        # a shell starts a long child (rack starts a download) and goes when its stdin closes: the child must not stay
+        d = tempfile.mkdtemp()
+        pidfile, child = os.path.join(d, "child.pid"), None
+        cmd = ["/bin/sh", "-c", "sleep 120 >/dev/null 2>&1 & echo $! > %s; echo started; cat >/dev/null" % shlex.quote(pidfile)]
+        stop, lines = threading.Event(), []
+        threading.Timer(1.0, stop.set).start()
+        try:
+            t = time.time()
+            code, killed = agents.run_streaming(cmd, None, lines.append, stop, timeout_s=300)
+            with open(pidfile) as f:
+                child = int(f.read())
+            self.assertEqual((killed, lines), ("stopped", ["started"]))
+            self.assertLess(time.time() - t, 15)
+            deadline = time.time() + 8
+            while self.alive(child) and time.time() < deadline:
+                time.sleep(0.1)
+            self.assertFalse(self.alive(child), "the command's child went on after Stop")
+        finally:
+            if child and self.alive(child):
+                os.kill(child, signal.SIGKILL)
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_a_command_that_ends_by_itself_leaves_what_it_started(self):
+        import signal
+        import time
+        sys.path.insert(0, os.path.join(HERE, ".."))
+        import agents
+        d = tempfile.mkdtemp()
+        pidfile, child = os.path.join(d, "child.pid"), None
+        cmd = ["/bin/sh", "-c", "sleep 20 >/dev/null 2>&1 & echo $! > %s; echo done" % shlex.quote(pidfile)]
+        try:
+            lines = []
+            code, killed = agents.run_streaming(cmd, None, lines.append, threading.Event(), timeout_s=60)
+            with open(pidfile) as f:
+                child = int(f.read())
+            self.assertEqual((code, killed, lines), (0, False, ["done"]))
+            time.sleep(0.5)
+            self.assertTrue(self.alive(child))
+        finally:
+            if child and self.alive(child):
+                os.kill(child, signal.SIGKILL)
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_wrap_up_while_a_write_is_stuck_does_not_keep_stop_from_working(self):
+        import time
+        sys.path.insert(0, os.path.join(HERE, ".."))
+        import agents
+        # the command never reads: the first payload fills the pipe and waits there. Wrap up is asked, then Stop
+        stop, wrap, lines = threading.Event(), threading.Event(), []
+        threading.Timer(0.3, wrap.set).start()
+        threading.Timer(2.5, stop.set).start()
+        t = time.time()
+        code, killed = agents.run_streaming(["/bin/sh", "-c", "echo up; exec sleep 45"], None, lines.append, stop, timeout_s=300,
+                                            stdin_first=("x" * 99 + "\n") * 20000, wrap_event=wrap)
+        self.assertEqual((killed, lines), ("stopped", ["up"]))
+        self.assertLess(time.time() - t, 25)                  # not the 45 s the command would take
+
+
 @unittest.skipIf(sys.platform == "win32", "the stand-in rack is POSIX shell")
 class ThisComputer(unittest.TestCase):
     """Deploy with no rack: this computer, before and after dgx-serve is here."""

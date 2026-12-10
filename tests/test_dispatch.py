@@ -1765,6 +1765,21 @@ class Step4SafetyAndReflex(Base):
         self.assertTrue(got[0][1] and got[1][1])
         self.assertEqual(r.goals, [])
 
+    def test_a_wake_somebody_vouches_for_messages_the_agents_own_chat_without_asking(self):
+        # the chat is where its answer goes anyway: a scheduled job, Run now, the rack monitor and a peer's
+        # answer may write there as the owner's own ask may. A wake nobody vouches for still asks
+        r = self.rig
+        chat = {"kind": "telegram", "chat": "42"}
+        agent = r.agent(channels=[chat])
+        for source, trust, want in (("telegram", "owner", "allow"), ("schedule", "owner", "allow"), ("app", "owner", "allow"),
+                                    ("rack", "system", "allow"), ("agent:helper", "agent", "allow"),
+                                    ("mail", "untrusted", "ask"), ("telegram", "untrusted", "ask")):
+            wake = {"id": "w-1", "source": source, "trust": trust, "reply": chat, "text": "t"}
+            self.assertEqual(r.d._policy(agent, wake, "send_message", {"text": "done"}), want, (source, trust))
+        # a message to a chat that is not where the answer goes asks, whoever woke it
+        wake = {"id": "w-2", "source": "schedule", "trust": "owner", "reply": {"kind": "app"}, "text": "t"}
+        self.assertEqual(r.d._policy(agent, wake, "send_message", {"text": "done"}), "ask")
+
     def test_switch_failure_with_percent_sign_records_cooldown_and_compact_keeps_reflex_and_tries(self):
         r = self.rig
         r.rack = True

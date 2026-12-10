@@ -259,6 +259,36 @@ class InstallCliTest(unittest.TestCase):
             shutil.rmtree(data, ignore_errors=True)
             shutil.rmtree(home, ignore_errors=True)
 
+    @unittest.skipIf(os.name == "nt", "the wrapper is a shell script here; the .cmd is written the same way")
+    def test_the_command_finds_an_app_that_was_moved(self):
+        # an app started with its own home (BYTEBUNKER_HOME), in a folder with a space: the command it
+        # installs carries both folders whole, or bb would start a second app on the default home
+        top, home = tempfile.mkdtemp(), tempfile.mkdtemp()
+        app_home, data = os.path.join(top, "app home"), os.path.join(top, "its data")
+        os.makedirs(app_home)
+        os.makedirs(data)
+        srv = Server(data, {}, env={"HOME": home, "USERPROFILE": home, "BYTEBUNKER_HOME": app_home})
+        try:
+            st, res = srv.request("POST", "/api/settings", {"action": "install_cli"})
+            self.assertEqual(st, 200, res)
+            cmd = [p for p in res["written"] if os.path.basename(p).startswith("bytebunker")][0]
+            with open(cmd, encoding="utf-8") as f:
+                lines = f.read().splitlines()
+            self.assertTrue(lines[-1].startswith("exec "), lines[-1])
+            # the wrapper with its last line replaced: print what it would hand to bb
+            probe = "\n".join(lines[:-1] + ['printf "%s\\n%s\\n" "$BYTEBUNKER_HOME" "$BYTEBUNKER_DATA"'])
+            clean = {"PATH": "/usr/bin:/bin", "HOME": home}
+            r = subprocess.run(["sh", "-c", probe], capture_output=True, text=True, timeout=30, env=clean)
+            self.assertEqual(r.stdout.splitlines(), [os.path.abspath(app_home), data], r.stderr)
+            # a folder the terminal already names wins
+            r = subprocess.run(["sh", "-c", probe], capture_output=True, text=True, timeout=30,
+                               env=dict(clean, BYTEBUNKER_HOME="/elsewhere"))
+            self.assertEqual(r.stdout.splitlines()[0], "/elsewhere")
+        finally:
+            srv.stop()
+            shutil.rmtree(top, ignore_errors=True)
+            shutil.rmtree(home, ignore_errors=True)
+
 
 class IdleExitTest(unittest.TestCase):
     def start(self, data):
@@ -503,6 +533,250 @@ class CommandTableTest(unittest.TestCase):
             method, path = route.split(" ", 1)
             stem = path.split("<id>")[0].rstrip("/")
             self.assertIn(stem, src, route)
+
+
+class TwoAtOnceTest(unittest.TestCase):
+    """bb starts a server when none runs. Two bb at the same moment each start one, and one server wins
+    the data folder: the bb whose own server lost waits for that one and uses it."""
+
+    def test_two_bb_started_together_both_get_their_answer(self):
+        # the app's own layout (a home, its data in it, the config a first start writes): the server bb
+        # starts is then the headless app, as an installed bb's is, and the one that loses the folder
+        # leaves before the winner answers
+        home = tempfile.mkdtemp()
+        data = os.path.join(home, "data")
+        env = dict(bb_env(data), BYTEBUNKER_HOME=home, BYTEBUNKER_LOCAL_RACK="off")      # (no rack of this computer's)
+        try:
+            procs = [subprocess.Popen([sys.executable, os.path.join(ROOT, "bb.py"), "models"], stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True, env=env) for _ in range(2)]
+            said = [p.communicate(timeout=90) for p in procs]
+            self.assertEqual([p.returncode for p in procs], [0, 0], said)
+        finally:
+            try:
+                with open(os.path.join(data, "instance.json")) as f:
+                    os.kill(json.load(f)["pid"], signal.SIGTERM)
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.5)
+            shutil.rmtree(home, ignore_errors=True)
+
+    def connect(self, finds):
+        """bb.connect() with a server of its own that has left already (it lost the folder to another, or it
+        broke as it started), while find() answers what finds says, in turn, then nothing. The clock is a
+        stand-in: a wait costs no time, and says how long it would have been. (what came back, seconds waited)."""
+        import types
+        from unittest import mock
+        import bb
+        data = tempfile.mkdtemp()
+        answers, clock = list(finds), [1000.0]
+        gone = mock.Mock()
+        gone.poll.return_value = 2
+        fake = types.SimpleNamespace(time=lambda: clock[0], sleep=lambda s: clock.__setitem__(0, clock[0] + s))
+        try:
+            with mock.patch.dict(os.environ, {"BYTEBUNKER_DATA": data}), mock.patch.object(bb, "time", fake), \
+                    mock.patch.object(bb.subprocess, "Popen", return_value=gone), \
+                    mock.patch.object(bb.instancemod, "find", side_effect=lambda d: answers.pop(0) if answers else None):
+                try:
+                    return bb.connect(), clock[0] - 1000.0
+                except bb.BBError as e:
+                    return e, clock[0] - 1000.0
+        finally:
+            shutil.rmtree(data, ignore_errors=True)
+
+    def test_the_bb_whose_own_server_has_left_waits_for_the_one_that_answers(self):
+        import bb
+        got, waited = self.connect([None, None, None, {"port": 4321, "token": "t"}])
+        self.assertIsInstance(got, bb.Server, got)
+        self.assertEqual(got.port, 4321)
+
+    def test_it_fails_only_at_the_deadline_and_says_how_long_it_waited(self):
+        import bb
+        got, waited = self.connect([])
+        self.assertIsInstance(got, bb.BBError)
+        self.assertEqual(got.code, bb.EXIT_NO_SERVER)
+        self.assertGreaterEqual(waited, 30)
+        self.assertIn("none answered in 30 s", str(got))
+
+
+@unittest.skipIf(os.name == "nt", "a controlling terminal, and a pty to stand for it, are POSIX")
+class AskAtTheTerminalTest(unittest.TestCase):
+    # Run as a process of its own (a pty is made by forking, which a test process with threads should not do):
+    # its child has the pty as its controlling terminal and something that is not a terminal as standard input,
+    # as bb has behind a pipe, and asks through bb.ask_user. Says what the terminal showed and what came back.
+    DRIVER = r'''
+import json, os, pty, select, sys, time
+root, answer = sys.argv[1], sys.argv[2]
+pid, master = pty.fork()
+if pid == 0:
+    os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+    code = ("import sys; sys.path.insert(0, %r); import bb; "
+            "open(%r, 'w').write(repr(bb.ask_user(bb.Out(color=False), 'go ahead? [y/N] ')))" % (root, answer))
+    os.execv(sys.executable, [sys.executable, "-c", code])
+seen, typed, status, deadline = b"", False, None, time.time() + 30
+while status is None and time.time() < deadline:
+    if select.select([master], [], [], 0.2)[0]:
+        try:
+            seen += os.read(master, 4096)
+        except OSError:
+            pass
+    if not typed and b"[y/N]" in seen:
+        os.write(master, b"yes\n")
+        typed = True
+    done, st = os.waitpid(pid, os.WNOHANG)
+    if done:
+        status = st
+if status is None:
+    os.kill(pid, 9)
+    os.waitpid(pid, 0)
+print(json.dumps({"shown": seen.decode("utf-8", "replace"), "typed": typed}))
+'''
+
+    def test_a_question_is_asked_on_the_terminal_when_standard_input_is_not_one(self):
+        tmp = tempfile.mkdtemp()
+        answer = os.path.join(tmp, "answer")
+        try:
+            r = subprocess.run([sys.executable, "-c", self.DRIVER, ROOT, answer], capture_output=True, text=True, timeout=60,
+                               env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1", BB_INTERACTIVE="1"))
+            said = json.loads(r.stdout)
+            self.assertIn("go ahead? [y/N]", said["shown"], r.stderr)
+            with open(answer) as f:
+                self.assertEqual(f.read(), "'yes'")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class HistoryFileTest(unittest.TestCase):
+    def test_with_a_data_folder_of_its_own_the_chat_history_stays_beside_it(self):
+        import bb
+        from unittest import mock
+        home = tempfile.mkdtemp()
+        data = os.path.join(home, "install", "data")
+        try:
+            with mock.patch.dict(os.environ, {"HOME": home, "USERPROFILE": home, "BYTEBUNKER_DATA": data}):
+                os.environ.pop("BYTEBUNKER_HOME", None)
+                self.assertEqual(bb.history_file(), os.path.join(home, "install", "history"))      # not the default home
+                os.environ["BYTEBUNKER_HOME"] = os.path.join(home, "elsewhere")
+                self.assertEqual(bb.history_file(), os.path.join(home, "elsewhere", "history"))
+                del os.environ["BYTEBUNKER_HOME"], os.environ["BYTEBUNKER_DATA"]
+                self.assertEqual(bb.history_file(), os.path.join(bb.paths.home_dir(), "history"))
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
+
+
+class UpdateCliTest(unittest.TestCase):
+    """bb update --apply, against a stand-in for the server that says what POST /api/update/apply says: its
+    phases, "ready" when the new version is in place, and an end that carries no exit code."""
+
+    WORKED = [{"run": "update-1", "kind": "update"}, {"phase": "download", "got": 0, "total": 2000000},
+              {"phase": "download", "got": 2000000, "total": 2000000}, {"phase": "verify"}, {"phase": "unpack"},
+              {"phase": "ready", "version": "9.9.9"}, {"phase": "done", "exit": None, "killed": False}]
+    WHY = "the download does not match the checksum its release publishes: nothing was changed"
+    FAILED = [{"run": "update-1", "kind": "update"}, {"phase": "download", "got": 0, "total": 2000000}, {"phase": "verify"},
+              {"error": WHY}, {"error": WHY}, {"phase": "done", "exit": None, "killed": "error"}]
+
+    def update(self, frames, *flags, newer=True):
+        import contextlib
+        import io
+        from unittest import mock
+        import bb
+        asked = []
+
+        class Srv:
+            def get(self, path):
+                return {"current": "1.0.0", "latest": "9.9.9", "newer": newer, "can_update": True, "why_not": None, "page": ""}
+
+            def stream(self, method, path, body=None):
+                asked.append((method, path))
+                for f in frames:
+                    if f is KeyboardInterrupt:
+                        raise KeyboardInterrupt
+                    yield {"data": json.dumps(f)}
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(bb, "connect", lambda **kw: Srv()), mock.patch.dict(os.environ, {"BB_INTERACTIVE": "0"}), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = bb.cmd_update(bb.parser().parse_args(["update"] + list(flags)), bb.Out(color=False))
+        return code, out.getvalue(), err.getvalue(), asked
+
+    def test_it_asks_first_and_does_nothing_when_nobody_can_answer(self):
+        code, out, err, asked = self.update(self.WORKED, "--apply")
+        self.assertEqual((code, asked), (4, []), err)
+        self.assertIn("--yes", err)
+
+    def test_an_update_that_worked_shows_its_phases_and_exits_0(self):
+        code, out, err, asked = self.update(self.WORKED, "--apply", "--yes")
+        self.assertEqual((code, asked), (0, [("POST", "/api/update/apply")]), err)
+        for words in ("downloading 9.9.9", "checking it against the checksum", "unpacking it", "ready: ByteBunker closes now"):
+            self.assertIn(words, err)
+        self.assertIn("9.9.9", out)
+
+    def test_an_update_that_failed_says_why_once_and_exits_1(self):
+        code, out, err, asked = self.update(self.FAILED, "--apply", "--yes")
+        self.assertEqual((code, err.count(self.WHY)), (1, 1), err)
+
+    def test_json_is_the_one_thing_on_stdout(self):
+        code, out, err, asked = self.update(self.WORKED, "--apply", "--yes", "--json")
+        self.assertEqual((code, json.loads(out)["ok"], json.loads(out)["latest"]), (0, True, "9.9.9"))
+        code, out, err, asked = self.update(self.FAILED, "--apply", "--yes", "--json")
+        self.assertEqual((code, json.loads(out)["ok"], json.loads(out)["error"]), (1, False, self.WHY))
+        code, out, err, asked = self.update(self.WORKED, "--apply", "--yes", "--json", newer=False)
+        self.assertEqual((code, json.loads(out)["updated"], asked), (0, False, []))
+
+    def test_ctrl_c_says_the_update_goes_on_in_the_app(self):
+        code, out, err, asked = self.update(self.WORKED[:2] + [KeyboardInterrupt], "--apply", "--yes")
+        self.assertEqual(code, 3)
+        self.assertIn("the update goes on in the app", err)
+        self.assertIn("bb runs stop update-1", err)
+
+
+class HealthCliTest(unittest.TestCase):
+    """bb health in words, with a stand-in monitor sampled every second: its machines, and an alert as it fires."""
+
+    @classmethod
+    def setUpClass(cls):
+        from test_health import node
+        from test_monitors import FakeMonitor
+        cls.nodes = [node(name="box")]
+        cls.mon = FakeMonitor("tok", cls.nodes)
+        cls.data = tempfile.mkdtemp()
+        cls.srv = Server(cls.data, {"monitors": [{"name": "rack", "url": cls.mon.url, "token": "tok", "enabled": True}],
+                                    "alerts": {"engine_down": {"minutes": 0}}},
+                         env={"BYTEBUNKER_POLL_CAP_S": "1", "BYTEBUNKER_LOCAL_RACK": "off"})
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.stop()
+        cls.mon.close()
+        shutil.rmtree(cls.data, ignore_errors=True)
+
+    def bb(self, *args):
+        return subprocess.run([sys.executable, os.path.join(ROOT, "bb.py")] + list(args), capture_output=True, text=True,
+                              timeout=60, env=bb_env(self.data))
+
+    def until(self, fn, what, timeout=30):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            d = self.srv.request("GET", "/api/health?window=600")[1]
+            if fn(d):
+                return d
+            time.sleep(0.2)
+        self.fail("never saw %s: %r" % (what, d))
+
+    def test_the_machines_and_an_alert_in_words(self):
+        d = self.until(lambda d: d.get("last") and d.get("nodes") and d["nodes"][0]["samples"] >= 1, "a sample")
+        r = self.bb("health")
+        self.assertEqual(r.returncode, 0, r.stderr)                 # sampled, and it still answers
+        self.assertIn("no alerts firing", r.stdout)
+        row = next(l.split() for l in r.stdout.splitlines() if l.startswith("box"))
+        self.assertEqual((row[1], row[2], row[3]), ("ok", "90.0%", self.nodes[0]["engines"][0]["models"][0]), r.stdout)
+        # the engine stops answering: the alert is there in the API's own words, and bb exits 1
+        self.nodes[0]["engines"][0]["ok"] = False
+        d = self.until(lambda d: d["alerts"]["firing"], "the alert")
+        text = d["alerts"]["firing"][0]["text"]
+        self.assertTrue(text)
+        r = self.bb("health")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("! engine_down on box: " + text, r.stdout)
+        self.assertEqual(self.bb("health", "--alerts").returncode, 1)
 
 
 if __name__ == "__main__":

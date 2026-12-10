@@ -29,9 +29,18 @@ import time
 
 CATEGORIES = ("access", "settings", "tools", "serving", "agents", "runs", "data")
 OPAQUE = ("env", "headers")          # values here are often credentials under any name
-SECRET = re.compile(r"(^|[_-]|(?<=[a-z0-9])(?=[A-Z]))(key|api[_-]?key|token|password|passwd|secret|private|authorization|bearer|credential)s?$", re.I)
-_URL_USERPASS = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:)([^@\s/]+)(@)")
+# A name that says secret: the word alone, after _ or -, or at a camelCase hump (apiKey,
+# clientSecret). The words match in either case. The hump is told by the case of its letters,
+# so it matches only as written: monkey, hotkey and turnkey end in "key" and name no secret.
+SECRET = re.compile(r"(?:^|[_-]|(?<=[a-z0-9])(?=[A-Z]))"
+                    r"(?i:(?:key|api[_-]?key|token|password|passwd|secret|private|authorization|bearer|credential)s?)$")
+# (an image's digest, docker://name:tag@sha256:..., is no password)
+_URL_USERPASS = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*:)([^@\s/]+)(@)(?!sha\d+:)")
 _HTTP_TOKEN_URL = re.compile(r"(https?://)([^/\s:@]+)(@)")
+# --api-key=..., --token=..., --password=...: a flag whose name ends in such a word, and its value
+_FLAG_SECRET = re.compile(r"""(?<![^\s'"])(--?[A-Za-z0-9_-]*(?:api[_-]?key|token|password|passwd|secret)=)"""
+                          r"""("[^"]*"|'[^']*'|[^\s'"]+)""", re.I)
+_BEARER = re.compile(r"""(authorization:\s*bearer\s+)([^\s'"]+)""", re.I)
 GENESIS = "0" * 64
 _who = threading.local()
 
@@ -43,6 +52,16 @@ def set_actor(name):
 
 def actor():
     return getattr(_who, "name", None) or "app"
+
+
+def scrub(text):
+    """A string with the credentials inside it hidden: in a URL, as the value of a --token=
+    style flag, after "Authorization: Bearer". Also what the app shows of an MCP server's
+    arguments."""
+    text = _URL_USERPASS.sub(r"\1***\3", text)
+    text = _HTTP_TOKEN_URL.sub(r"\1***\3", text)
+    text = _FLAG_SECRET.sub(r"\1***", text)
+    return _BEARER.sub(r"\1***", text)
 
 
 def redact(v, depth=0):
@@ -61,8 +80,7 @@ def redact(v, depth=0):
     if isinstance(v, (list, tuple)):
         return [redact(x, depth + 1) for x in list(v)[:50]]
     if isinstance(v, str):
-        v = _URL_USERPASS.sub(r"\1***\3", v)
-        v = _HTTP_TOKEN_URL.sub(r"\1***\3", v)
+        v = scrub(v)
         if len(v) > 2000:
             return v[:2000] + "…"
     return v

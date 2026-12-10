@@ -69,6 +69,57 @@ class Concurrency(unittest.TestCase):
         self.assertEqual(self.host.tool_annotations("f__nope"), {})
 
 
+class TheAppsToken(unittest.TestCase):
+    """BB_CONSOLE_TOKEN goes to the app's own jobs server and to nothing else. Nothing is started here:
+    what would be is looked at."""
+
+    def launched(self, spec, frozen=None):
+        seen = {}
+
+        def popen(cmd, **kw):
+            seen.update(cmd=cmd, token=(kw.get("env") or {}).get("BB_CONSOLE_TOKEN"))
+            raise OSError("not started in a test")
+        old = (mcp.APP_TOKEN, mcp.subprocess.Popen, getattr(sys, "frozen", None), sys.executable)
+        mcp.APP_TOKEN, mcp.subprocess.Popen = "the-app-token", popen
+        if frozen:
+            sys.frozen, sys.executable = True, frozen
+        try:
+            mcp.MCPServer("x", dict(spec)).start()
+        except OSError:
+            pass
+        finally:
+            mcp.APP_TOKEN, mcp.subprocess.Popen, sys.executable = old[0], old[1], old[3]
+            if frozen and old[2] is None:
+                del sys.frozen
+        return seen["token"]
+
+    def test_the_jobs_server_gets_it_however_its_command_was_written(self):
+        app = os.path.join(tempfile.gettempdir(), "ByteBunker")
+        for command, args, frozen in (("python3", ["mcp_jobs.py"], None),                 # as the app writes it
+                                      ("python3", ["mcp_jobs.py"], app),                  # ... in the packaged app
+                                      ("py", ["mcp_jobs.py"], None), ("py", ["-3", "mcp_jobs.py"], None),
+                                      ("python3", ["-u", "mcp_jobs.py"], None), ("python3", ["-u", "./mcp_jobs.py"], None),
+                                      (app, ["--mcp", "mcp_jobs.py"], app)):               # the app's own binary
+            self.assertEqual(self.launched({"command": command, "args": args}, frozen), "the-app-token", (command, args))
+
+    def test_nothing_else_gets_it(self):
+        app = os.path.join(tempfile.gettempdir(), "ByteBunker")
+        elsewhere = os.path.join(tempfile.gettempdir(), "mcp_jobs.py")
+        for spec, frozen in (({"command": "python3", "args": ["mcp_jobs.py"], "_plugin": "p"}, None),      # a plugin's
+                             ({"command": "py", "args": ["mcp_jobs.py"], "_plugin": "p"}, None),
+                             ({"command": app, "args": ["--mcp", "mcp_jobs.py"], "_plugin": "p"}, app),
+                             ({"command": "node", "args": ["x.js", "mcp_jobs.py"]}, None),                   # it only names it
+                             ({"command": "uv", "args": ["run", "mcp_jobs.py"]}, None),
+                             ({"command": "python3", "args": ["other.py", "mcp_jobs.py"]}, None),
+                             ({"command": "python3", "args": ["-c", "import os", "mcp_jobs.py"]}, None),
+                             ({"command": "python3", "args": ["-u", elsewhere]}, None),                      # a copy elsewhere
+                             ({"command": app + "-other", "args": ["--mcp", "mcp_jobs.py"]}, app),           # another binary
+                             ({"command": app, "args": ["--mcp", "mcp_jobs.py"]}, None),                     # not this app (run from source)
+                             ({"command": "python3", "args": ["mcp_terminal.py"]}, None),
+                             ({"command": "python3", "args": ["mcp_jobs.py"], "env": {"BB_CONSOLE_TOKEN": "mine"}, "_plugin": "p"}, None)):
+            self.assertNotEqual(self.launched(spec, frozen), "the-app-token", spec)
+
+
 class Timeouts(unittest.TestCase):
     def test_timeout_cancels_on_the_server(self):
         log = tempfile.NamedTemporaryFile(delete=False)

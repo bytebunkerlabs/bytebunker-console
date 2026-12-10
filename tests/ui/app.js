@@ -33,8 +33,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.locator("#palette input").fill("gatew");
   await page.keyboard.press("Enter");
   await sleep(400);
-  check("palette: jumps to Gateways, under the Models group", await page.locator("#screen-gateways.on").count() === 1
-        && await page.locator("#screen-gateways #group-models").isVisible() && await page.locator('[data-group="models"].on').count() === 1);
+  check("palette: jumps to Gateways and highlights it in the sidebar", await page.locator("#screen-gateways.on").count() === 1
+        && await page.locator('.side [data-nav="gateways"].on').isVisible());
   check("palette: closes after the jump", await page.locator("#palette").count() === 0);
   // ---- Gateways: the add and find forms open from their buttons
   check("gateways: forms folded behind buttons", await page.locator("#gw-add").isVisible() === false

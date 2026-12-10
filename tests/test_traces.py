@@ -182,6 +182,31 @@ class Index(unittest.TestCase):
         self.assertEqual(self.log.days(), ["2026-01-05", "2026-01-04"])
         self.assertEqual(self.log.stats()["days"], 2)
 
+    def test_a_day_with_a_plain_and_a_zipped_file_lists_what_both_hold(self):
+        # the zipped file stands beside the plain one: a zip that was not followed by the removal, or lines
+        # written for the day after it was zipped. The list shows the whole day, as events() reads it
+        day = "2026-01-03"
+        first, shared, late = chat(50.0, turn="t-a"), tool(51.0, turn="t-a", id="shared-tool"), chat(60.0, turn="t-b")
+        self.write(day, [first, shared], gz=True)
+        self.write(day, [shared, late])
+        rows = self.log.rows(day)
+        self.assertEqual([(r["kind"], r["turn"]) for r in rows], [("llm", "t-a"), ("tool", "t-a"), ("llm", "t-b")])
+        self.assertEqual(len(list(self.log.events(day, day))), 3)
+        # each line is read back from the file that holds it
+        for r, e in zip(rows, (first, shared, late)):
+            self.assertEqual(self.log.span(day, r["id"])["record"], e)
+        self.assertEqual([e["ts"] for e in self.log.turn_events(day, "t-a")], [50.0, 51.0])
+        # a line added to the plain file afterwards joins the list, and nothing is listed twice
+        more = tool(61.0, turn="t-b")
+        self.write(day, [more])
+        self.assertEqual([r["turn"] for r in self.log.rows(day)], ["t-a", "t-a", "t-b", "t-b"])
+        # after the tidy the day is one zipped file, and reads the same
+        self.log.compress_old()
+        self.assertFalse(os.path.exists(os.path.join(self.tdir, day + ".jsonl")))
+        rows = self.log.rows(day)
+        self.assertEqual([r["turn"] for r in rows], ["t-a", "t-a", "t-b", "t-b"])
+        self.assertEqual(self.log.span(day, rows[-1]["id"])["record"]["ts"], 61.0)
+
     def test_a_day_that_could_not_be_read_is_not_kept_as_empty(self):
         path = self.write("2026-01-04", [chat(50.0), tool(51.0)], gz=True)
         real_open = traces.gzip.open
@@ -316,6 +341,50 @@ class Index(unittest.TestCase):
         finally:
             traces.gzip.open = real_open
         self.assertEqual(len(opened), 1)
+
+
+class ToolCalls(unittest.TestCase):
+    """StreamCapture.fold: one streamed call, however an engine numbers and names its fragments."""
+
+    def merged(self, *chunks):
+        cap = traces.StreamCapture()
+        for tool_calls in chunks:
+            cap.feed(("data: " + json.dumps({"choices": [{"delta": {"tool_calls": tool_calls}}]}) + "\n\n").encode())
+        return [(c["function"]["name"], c["function"]["arguments"]) for c in cap.result(0)["tool_calls"]]
+
+    def test_a_fragment_starts_a_call_only_when_it_names_a_function_that_is_not_the_open_one(self):
+        def f(name=None, args=None, **kw):
+            fn = dict(({"name": name} if name is not None else {}), **({"arguments": args} if args is not None else {}))
+            return dict(kw, function=fn)
+        read, ls = ("read", '{"path": "a.txt"}'), ("list", '{"p": "."}')
+        # as OpenAI sends it: an index, the id on the first fragment only; and two calls side by side
+        self.assertEqual(self.merged([f("read", "", index=0, id="a")], [f(args='{"path": ', index=0)], [f(args='"a.txt"}', index=0)]), [read])
+        self.assertEqual(self.merged([f("read", "", index=0, id="a"), f("list", "", index=1, id="b")],
+                                     [f(args='{"path": ', index=0), f(args='{"p": ', index=1)],
+                                     [f(args='"."}', index=1), f(args='"a.txt"}', index=0)]), [read, ls])
+        # a new id on every fragment, and the id and the name said again on every fragment: one call
+        self.assertEqual(self.merged([f("read", "", index=0, id="x1")], [f(args='{"path": ', index=0, id="x2")],
+                                     [f(args='"a.txt"}', index=0, id="x3")]), [read])
+        self.assertEqual(self.merged([f("read", "", index=0, id="a")], [f("read", '{"path": ', index=0, id="a")],
+                                     [f("read", '"a.txt"}', index=0, id="a")]), [read])
+        # index 0 for every call, whole or in fragments; no index and no id at all
+        self.assertEqual(self.merged([f("read", read[1], index=0, id="a")], [f("list", ls[1], index=0, id="b")]), [read, ls])
+        self.assertEqual(self.merged([f("read", read[1], index=0, id="a")], [f("list", "", index=0, id="b")],
+                                     [f(args='{"p": ', index=0)], [f(args='"."}', index=0)]), [read, ls])
+        self.assertEqual(self.merged([f("read", read[1]), f("list", ls[1])]), [read, ls])
+        self.assertEqual(self.merged([f("read", "", id="a")], [f(args=read[1])], [f("list", "", id="b")], [f(args=ls[1])]), [read, ls])
+        self.assertEqual(self.merged([f("status", "")], [f("uptime", "")]), [("status", ""), ("uptime", "")])
+        # two different ids are always two calls, also of one function before any arguments came
+        self.assertEqual(self.merged([f("status", "", id="a")], [f("status", "", id="b")]), [("status", ""), ("status", "")])
+        self.assertEqual(self.merged([f("read", "", index=0, id="a")], [f("read", "", index=0, id="b")], [f(args=read[1], index=0)]),
+                         [("read", ""), read])
+        self.assertEqual(self.merged([f("read", "", index=0, id="a"), f("read", "", index=1, id="b")],
+                                     [f(args='{"path": "b.txt"}', index=1), f(args=read[1], index=0)]), [read, ("read", '{"path": "b.txt"}')])
+        # the name said again where one of the two has no id, before any arguments came: the same call
+        self.assertEqual(self.merged([f("read", "", index=0, id="a")], [f("read", read[1], index=0)]), [read])
+        self.assertEqual(self.merged([f("read", "", index=0)], [f("read", read[1], index=0, id="a")]), [read])
+        # the same function twice in a row is two calls once the first has its arguments
+        self.assertEqual(self.merged([f("read", read[1])], [f("read", '{"path": "b.txt"}')]), [read, ("read", '{"path": "b.txt"}')])
 
 
 class Standard(unittest.TestCase):

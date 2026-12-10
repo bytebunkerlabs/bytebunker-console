@@ -63,6 +63,37 @@ class Chain(unittest.TestCase):
         for leaked in ("sk-camel", "tok123", "ghp_urlsecret", "ghp_solo"):
             self.assertNotIn(leaked, raw2)
 
+    def test_a_word_that_ends_in_key_is_not_a_secret(self):
+        plain = {"monkey": "see", "hotkey": "ctrl+k", "turnkey": "yes", "MONKEY": "do"}
+        self.assertEqual(audit.redact(dict(plain)), plain)
+        named = {"apiKey": "s1", "clientSecret": "s2", "x-api-key": "s3", "X-Api-Key": "s4", "API_KEYS": "s5",
+                 "authToken": "s6", "apikey": "s7", "Authorization": "s8", "db_password": "s9"}
+        self.assertEqual(audit.redact(named), {k: "***" for k in named})
+
+    def test_credentials_inside_a_string_are_hidden(self):
+        hidden = {
+            "--api-key=sk-arg-1": "--api-key=***",
+            "--token=tok-arg-2": "--token=***",
+            "--db-password=pw-arg-3": "--db-password=***",
+            "npx srv --client-secret='s 4' --port 80": "npx srv --client-secret=*** --port 80",
+            "Authorization: Bearer hdr-5": "Authorization: Bearer ***",
+            "curl -H 'authorization: bearer hdr-6' https://example.com": "curl -H 'authorization: bearer ***' https://example.com",
+            "https://ghp_solo7@github.com/o/r.git": "https://***@github.com/o/r.git",
+            "postgres://u:pw8@db.example/app": "postgres://u:***@db.example/app",
+        }
+        for text, want in hidden.items():
+            self.assertEqual(audit.scrub(text), want)
+        # what only looks like one stays whole
+        for text in ("docker://nginx:1.25@sha256:0123abcd", "git+https://host.example:8443/o/r@main", "--max-tokens=4096",
+                     "--token-file=/run/t", "--port=8080", "ssh://git@github.com/o/r", "the bearer of this letter"):
+            self.assertEqual(audit.scrub(text), text)
+        self.log.record("tools", "mcp.add", "srv", True, args=["--api-key=sk-arg-1", "--header", "Authorization: Bearer hdr-5",
+                                                               "docker://nginx:1.25@sha256:0123abcd"])
+        raw = "".join(self.lines())
+        self.assertNotIn("sk-arg-1", raw)
+        self.assertNotIn("hdr-5", raw)
+        self.assertIn("docker://nginx:1.25@sha256:0123abcd", raw)
+
     def test_filters(self):
         self.log.record("access", "command.outside_sandbox", "s1", True, who="cli", command="brew install jq")
         self.log.record("settings", "settings", ok=True)

@@ -13,11 +13,13 @@ summary: Measure a model on a set of tests, keep every score, and compare a new 
 2. Pick one or more **models**. Each is one run, and they take turns, because they share the engine with your chats.
 3. **How many**: every test, or the first 10 to 100 for a quick look.
 4. **Asked with**: the profile whose settings, system prompt and skills the model gets, as in a chat. Tools are off unless the set turns them on.
-5. **Start**.
+5. **Concurrency**: one test at a time, or 2, 4 or 8 in parallel when the engine has the room. The verdicts are the same; the run is shorter.
+6. **Temperature**: the profile's own, or a fixed one. 0.0 makes a model answer the same way each time, as far as its engine allows.
+7. **Start**.
 
 A run goes through the same engine as a chat, so it measures what you use. It keeps going when you leave the screen or reload. **Stop** ends it at once, and the answer in hand is not scored. **Go on** picks it up where it stopped, without asking again what already has its verdict. A run cut short because the app closed can go on the same way.
 
-When the engine fails three times in a row, the run stops and says so: an engine that is down is not a model that failed its tests. Bring the model back and press **Go on**.
+When the engine fails on three tests in a row, the run stops and says so: an engine that is down is not a model that failed its tests. Bring the model back and press **Go on**. In a parallel run, "in a row" still means three neighbouring tests of the set, not three that happened to finish together.
 
 ## Reading a score
 

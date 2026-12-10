@@ -81,6 +81,32 @@ class RemoteWrapperTest(unittest.TestCase):
         self.assertLess(len(lines), 200)                      # it did not run its 600 lines
         self.assertLess(time.time() - t0, 12)
 
+    def test_a_launcher_named_from_the_home_folder_still_starts(self):
+        # ~/ and $HOME/ are the worker's shell's to expand; the rest of the word stays quoted
+        home = tempfile.mkdtemp()
+        try:
+            os.makedirs(os.path.join(home, "my tools"))
+            launch = os.path.join(home, "my tools", "launch")
+            with open(launch, "w") as f:
+                f.write('#!/bin/sh\nexec "%s" "$@"\n' % sys.executable)
+            os.chmod(launch, 0o755)
+            with mock.patch.dict(os.environ, {"HOME": home}):
+                for written in ("'~/my tools/launch'", "'$HOME/my tools/launch'"):
+                    cfg = self.cfg("v2.py")
+                    cfg["agents"]["python"] = written
+                    code, killed, lines = self.run_goal(cfg, "quick")
+                    self.assertEqual(code, 0, (written, lines[-3:]))
+                    self.assertTrue(any('"run_end"' in l for l in lines), written)
+                    with mock.patch.dict(os.environ, {"PATH": self.bin + os.pathsep + os.environ["PATH"]}):
+                        got = agents.test_worker("worker", self.dir, written, "v2.py")
+                    self.assertTrue(next(v for k, v in got["checks"].items() if k.startswith("launcher")), got)
+            # a word that only looks like one stays a word: nothing in it is the shell's to run
+            cmd = agents.build_command({"agents": {"enabled": True, "ssh": "worker", "dir": self.dir,
+                                                   "python": "'~/x; touch pwned' run", "script": "v2.py"}}, "g", caps={})
+            self.assertIn("\"$HOME\"/'x; touch pwned' run ", cmd[-1])
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
+
     def test_an_older_harness_gets_only_the_goal(self):
         with mock.patch.dict(os.environ, {"PATH": self.bin + os.pathsep + os.environ["PATH"]}):
             caps = agents.harness_caps(self.cfg("v1.py"), refresh=True)

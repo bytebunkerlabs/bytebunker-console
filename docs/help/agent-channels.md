@@ -26,7 +26,9 @@ From then on a message in that chat is an ask to that agent, and the answer, its
 
 A chat that is not bound to an agent is ignored and listed once in the [Audit log](#audit). Bind a chat to **the concierge** for asks to no agent in particular.
 
-Everyone in a group you bind can ask the agent and answer its **Yes** and **No**, so bind only groups whose members you trust. One program listens for a bot: connect the token in this app or in the console service, not in both. With two listeners the Channels card says Telegram reported a conflict.
+A group has one owner: whoever first sends the bot `/start` in it, so send it yourself. Only the owner's messages are your asks, and only the owner can use `/new` and `/stop` and answer **Yes** and **No**. What the other members write still reaches the agent and is answered in the group, as text nobody vouches for: before anything outward it asks the owner, as it does for a mail (→ [Rules and approvals](help:agent-rules)). A group that was bound before owners were kept has none until someone sends `/start` there; until then every member counts as its owner, as before. Unbinding a chat forgets its owner.
+
+One program listens for a bot: connect the token in this app or in the console service, not in both. With two listeners the Channels card says Telegram reported a conflict.
 
 Telegram is an outside service: what you and the agent say in the chat passes through it. Nothing else does. An agent's files do not leave: only its answer does, a long one as a text file.
 

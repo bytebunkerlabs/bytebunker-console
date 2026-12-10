@@ -94,5 +94,32 @@ class OneTerminal(unittest.TestCase):
         self.assertEqual(r["error"], "%s is not a git repository" % self.tmp)
 
 
+class AHandWrittenTerminal(unittest.TestCase):
+    """A terminal whose script is not its first arg (an interpreter's flag stands before it) is the one
+    terminal too: giving it another folder keeps every arg up to and including the script."""
+
+    def test_the_args_before_the_script_stay(self):
+        self.assertEqual(cat.terminal_args(["-u", "mcp_terminal.py", "~/old"], ["mcp_terminal.py", "/new"]),
+                         ["-u", "mcp_terminal.py", "/new"])
+        self.assertEqual(cat.terminal_args(["mcp_terminal.py", "~/old"], ["mcp_terminal.py", "/new"]), ["mcp_terminal.py", "/new"])
+        self.assertEqual(cat.terminal_args(["mcp_terminal.py"], ["mcp_terminal.py", "/new"]), ["mcp_terminal.py", "/new"])
+
+    def test_adding_the_terminal_again_changes_only_its_folder(self):
+        tmp = tempfile.mkdtemp()
+        data = os.path.join(tmp, "data")
+        os.makedirs(data)
+        srv = Server(data, {"mcp_servers": {
+            "term": {"command": "python3", "args": ["-u", "mcp_terminal.py", os.path.join(tmp, "old")], "env": {}, "enabled": False}}})
+        try:
+            folder = os.path.join(tmp, "new")
+            st, r = srv.request("POST", "/api/mcp", {"action": "catalog_add", "id": "terminal", "params": {"root": folder}})
+            self.assertEqual(st, 200, r)
+            self.assertEqual((r["name"], sorted(r["config"])), ("term", ["term"]))
+            self.assertEqual(r["config"]["term"]["args"], ["-u", "mcp_terminal.py", folder])
+        finally:
+            srv.stop()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

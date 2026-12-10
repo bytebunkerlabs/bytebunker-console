@@ -46,6 +46,31 @@ START_TIMEOUT = 25  # server boot + initialize
 CALL_TIMEOUT = 120  # one tools/call
 
 
+def jobs_by_hand(command, args, here, path):
+    """Whether a command written by hand runs the app's own jobs server, which alone is given the
+    app's token: a Python (python3 -u, the py launcher) whose script, the first word after its own
+    flags, is the app's mcp_jobs.py; or this app's own binary with --mcp. A command that merely
+    names the script (node x.js mcp_jobs.py, uv run mcp_jobs.py, a copy of it elsewhere) does not."""
+    import os
+    import shutil
+    import sys
+    name = os.path.basename(str(command or "")).lower()
+    name = name[:-4] if name.endswith(".exe") else name
+    args = [str(a) for a in args]
+    if name.startswith("python") or name == "py":
+        rest = args
+        while rest and rest[0].startswith("-"):
+            rest = rest[1:]
+        # servers start in the app's folder, so the bare name is the app's copy; a path must lead to it
+        return bool(rest) and os.path.realpath(os.path.join(here, rest[0])) == os.path.realpath(os.path.join(here, "mcp_jobs.py"))
+    if getattr(sys, "frozen", False) and args[:1] == ["--mcp"] and os.path.basename("".join(args[1:2])) == "mcp_jobs.py":
+        def real(p):
+            return os.path.normcase(os.path.realpath(p))
+        own = (sys.executable, os.path.join(os.path.dirname(sys.executable), "ByteBunker-cli.exe"))
+        return real(shutil.which(str(command), path=path) or str(command)) in [real(p) for p in own]
+    return False
+
+
 class _Waiter:
     __slots__ = ("event", "msg")
 
@@ -223,9 +248,11 @@ class MCPServer:
         is_builtin = bool(args and os.path.basename(str(args[0])) in BUILTIN_SCRIPTS and
                           os.path.basename(str(self.spec.get("command") or "")).lower().startswith("python") and
                           not self.spec.get("_plugin"))
-        # the built-in jobs server calls the app back: it alone gets the app's token
-        # (never a plugin server, and never a non-Python command naming mcp_jobs.py)
-        if is_builtin and APP_TOKEN and os.path.basename(str(args[0])) == "mcp_jobs.py":
+        # the built-in jobs server calls the app back: it alone gets the app's token, also when its
+        # command was written by hand (never a plugin server, and never a command that merely names mcp_jobs.py)
+        if APP_TOKEN and not self.spec.get("_plugin") and (
+                (is_builtin and os.path.basename(str(args[0])) == "mcp_jobs.py")
+                or jobs_by_hand(self.spec.get("command"), args, here, env["PATH"])):
             env["BB_CONSOLE_TOKEN"] = APP_TOKEN
         if is_builtin:
             # Servers shipped with the console run on the console's own

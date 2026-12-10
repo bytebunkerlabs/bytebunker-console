@@ -178,13 +178,45 @@ class Scoring(unittest.TestCase):
         self.assertEqual(f(with_bash), body)
         self.assertEqual(evals.find_json("Shell:\n```sh\necho hi\n```\nPayload:\n```json\n{\"k\": 7}\n```", anywhere=False),
                          (True, {"k": 7}))
-        # two JSON objects in prose: the first complete object wins, not start..rfind('}')
-        self.assertEqual(evals.find_json('Answer: {"a": 1} (earlier draft had {"a": 0}).', anywhere=True), (True, {"a": 1}))
         # markdown Final answer emphasis, negative LaTeX fractions, narrow no-break space, and prefilled </think>
         self.assertEqual(self.v("number", {"expect": "42"}, "**Final Answer**: 42"), (True, "correct"))
         self.assertEqual(self.v("number", {"expect": "-1/2"}, "*Final answer:* $-\\frac{1}{2}$"), (True, "correct"))
         self.assertEqual(self.v("number", {"expect": "1234567"}, "Final answer: 1\u202f234\u202f567"), (True, "correct"))
         self.assertEqual(evals.strip_think("let me calculate 6*7=42\n</think>\nFinal answer: 42"), "Final answer: 42")
+
+    def test_json_in_prose_is_the_last_whole_value(self):
+        # JSON in prose: the last whole value, which is what an answer settles on after a draft, an empty {} or a
+        # [1] in passing; a value inside one already read is part of it, and a stray brace after it ends nothing
+        for reply in ('Draft: {"a": 0}\nCorrected: {"a": 1}', 'Not {"b": 2} but {"a": 1}', 'An empty dict is {}. Yours: {"a": 1}',
+                      'As [1] says, step [2] gives {"a": 1}', 'Here it is: {"a": 1} and that closes it }'):
+            self.assertEqual(evals.find_json(reply, anywhere=True), (True, {"a": 1}), reply)
+        self.assertEqual(evals.find_json("See [1] for why; the list is [1, 2].", anywhere=True), (True, [1, 2]))
+        self.assertEqual(evals.find_json('It is {"a": {"b": [1, 2]}, "c": [3]} as asked.', anywhere=True),
+                         (True, {"a": {"b": [1, 2]}, "c": [3]}))
+
+    def test_a_line_that_starts_with_the_fence_closes_the_block(self):
+        f = lambda reply: evals.extract_code(reply, "add")
+        body = "def add(a, b):\n    return a + b\n"
+        # a line that starts with the fence closes the block, whatever follows on it
+        self.assertEqual(f("```python\n" + body + "``` hope it helps"), body)
+        self.assertEqual(evals.find_json('```json\n{"k": 7}\n``` (that is all)', anywhere=False), (True, {"k": 7}))
+
+    def test_a_bare_think_close_drops_only_thinking_the_template_opened(self):
+        # a </think> the answer speaks of (words after it on its line), or one in a text that has a <think>, drops nothing
+        for reply in ("The answer is 18.\n\n(My reasoning ended with </think> above.)", '{"a": "x </think> y"}',
+                      "```python\ndef add(a, b):\n    return '</think>' if a else a + b\n```"):
+            self.assertEqual(evals.strip_think(reply), reply)
+        self.assertEqual(evals.strip_think("<think>a</think>b\n</think>\nc"), "b\n</think>\nc")
+        self.assertEqual(self.v("number", {"expect": "18"}, "The answer is 18.\n\n(My reasoning ended with </think> above.)"), (True, "correct"))
+
+    def test_a_minus_before_a_fraction_is_its_sign_only_when_it_is_unary(self):
+        # a minus is a fraction's sign only when it is unary: a list's dash and a difference are not
+        for expect, reply in (("1/2", "The answer is:\n- \\frac{1}{2}"), ("3/4", "Candidates:\n- \\frac{1}{2}\n- \\frac{3}{4}"),
+                              ("1/2", "It lies in \\frac{1}{4}-\\frac{1}{2}"), ("1/2", "The value is 1 - \\frac{1}{2}"),
+                              ("1/2", "The value is 1-\\frac{1}{2}"), ("-1/2", "The answer is $-\\frac{1}{2}$."),
+                              ("-1/2", "Thus $\\boxed{-\\frac{1}{2}}$"), ("1/2", "Final answer: -\\frac{-1}{2}"),
+                              ("-1/2", "Final answer: x = -\\frac{1}{2}")):
+            self.assertEqual(self.v("number", {"expect": expect}, reply), (True, "correct"), reply)
 
     @unittest.skipUnless(SANDBOX, "no sandbox or no python3 here")
     def test_python_runs_the_answer_against_its_checks_in_the_sandbox(self):
@@ -323,9 +355,18 @@ class Scoring(unittest.TestCase):
         self.assertTrue(close("2.0000001", "2.0", "1e-3"))
         self.assertTrue(close("(1, 2)", "(1, 2)"))
         self.assertFalse(close("()", "[]"))                                             # empty tuple != empty list
-        self.assertFalse(close("(0.1 + 0.2, 1.0)", "[0.3, 1.0]"))                       # tuple != list for floats too
-        self.assertFalse(close("True", "1"))                                            # bool != int
-        self.assertFalse(close("True", "1.0"))                                          # bool != float
+        # as the benchmark this stands in for: floats are compared as numbers whatever holds them, and True is 1
+        self.assertTrue(close("(0.1 + 0.2, 1.0)", "[0.3, 1.0]"))
+        self.assertTrue(close("[0.1 + 0.2, 1.0]", "(0.3, 1.0)"))
+        self.assertTrue(close("True", "1"))
+        self.assertTrue(close("1", "True"))
+        self.assertTrue(close("True", "1.0"))
+        self.assertFalse(close("True", "2"))
+        self.assertFalse(close("(1, 2)", "[1, 2]"))                                     # no floats: a tuple is not a list
+        # more lenient than it in one place: whole numbers among the floats, and lists of lists of floats
+        self.assertTrue(close("[1, 2.0000000001]", "[1, 2.0]"))
+        self.assertTrue(close("[[1.0, 2.0000000001]]", "[[1.0, 2.0]]"))
+        self.assertFalse(close("[[1.0, 2.1]]", "[[1.0, 2.0]]"))
         # single-pass template expansion and top-level imports without an open def
         dunder_item = {"prompt": "import math\nTAG = '__TEST__'\n", "entry_point": "hyp",
                        "test": "def check(candidate):\n    assert TAG == '__TEST__'\n    assertion(candidate(3, 4), math.hypot(3, 4), 0)\n"}

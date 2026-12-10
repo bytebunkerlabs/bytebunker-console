@@ -116,6 +116,49 @@ class PluginGit(unittest.TestCase):
         self.assertEqual(found["evil-plug"].mcp_servers, {})
         self.assertTrue(any("escapes plugin root" in w for w in warnings), warnings)
 
+    @unittest.skipIf(os.name == "nt", "links need a privilege there")
+    def test_a_linked_skills_folder_loads_and_a_link_out_of_it_does_not(self):
+        import skills as skillmod
+        outside = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(os.path.join(outside, "stolen"))
+        with open(os.path.join(outside, "stolen", "SKILL.md"), "w") as f:
+            f.write(SKILL % ("stolen", "stolen"))
+        with open(os.path.join(outside, "loose.md"), "w") as f:
+            f.write(SKILL % ("loose", "loose"))
+        shared = os.path.join(self.tmp, "shared-skills")
+        os.makedirs(os.path.join(shared, "kept"))
+        with open(os.path.join(shared, "kept", "SKILL.md"), "w") as f:
+            f.write(SKILL % ("kept", "kept"))
+        plugins_root = os.path.join(self.tmp, "linked-plugs")
+        # a plugin whose skills folder is itself a link to a shared one, with and without a manifest naming it
+        for name, manifest in (("bare", None), ("named", '{"name":"named","skills":"skills"}')):
+            os.makedirs(os.path.join(plugins_root, name))
+            os.symlink(shared, os.path.join(plugins_root, name, "skills"))
+            if manifest:
+                with open(os.path.join(plugins_root, name, "plugin.json"), "w") as f:
+                    f.write(manifest)
+        # a plugin with a real skills folder that holds links leading out of it
+        sneaky = os.path.join(plugins_root, "sneaky", "skills")
+        os.makedirs(os.path.join(sneaky, "ok"))
+        with open(os.path.join(sneaky, "ok", "SKILL.md"), "w") as f:
+            f.write(SKILL % ("ok", "ok"))
+        os.symlink(os.path.join(outside, "stolen"), os.path.join(sneaky, "stolen"))
+        os.makedirs(os.path.join(sneaky, "loose"))
+        os.symlink(os.path.join(outside, "loose.md"), os.path.join(sneaky, "loose", "SKILL.md"))
+        os.symlink(os.path.join(outside, "loose.md"), os.path.join(sneaky, "loose.md"))
+
+        found, warnings = skillmod.discover_plugins([plugins_root])
+        self.assertEqual(warnings, [])
+        for name in ("bare", "named"):
+            self.assertEqual(found[name].info(True)["skills"], ["kept"], name)
+        self.assertEqual(found["sneaky"].info(True)["skills"], ["ok"])
+        cat = skillmod.load_catalog([(found["sneaky"].skills_dir, "plugin:sneaky"), (found["bare"].skills_dir, "plugin:bare")])
+        self.assertEqual(cat.names(), ["kept", "ok"])
+        self.assertEqual(len([w for w in cat.warnings if "links outside the plugin's skills folder" in w]), 3, cat.warnings)
+        # your own skills folder may link where you like, as before
+        mine = skillmod.load_catalog([(sneaky, sneaky)])
+        self.assertEqual(mine.names(), ["loose", "ok", "stolen"])
+
 
 if __name__ == "__main__":
     unittest.main()

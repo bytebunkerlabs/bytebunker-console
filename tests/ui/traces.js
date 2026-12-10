@@ -46,17 +46,15 @@ async function spansOf(sid, n, state) {
   check("traces: a turn you stop is a stopped span, not a failed one", stopped.length === 1 && stopped[0].error === "", JSON.stringify(stopped));
   await post(ENG + "/_fake/script", []);
 
-  // ---- the screen: under Observe, beside Usage and the Audit log
+  // ---- the screen: directly visible in the sidebar under Observe
   await page.goto(BASE + "/");
   await sleep(1000);
-  await page.click('[data-group="observe"]');
-  await sleep(300);
-  check("sidebar: Observe opens a group with Usage, Traces, Health and Audit log tabs",
-        (await page.locator("#group-observe").innerText().catch(() => "")).replace(/\s+/g, " ").trim() === "Usage Traces Health Audit log");
+  check("sidebar: Observe lists Usage, Traces, Health and Audit log directly",
+        await page.locator('.side [data-nav="usage"]').isVisible() && await page.locator('.side [data-nav="traces"]').isVisible()
+        && await page.locator('.side [data-nav="health"]').isVisible() && await page.locator('.side [data-nav="audit"]').isVisible());
   await page.click('[data-nav="traces"]');
   await sleep(800);
-  check("traces: opens under Observe", await page.locator("#screen-traces.on").count() === 1 && await page.locator('[data-group="observe"].on').count() === 1
-        && await page.locator("#screen-traces #group-observe").isVisible());
+  check("traces: opens directly from the sidebar", await page.locator("#screen-traces.on").count() === 1 && await page.locator('.side [data-nav="traces"].on').count() === 1);
   const rows = page.locator("#traces-list .trace-row");
   const texts = async () => (await rows.allInnerTexts()).map((t) => t.replace(/\s+/g, " "));
   let all = await texts();

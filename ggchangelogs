@@ -426,3 +426,32 @@ This changelog records **every change** currently on branch `feat/setup-and-secu
 - `bash -n install.sh tests/ui/run.sh desktop/sign-mac.sh` → **OK (0 syntax errors)**
 - `dgx-serve` test suite (`52` platform/CLI/flag tests) → **52 tests OK**
 - Full ByteBunker Python test suite (`python3 -m unittest discover -s tests -p "test_*.py"` across Steps 0–6) → **781 tests OK (0 failures, 0 errors)**
+
+---
+
+## Part 9 — UI Navigation & Visual Consistency Overhaul (`0.9.2a`)
+
+### 9.1 Flattened 1-Click Sidebar Navigation & Version Badge (`public/index.html`, `public/console.js`, `public/console.css`)
+- **Removed hidden multi-level group launchers (`[data-group="models"]`, `[data-group="tools"]`, `[data-group="observe"]`) and top `#group-*` tab strips**:
+  - Every screen is now immediately visible as a 1-click button with its own 16×16 SVG icon in a scrollable `.side-scroll` sidebar container under clear section headers (`Serving`: `Deploy`, `Models`, `Gateways`, `Cluster`, `Evals`; `Automate`: `Agents`, `Workflows`, `Jobs`; `Tools`: `MCP servers`, `Skills`, `Plugins`; `Observe`: `Usage`, `Traces`, `Health`, `Audit log`; `App`: `Settings`, `Help`).
+  - Active sidebar items now render with an elevated `--surface` button card and `--border` outline so active vs hover states are unmistakable in both light and dark themes.
+  - Moved the live firing-alert indicator (`#health-n` `.nav-badge` + `.alerting`) directly onto the `Health` button in the sidebar so firing alerts and their exact count are visible from any screen without opening `Observe` first.
+  - Added `#brand-version` (`v0.9.2a`, synced dynamically from `/api/config` and `/api/settings`) in the sidebar brand header.
+
+### 9.2 Distinct Visual Hierarchy Replacing Stacked `.chat-tabs.sub-tabs` (`public/index.html`, `public/console.css`, `public/console.js`)
+- **Segmented View Switchers (`.seg-bar` inside pinned `.screen-bar` / `.chat-tabs-bar`)**:
+  - Replaced plain text-pill strips with bordered, tactile segmented controls (`--soft` track + elevated `--surface` active pill) for genuine multi-view screens: `Playground` (`#chat-tabs`: `Chat | Activity | Files`), `Agents` (`#agents-tabs`: `Agents | Court | Settings`), `Evals` (`#evals-tabs`: `Runs | Test sets`, pinned in `#evals-bar`), `Settings` (`#settings-tabs`: `General | Models & chats | Sandbox | Command line`, pinned in `#settings-bar` so tabs no longer scroll off-screen), and `Health` (`#health-windows` inside `.health-toolbar`).
+- **Unified Bordered Filter Toolbars (`.filter-toolbar`, `.btn-group`, `.filter-pills`, `.toggle-chip`)**:
+  - Redesigned `Traces` (`#traces-kinds` connected `.btn-group` for `All | Model calls | Tool runs`, `.toggle-chip` pills for `Errors` and `Slow`, search box, and day selector), `Audit log` (`#audit-cats` `.filter-pills`, search box, and actor selector), and `Evals` run-result filters (`Every test | Failed | Not scored | Changed` `.filter-pills`) so filters look like real interactive controls rather than navigation tabs.
+- **Underline Inspector Tabs (`.inspector-tabs` & `.pa-tabs`)**:
+  - Styled right-hand detail pane tabs (`#traces-detail` `Prompt | Reply | As logged` and `#agents-detail` `Ask | Memory | History | Rules | Setup`) with clean bottom-border underline indicators (`border-bottom: 2px solid var(--fg)`), completely eliminating tab-on-tab collisions when inspecting traces or agents.
+
+### 9.3 Standardized Headers, Split-Pane Cards, Container Widths & Action Discoverability (`public/index.html`, `public/console.css`, `public/console.js`)
+- **Consistent Top-Right Header Primary Actions**:
+  - Upgraded `#new-chat-2` (`Sessions`) and `#new-project` (`Projects`) to primary `.solid-btn` CTAs, tidied `Playground`'s `<header>` into logical `.hdr-group` clusters with a `.hdr-sep` divider, and added top-right `<header>` creation buttons on `Gateways` (`Find engines` + `＋ Add gateway`), `Jobs` (`＋ New job`), `Workflows` (`＋ New workflow`), `Skills` (`＋ New skill`), and `Evals` (`＋ New test set`).
+- **Unified Split-Pane Detail Cards & 1-Column Widths**:
+  - Added `.card` surface styling and structured `.empty-state` placeholders to `#recipes-detail`, `#gateways-detail`, `#jobs-detail`, `#workflows-detail`, and `#mcp-detail` (matching `#agents-detail`), plus a `--surface` inspector sheet on `#traces-detail`.
+  - Widened standalone 1-column containers (`#skills-box` and `#plugins-box` to `1080px`, `#settings-box` to `960px`) to prevent jarring width jumps when switching screens.
+  - Raised resting opacity of row actions (`.trow .ren`, `.trow .del`, `.user-acts`) from `0` to `0.45` (`1.0` on hover/focus) so rename, delete, edit, and fork actions are discoverable without hover-hunting.
+- **Playwright UI Suite Updates (`tests/ui/{journeys,traces,health,evals,app,hidden}.js`)**:
+  - Updated navigation assertions from the removed 2-step `[data-group]` / `#group-*` bars to direct 1-click `[data-nav]` sidebar buttons and `[data-nav="health"].alerting`.

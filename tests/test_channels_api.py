@@ -282,6 +282,18 @@ class ChannelsApi(unittest.TestCase):
         self.assertEqual({(x["agent"], x["kind"]) for x in st["watched"]}, {("clerk", "folder"), ("watch", "rack")})
 
     def test_8_unbinding_a_chat_makes_it_a_stranger_again(self):
+        # a group's owner is whoever wrote /start there; unbinding forgets them, so the chat bound again starts clean
+        self.tg.message(-800, "/start", sender="sam", kind="group", title="Ops Room")
+        self.until(lambda: any(p["chat"] == "-800" for p in self.get("/api/channels")["telegram"]["pending"]), what="the group to be pending")
+        self.post("/api/channels", {"action": "telegram_bind", "chat": "-800", "agent": "ops"})
+        self.post("/api/channels", {"action": "telegram_unbind", "chat": "-800"})
+        self.post("/api/channels", {"action": "telegram_bind", "chat": "-800", "agent": "ops"})
+        self.eng.script([{"content": "Here."}])
+        self.tg.message(-800, "anyone there?", sender="mallory", kind="group")
+        w = self.until(lambda: next((x for x in self.inbox() if x.get("from") == "mallory"), None), what="the group's ask")
+        self.assertEqual(w["trust"], "owner")
+        self.until(lambda: "Here." in self.tg.texts(-800), what="the answer in the group")
+        self.post("/api/channels", {"action": "telegram_unbind", "chat": "-800"})
         self.post("/api/channels", {"action": "telegram_unbind", "chat": "42"})
         self.assertEqual(self.get("/api/agents/agent?id=ops")["agent"]["channels"], [])
         n = len(self.inbox())

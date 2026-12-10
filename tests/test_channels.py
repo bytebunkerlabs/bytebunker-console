@@ -421,6 +421,48 @@ class TelegramTest(Base):
         t.join(5)
         self.assertEqual(got, ["allow"])
 
+    def test_a_group_with_no_owner_on_record_is_as_it_was_until_start(self):
+        # bound before owners were kept (or bound without a /start): every member is trusted, as before
+        self.store.save({"id": "ops", "channels": [{"kind": "telegram", "chat": "42"}, {"kind": "telegram", "chat": "-600"}]})
+        self.tg.message(-600, "first ask", sender="sam", kind="group")
+        self.tg.message(-600, "second ask", sender="mallory", kind="group")
+        self.tg.message(-600, "/stop", sender="mallory", kind="group")
+        self.assertTrue(self.until(lambda: len(self.asks) >= 2 and self.cancelled))
+        self.assertEqual([(a["from"], a["trust"]) for a in self.asks], [("sam", "owner"), ("mallory", "owner")])
+        self.assertFalse(any("owner can use" in (t or "") for t in self.tg.texts(-600)))
+        run = types.SimpleNamespace(id="agent-old", cancelled=False)
+        got = []
+        t = threading.Thread(target=lambda: got.append(self.approvals.ask(
+            run, "rack_switch", {"recipe": "glm"},
+            meta={"agent": "ops", "cls": "rack", "reply": {"kind": "telegram", "chat": "-600"}, "title": "Switch?"})), daemon=True)
+        t.start()
+        self.assertTrue(self.until(lambda: any(s.get("reply_markup") and s.get("chat_id") == -600 for s in self.tg.sent)))
+        btn = [s for s in self.tg.sent if s.get("reply_markup") and s.get("chat_id") == -600][-1]
+        self.tg.press(-600, btn["message_id"], btn["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
+                      sender="mallory", kind="group")
+        t.join(5)
+        self.assertEqual(got, ["allow"])
+        # the first /start there names the owner: from then on only the owner is trusted
+        self.tg.message(-600, "/start", sender="sam", kind="group")
+        self.assertTrue(self.until(lambda: any("answers here" in (t or "") for t in self.tg.texts(-600))))
+        del self.asks[:]
+        self.tg.message(-600, "third ask", sender="mallory", kind="group")
+        self.tg.message(-600, "fourth ask", sender="sam", kind="group")
+        self.tg.message(-600, "/new", sender="mallory", kind="group")
+        self.assertTrue(self.until(lambda: len(self.asks) >= 2 and any("Only Ops's owner" in (t or "") for t in self.tg.texts(-600))))
+        self.assertEqual([(a["from"], a["trust"]) for a in self.asks], [("mallory", "untrusted"), ("sam", "owner")])
+        self.assertEqual(self.fresh, [])
+        # unbinding forgets the owner (the server calls this), so the chat bound again starts clean
+        self.ch.forget_owner("-600")
+        del self.asks[:]
+        self.tg.message(-600, "fifth ask", sender="mallory", kind="group")
+        self.assertTrue(self.until(lambda: self.asks))
+        self.assertEqual(self.asks[0]["trust"], "owner")
+        self.tg.message(-600, "/start", sender="mallory", kind="group")
+        self.tg.message(-600, "sixth ask", sender="sam", kind="group")
+        self.assertTrue(self.until(lambda: len(self.asks) >= 2))
+        self.assertEqual((self.asks[1]["from"], self.asks[1]["trust"]), ("sam", "untrusted"))
+
 
 def raw_mail(sender, subject, body, mid="<m1@example.com>", html=False):
     kind = "text/html" if html else "text/plain"

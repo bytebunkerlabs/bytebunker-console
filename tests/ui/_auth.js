@@ -41,9 +41,10 @@ if (TOKEN) {
           });
           const d = await r.json();
           if (d && d.url) {
-            const resp = await origGoto(d.url, opts);
+            // the one-time link through the context's own requests: its cookie is the page's, and the page's
+            // first load is then the address that was asked for, its #screen too (the app reads that once, at boot)
+            await ctx.request.get(d.url, { maxRedirects: 0 });
             authedContexts.add(ctx);
-            if (url === BASE || url === BASE + "/") return resp;
           }
         }
         return origGoto(url, opts);

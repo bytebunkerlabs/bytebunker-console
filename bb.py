@@ -63,6 +63,17 @@ def max_tokens_arg(v):
     return str(n)
 
 
+def temp_arg(v):
+    """--temp: a number. nan is not one: the server would take it for the hottest setting it allows."""
+    try:
+        t = float(v)
+    except ValueError:
+        t = float("nan")
+    if t != t:
+        raise argparse.ArgumentTypeError("a number, such as 0 or 0.7")
+    return t
+
+
 # ------------------------------------------------------------------ terminal --
 def _enable_windows_vt():
     if os.name != "nt":
@@ -170,10 +181,11 @@ def ask_user(out, question):
             if os.name == "nt":
                 return input(question)
         if os.name != "nt":
-            with open("/dev/tty", "r+") as tty:
-                tty.write(question)
-                tty.flush()
-                line = tty.readline()
+            # opened twice, once to write and once to read: a terminal cannot be sought in, so "r+" is refused
+            with open("/dev/tty", "w") as tty_out, open("/dev/tty") as tty_in:
+                tty_out.write(question)
+                tty_out.flush()
+                line = tty_in.readline()
                 return None if line == "" else line.strip()
     except (OSError, EOFError):
         return None
@@ -319,21 +331,23 @@ def connect(start=True, out=None):
     if out:
         out.status("starting the ByteBunker server…")
     try:
-        proc = subprocess.Popen(cmd, **kw)
+        subprocess.Popen(cmd, **kw)
     finally:
         log.close()
-    deadline = time.time() + 30
+    began = time.time()
+    deadline = began + 30
     while time.time() < deadline:
+        # whichever server answers for this folder: the one started here, or another's. A second bb, or the
+        # app, started at the same moment starts one too, and the one started here then leaves at once (the
+        # other has the folder, or is about to). So a server that has left is no reason to stop waiting.
         info = instancemod.find(data)
         if info:
             if out:
                 out.clear_status()
             return Server(info)
-        if proc.poll() is not None:
-            break
         time.sleep(0.2)
-    raise BBError("started a server but it did not answer within 30 s; see %s" % os.path.join(data, "server.log"),
-                  EXIT_NO_SERVER)
+    raise BBError("started a server but none answered in %d s; see %s"
+                  % (round(time.time() - began), os.path.join(data, "server.log")), EXIT_NO_SERVER)
 
 
 # -------------------------------------------------------------------- turns --
@@ -699,6 +713,15 @@ def recap(sess, out, n=2, width=300):
         out.err(out.dim(mark + text))
 
 
+def history_file():
+    """Where bb chat keeps the lines typed into it. With BYTEBUNKER_DATA set and no BYTEBUNKER_HOME (a
+    server installed from a checkout, a folder of a test's own) it goes beside that data folder: what is
+    typed at one server's chat stays out of the default home, which is another server's."""
+    if os.environ.get("BYTEBUNKER_DATA") and not os.environ.get("BYTEBUNKER_HOME"):
+        return os.path.join(os.path.dirname(paths.data_dir()), "history")
+    return os.path.join(paths.home_dir(), "history")
+
+
 def cmd_chat(a, out):
     """The REPL: one session, slash commands from the command table."""
     srv = connect(out=out)
@@ -716,7 +739,7 @@ def cmd_chat(a, out):
         import readline as _rl
         rl = _rl
         if sys.stdin.isatty():
-            hist_path = os.path.join(paths.home_dir(), "history")
+            hist_path = history_file()
             rl.set_history_length(1000)
             if os.path.isfile(hist_path):
                 try:
@@ -1968,33 +1991,44 @@ def cmd_health(a, out):
     if firing:
         out.say(out.bad("firing alerts (%d):" % len(firing)))
         for al in firing:
-            out.say("  ! %s on %s: %s" % (al.get("rule"), al.get("target") or "rack", al.get("words") or al.get("note") or ""))
+            out.say("  ! %s on %s: %s" % (al.get("rule"), al.get("target") or "rack", al.get("text") or ""))
     else:
         out.say(out.good("✓ no alerts firing"))
     if a.alerts:
         return EXIT_FAILED if firing else EXIT_OK
-    last = d.get("last") or {}
-    nodes = last.get("nodes") or []
+    # the API sends each machine's readings as a chart's points ("last" is when the last sample was
+    # taken, not the sample): the newest point that holds a value is how the machine is now
+    newest = lambda col: next((v for v in reversed(col or []) if v is not None), None)
+    nodes = d.get("nodes") or []
     if nodes:
         out.say()
-        rows = [[n.get("name") or "", "ok" if n.get("ok", True) else "down",
-                 "%s%%" % n["gpu_util"] if n.get("gpu_util") is not None else "—",
-                 "%s°C" % n["temp_c"] if n.get("temp_c") is not None else "—",
-                 n.get("serving") or ""] for n in nodes]
-        out.say(table(rows, ["node", "state", "gpu", "temp", "serving"]))
+        rows = []
+        for n in nodes:
+            name = n.get("node") or n.get("id") or ""
+            gpu = newest(n.get("gpu"))
+            serving = sorted({m for e in d.get("engines") or [] if e.get("node") == name for m in e.get("models") or []})
+            rows.append([name, "down" if newest(n.get("ok")) is False else "ok",
+                         "%s%%" % gpu if gpu is not None else "—", ", ".join(serving)])
+        out.say(table(rows, ["node", "state", "gpu", "serving"]))
     return EXIT_FAILED if firing else EXIT_OK
 
 
 def cmd_update(a, out):
     srv = connect(out=out)
     info = srv.get("/api/update/check")
-    if getattr(a, "json", False) and not a.apply:
+    as_json = getattr(a, "json", False)
+    if as_json and not a.apply:
         out.say(json.dumps(info, ensure_ascii=False, indent=2))
         return EXIT_OK
     if not info.get("newer"):
-        out.say("ByteBunker %s is up to date." % (info.get("current") or VERSION))
+        if as_json:
+            out.say(json.dumps({"ok": True, "updated": False, "current": info.get("current"), "latest": info.get("latest")},
+                               ensure_ascii=False))
+        else:
+            out.say("ByteBunker %s is up to date." % (info.get("current") or VERSION))
         return EXIT_OK
-    out.say("New version available: %s -> %s" % (info.get("current"), info.get("latest")))
+    # with --json stdout is the one answer at the end: what a person reads on the way goes to stderr
+    (out.err if as_json else out.say)("New version available: %s -> %s" % (info.get("current"), info.get("latest")))
     if not a.apply:
         if info.get("can_update"):
             out.err(out.dim("run `bb update --apply` to download, verify, and install it"))
@@ -2003,8 +2037,55 @@ def cmd_update(a, out):
         return EXIT_OK
     if not info.get("can_update"):
         raise BBError(info.get("why_not") or "self-update is only supported for packaged installs; git pull for a checkout")
-    code, _ = rack_frames(srv, "/api/update/apply", {}, out, progress=True)
-    return code
+    if not a.yes:
+        what = "ByteBunker %s becomes %s: the app closes and opens again, and what is running in it stops" % (
+            info.get("current"), info.get("latest"))
+        if not can_prompt():
+            out.err(out.warn(what + ". Rerun with --yes to go ahead."))
+            return EXIT_APPROVAL
+        if not (ask_user(out, out.warn(what + ". Go ahead? [y/N] ")) or "").lower().startswith("y"):
+            return EXIT_CANCELLED
+    # the update's own frames: its phases, then "ready" when the new version is in place to be swapped in.
+    # (It ends with no exit code, so it is not read as a rack run is.)
+    rid, ready, error, shown = None, None, None, set()
+    words = {"download": "downloading %s" % (info.get("latest") or "it"),
+             "verify": "checking it against the checksum its release publishes",
+             "unpack": "unpacking it, and checking what it says it is"}
+    try:
+        for f in srv.stream("POST", "/api/update/apply", {}):
+            try:
+                o = json.loads(f["data"])
+            except ValueError:
+                continue
+            phase = o.get("phase")
+            if o.get("run"):
+                rid = o["run"]
+            elif o.get("error"):
+                if o["error"] != error:               # the run's end repeats what the work already said
+                    out.err(out.bad("error: " + o["error"]))
+                error = o["error"]
+            elif phase == "done":
+                break
+            elif phase == "ready":
+                ready = o.get("version") or info.get("latest")
+                out.err(out.dim("ready: ByteBunker closes now, and opens again as %s" % ready))
+            elif phase in words:
+                if phase not in shown:
+                    shown.add(phase)
+                    out.err(out.dim(words[phase]))
+                if phase == "download" and o.get("total"):
+                    out.status("downloaded %.0f of %.0f MB" % ((o.get("got") or 0) / 1e6, o["total"] / 1e6))
+    except KeyboardInterrupt:
+        out.err(out.warn("\nthe update goes on in the app%s" % (
+            ": bb runs watch %s (bb runs stop %s stops it while it downloads)" % (rid, rid) if rid else "")))
+        return EXIT_CANCELLED
+    ok = bool(ready) and not error
+    if as_json:
+        out.say(json.dumps({"ok": ok, "updated": ok, "current": info.get("current"), "latest": info.get("latest"),
+                            "error": error}, ensure_ascii=False))
+    elif ok:
+        out.say("updated: ByteBunker opens again as %s" % ready)
+    return EXIT_OK if ok else EXIT_FAILED
 
 
 def cmd_completion(a, out):
@@ -2167,7 +2248,7 @@ def parser():
     ev.add_argument("-m", "--model")
     ev.add_argument("-n", type=int, default=0, help="limit number of tests or runs")
     ev.add_argument("-c", "--concurrency", type=int, default=1, help="parallel test workers (1..16)")
-    ev.add_argument("--temp", type=float, default=None, help="override sampling temperature (e.g. 0)")
+    ev.add_argument("--temp", type=temp_arg, default=None, help="override sampling temperature (e.g. 0)")
     ev.add_argument("-p", "--profile")
     ev.add_argument("--judge", help="judge model for rubric sets")
     ev.add_argument("--detach", action="store_true")
@@ -2258,6 +2339,7 @@ def parser():
     up = sub.add_parser("update", help="check for a newer ByteBunker release, or apply an update")
     up.add_argument("--check", action="store_true", help="check only (default)")
     up.add_argument("--apply", action="store_true", help="download, verify, and apply the update")
+    up.add_argument("--yes", action="store_true", help="apply without asking")
     up.add_argument("--json", action="store_true")
     cp = sub.add_parser("completion", help="shell tab-completion script")
     cp.add_argument("shell", choices=("bash", "zsh", "fish"), nargs="?", default="bash")

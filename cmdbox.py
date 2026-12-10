@@ -71,18 +71,26 @@ def _sb(p):
 
 
 def is_home_root(root):
-    """True when root resolves to the user's entire home folder (which would
-    expose ~/.ssh, keychains and cloud configs if mounted writable in a sandbox)."""
+    """True when root is the user's home folder or a folder that holds it (/Users, /): mounted
+    writable in a sandbox, either would expose ~/.ssh, keychains and cloud configs. A folder
+    inside the home folder is not one. Names are compared as the file system compares them:
+    without regard to case on macOS and Windows."""
+    def real(p):
+        p = os.path.normcase(os.path.realpath(p))
+        return p.lower() if sys.platform == "darwin" else p
     try:
-        rp = os.path.normcase(os.path.realpath(os.path.expanduser(str(root or ""))))
-        if rp == os.path.normcase(os.path.realpath(HOME)):
-            return True
-        if sys.platform == "win32":
-            up = os.environ.get("USERPROFILE")
-            if up and rp == os.path.normcase(os.path.realpath(up)):
-                return True
+        rp = real(os.path.expanduser(str(root or "")))
     except OSError:
-        pass
+        return False
+    homes = [HOME]
+    if sys.platform == "win32" and os.environ.get("USERPROFILE"):
+        homes.append(os.environ["USERPROFILE"])
+    for home in homes:
+        try:
+            if os.path.commonpath([rp, real(home)]) == rp:
+                return True
+        except (OSError, ValueError):       # (another drive holds nothing of this home)
+            pass
     return False
 
 
@@ -151,7 +159,7 @@ def wsl_path(p):
 def wrap(argv, root, mode, env=None, with_tmp=False):
     """argv run in this chat's mode, as (argv, env) — or (argv, env, tmp) when
     with_tmp is True so the caller can remove tmp when done; None when this
-    machine has no sandbox or root is the entire home folder."""
+    machine has no sandbox or root is the home folder or a folder that holds it."""
     env = dict(env if env is not None else os.environ)
     if mode == "full":
         return (argv, env, None) if with_tmp else (argv, env)

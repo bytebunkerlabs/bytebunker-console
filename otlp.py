@@ -11,6 +11,7 @@ unreachable collectors never block model turns or tool execution.
 import json
 import queue
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -39,6 +40,7 @@ class OtlpExporter:
         self._opener = opener or urllib.request.urlopen
         self._queue = queue.Queue(maxsize=max(16, int(max_queue)))
         self._lock = threading.Lock()
+        self._sending = threading.Lock()        # one batch on its way at a time: flush waits for the worker's
         self._worker = None
         self._stop = threading.Event()
         self.sent = 0
@@ -71,6 +73,9 @@ class OtlpExporter:
         span = tracemod.openinference(evt)
         if span is None:
             return False
+        # a turn's own span is made only when a whole turn is copied out (traces.turn_spans). Sent one by
+        # one, a span that named it would name a parent the collector never gets: the turn is its trace id.
+        span["parent_span_id"] = ""
         try:
             self._queue.put_nowait(span)
         except queue.Full:
@@ -81,22 +86,34 @@ class OtlpExporter:
         return True
 
     def flush(self, timeout=5.0):
-        """Drain queued spans synchronously and export them in batches. Returns count exported."""
+        """Send what is queued, in batches, within timeout seconds in all (the app calls it as it leaves).
+        Returns how many spans were sent. What could not be sent in the time counts as dropped."""
+        deadline = time.monotonic() + max(0.0, float(timeout))
         ep, extra_headers = self._settings()
-        spans = []
-        while True:
-            try:
-                spans.append(self._queue.get_nowait())
-            except queue.Empty:
-                break
-        if not spans or not ep:
+        # the batch the worker has in hand goes first: it is waited for, never cut across
+        if not self._sending.acquire(timeout=max(0.0, deadline - time.monotonic())):
             return 0
-        exported = 0
-        for idx in range(0, len(spans), self._batch_size):
-            chunk = spans[idx:idx + self._batch_size]
-            if self._send_batch(ep, extra_headers, chunk, timeout=timeout):
-                exported += len(chunk)
-        return exported
+        try:
+            spans = []
+            while True:
+                try:
+                    spans.append(self._queue.get_nowait())
+                except queue.Empty:
+                    break
+            if not spans or not ep:
+                return 0
+            exported = 0
+            for idx in range(0, len(spans), self._batch_size):
+                chunk = spans[idx:idx + self._batch_size]
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    self.dropped += len(spans) - idx
+                    break
+                if self._send_batch(ep, extra_headers, chunk, timeout=left):
+                    exported += len(chunk)
+            return exported
+        finally:
+            self._sending.release()
 
     def _send_batch(self, endpoint, extra_headers, spans, timeout=5.0):
         version = str(self._version_fn() or "") if callable(self._version_fn) else ""
@@ -113,6 +130,7 @@ class OtlpExporter:
             return True
         except Exception as e:   # noqa: BLE001
             self.errors += 1
+            self.dropped += len(spans)           # they are not sent again: lost, and counted as lost
             self.last_error = "%s: %s" % (type(e).__name__, str(e)[:200])
             return False
 
@@ -130,7 +148,8 @@ class OtlpExporter:
                     break
             ep, headers = self._settings()
             if ep and batch:
-                self._send_batch(ep, headers, batch)
+                with self._sending:
+                    self._send_batch(ep, headers, batch)
 
     def stop(self):
         self._stop.set()

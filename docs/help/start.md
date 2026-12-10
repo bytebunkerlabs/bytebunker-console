@@ -14,6 +14,8 @@ ByteBunker talks to the models you run yourself: on this computer, on a box unde
 
 The checklist on the Help home measures each of these and links to the fix.
 
+**No model server yet?** On a computer that can serve one, the [Playground](#playground) opens with **Serve a model on this computer**. It puts dgx-serve on this computer from the app itself, downloads the model you pick, serves it, connects it and asks it ten maths questions as a first check. It suggests the smallest model that fits this computer's memory and disk; pick a larger one from the list. It asks before it downloads anything, and it tells you first when serving the model would stop one this computer is already serving. **Stop** ends it; **Resume setup** picks it up where it stopped. → [Serve a model](help:recipes)
+
 ## Then, when you want them
 
 - **bb**, the same app in a terminal: chats, agents, jobs and workflows from your shell, visible here as they happen. → [bb, the command line](help:cli)

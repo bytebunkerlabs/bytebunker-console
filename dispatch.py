@@ -1132,8 +1132,8 @@ class Dispatcher(threading.Thread):
     def _is_asking_thread(self, agent, wake, args):
         """Whether this send_message goes to the chat the ask came from. Only a chat counts: a
         letter is an outward action wherever it goes (answering a mail asks, too)."""
-        if wake.get("source") != "telegram" or rulesmod.untrusted(wake):
-            return False
+        if rulesmod.untrusted(wake):
+            return False                        # nobody vouches for this wake: it asks, also for its own chat
         ch = self._channel_for(agent, args.get("channel"))
         reply = wake.get("reply") or {}
         return bool(ch) and ch["kind"] == "telegram" == reply.get("kind") and bool(ch.get("chat")) and \

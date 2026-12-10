@@ -61,18 +61,72 @@ class Sandboxed(unittest.TestCase):
             os.environ.pop("GH_TOKEN")
         self.assertIn("token=none", text)
 
-    def test_home_root_is_refused_in_sandbox_and_tmp_is_cleaned(self):
+    def test_a_folder_that_holds_the_home_folder_runs_in_the_workspace_instead(self):
+        # a saved folder of ~ (or one above it): never what a sandbox may write. The command runs in the
+        # app's workspace, made when missing, and its reply says so first
         home = os.path.expanduser("~")
         self.assertIsNone(cmdbox.wrap(["sh", "-c", "ls"], home, "local"))
-        text, err = term.run({"command": "ls", "__bb_mode": "local", "__bb_root": home})
-        self.assertTrue(err)
-        self.assertIn("refusing to sandbox the entire home folder", text)
-        # Verify with_tmp returns a directory that term.run removes on completion
-        wrapped = cmdbox.wrap(["sh", "-c", "true"], self.dir, "local", with_tmp=True)
-        self.assertIsNotNone(wrapped)
-        _, _, tmp = wrapped
-        self.assertTrue(tmp and os.path.isdir(tmp))
-        __import__("shutil").rmtree(tmp, ignore_errors=True)
+        app, old = tempfile.mkdtemp(), os.environ.get("BYTEBUNKER_HOME")
+        os.environ["BYTEBUNKER_HOME"] = app
+        try:
+            ws = os.path.realpath(os.path.join(app, "workspace"))
+            for root in (home, os.path.dirname(os.path.realpath(home)), os.path.abspath(os.sep)):
+                term.STATE.pop("cwd_moved", None)
+                term.STATE["cwd"] = term.STATE["root"] = root
+                text, err = self.run_("pwd && echo made > made.txt")
+                self.assertFalse(err, text)
+                first, second = text.splitlines()[:2]
+                self.assertEqual(first, "the home folder is not opened to sandboxed commands: this one ran in " + ws)
+                self.assertTrue(second.startswith("exit 0  (cwd: %s, sandboxed, no network)" % ws), text)
+                self.assertTrue(os.path.isfile(os.path.join(ws, "made.txt")))
+                os.remove(os.path.join(ws, "made.txt"))
+            # cd is kept there from call to call, and what runs outside the sandbox stays where it was
+            self.run_("mkdir -p sub && cd sub")
+            self.assertIn(os.path.join(ws, "sub") + "\n", self.run_("pwd")[0])
+            term.STATE["cwd"], term.STATE["root"] = self.dir, home
+            text, err = self.run_("pwd", ok=True)
+            self.assertTrue(text.startswith("exit 0  (cwd: %s)" % self.dir), text)
+        finally:
+            term.STATE.pop("cwd_moved", None)
+            if old is None:
+                os.environ.pop("BYTEBUNKER_HOME")
+            else:
+                os.environ["BYTEBUNKER_HOME"] = old
+
+    def test_a_commands_temp_folder_stays_while_a_job_it_left_behind_runs(self):
+        # the job still has TMPDIR there: removed when the command came back, it left the job a folder
+        # that was gone. It goes when nothing of the command is left
+        import time
+        text, err = self.run_('(sleep 1; echo "$TMPDIR"; test -d "$TMPDIR" && echo there || echo gone) > job.out 2>&1 &\n'
+                              'echo started')
+        self.assertFalse(err, text)
+        out, deadline = [], time.time() + 15
+        while len(out) < 2 and time.time() < deadline:
+            time.sleep(0.2)
+            with open(os.path.join(self.dir, "job.out")) as f:
+                out = f.read().split()
+        self.assertEqual(out[1:], ["there"], out)
+        while os.path.exists(out[0]) and time.time() < deadline:
+            self.run_("true")                               # each later command tidies what is left
+            time.sleep(0.2)
+        self.assertFalse(os.path.exists(out[0]))
+        self.assertEqual(term._TMP_LEFT, [])
+
+
+class HomeFolder(unittest.TestCase):
+    """cmdbox.is_home_root: the home folder, and every folder that holds it."""
+
+    def test_the_home_folder_what_holds_it_and_nothing_inside_it(self):
+        home = os.path.realpath(os.path.expanduser("~"))
+        for folder in (home, home + os.sep, "~", os.path.join(home, "x", ".."), os.path.dirname(home),
+                       os.path.abspath(os.sep)):
+            self.assertTrue(cmdbox.is_home_root(folder), folder)
+        for folder in (os.path.join(home, "projects"), os.path.join(home, "Library", "Application Support", "x"),
+                       os.path.join(os.path.dirname(home), "somebody-else")):
+            self.assertFalse(cmdbox.is_home_root(folder), folder)
+        if sys.platform in ("darwin", "win32"):             # their file systems do not tell A from a
+            self.assertTrue(cmdbox.is_home_root(home.swapcase()))
+            self.assertTrue(cmdbox.is_home_root(os.path.dirname(home).swapcase()))
 
 
 class OutsideAsks(unittest.TestCase):

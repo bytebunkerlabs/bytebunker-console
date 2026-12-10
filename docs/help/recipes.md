@@ -60,6 +60,10 @@ bb deploy up qwen3-8b       serve one (it asks first; --yes skips that)
 bb deploy logs              the engine's log
 ```
 
+## A model from Hugging Face
+
+Under the recipes, type a Hugging Face model as `org/model`. **Check fit** asks dgx-serve whether it would fit that machine, and in which size. **Pull weights** downloads it there, with the log on the right and **Stop** to end it. **New recipe**, on this computer and on a machine you reach with your own ssh, writes a recipe for it that you can then read, change and serve.
+
 ## A model with no recipe
 
 Type the model's name or Hugging Face link next to **Ask for a recipe**. It opens your mail app with a message to support@bytebunkerlabs.ai, filled in with the model and your machine. Nothing is sent until you send it.

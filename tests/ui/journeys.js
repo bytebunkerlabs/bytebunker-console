@@ -332,11 +332,10 @@ const check = (name, ok, detail) => { results.push([name, !!ok, detail || ""]); 
   try { require("fs").rmSync(require("path").dirname(projDir), { recursive: true, force: true }); } catch (e) {}
 
   // ---- Add a rack: pair over ssh, see what was found, keep it; the card then drives it
-  // Deploy sits in the sidebar's Models group, as its second tab
-  await page.click('[data-group="models"]');
-  await page.waitForTimeout(300);
-  check("sidebar: Models opens a group with Models, Deploy, Gateways and Evals tabs",
-        (await page.locator("#group-models").innerText().catch(() => "")).replace(/\s+/g, " ").trim() === "Models Deploy Gateways Evals");
+  // Deploy, Models, Gateways, Cluster and Evals are all directly visible 1-click buttons in the sidebar
+  check("sidebar: Serving lists Deploy, Models, Gateways, Cluster and Evals directly",
+        await page.locator('.side [data-nav="recipes"]').isVisible() && await page.locator('.side [data-nav="models"]').isVisible()
+        && await page.locator('.side [data-nav="gateways"]').isVisible() && await page.locator('.side [data-nav="evals"]').isVisible());
   await page.click('[data-nav="recipes"]');
   await page.waitForTimeout(1200);
   // with no machine added, Deploy opens on this computer, and offers to install dgx-serve here

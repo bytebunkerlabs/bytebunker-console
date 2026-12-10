@@ -21,12 +21,11 @@ const until = async (fn, ms) => { const end = Date.now() + (ms || 15000); for (;
   const want = maths.items.slice(0, 10).map((i) => i.expect);
   const replies = (wrong) => want.map((w, i) => ({ content: "Step by step.\nFinal answer: " + (i === wrong ? "123456789" : w) }));
 
-  // ---- the screen: a tab of the Models group
+  // ---- the screen: directly visible in the sidebar under Serving
   await page.goto(BASE + "/");
   await sleep(1000);
-  await page.click('[data-group="models"]'); await sleep(200);
   await page.click('[data-nav="evals"]'); await sleep(900);
-  check("evals: opens under Models", await page.locator("#screen-evals.on").count() === 1 && await page.locator("#screen-evals #group-models").isVisible());
+  check("evals: opens directly from the sidebar", await page.locator("#screen-evals.on").count() === 1 && await page.locator('.side [data-nav="evals"].on').count() === 1);
   const setOptions = await page.locator("#eval-set option").allInnerTexts();
   check("evals: the two sets that come with the app", setOptions.some((t) => t.startsWith("Maths word problems · 200 tests")) && setOptions.some((t) => t.startsWith("Python functions · 50 tests")), setOptions.join(" | "));
   check("evals: nothing run yet says so", (await page.locator("#evals-box").innerText()).includes("No runs yet"));
@@ -60,8 +59,8 @@ const until = async (fn, ms) => { const end = Date.now() + (ms || 15000); for (;
   await post(ENG + "/_fake/script", replies(6));
   const second = (await post(BASE + "/api/evals", { action: "run", set: "maths", model: "fake-model", limit: 10 })).runs[0].id;
   await until(async () => (await get("/api/evals/run?id=" + second)).run.state === "done");
-  await page.click('[data-group="models"]'); await sleep(600);
-  check("sidebar: Models comes back to Evals, the tab used last", await page.locator("#screen-evals.on").count() === 1);
+  await page.click('[data-nav="evals"]'); await sleep(600);
+  check("sidebar: Evals opens directly in one click", await page.locator("#screen-evals.on").count() === 1 && await page.locator('.side [data-nav="evals"].on').count() === 1);
   const newest = page.locator('.eval-run[data-id="' + second + '"]');
   await newest.locator(".h").click(); await sleep(700);
   await newest.locator("#eval-against").selectOption({ index: 1 }); await sleep(900);
