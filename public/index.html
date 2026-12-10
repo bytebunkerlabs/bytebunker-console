@@ -141,10 +141,12 @@
         <div class="composer">
           <div id="active-skills" class="active-skills" hidden></div>
           <div id="attach-chips" class="attach-chips" hidden></div>
+          <div id="composer-picker" class="composer-picker card" hidden></div>
           <div class="composer-box" id="composer-box">
             <button class="attach-btn" id="attach-btn" title="Attach files or images (or drop / paste them)" type="button"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10.6 5.4 6.2 9.8a1.6 1.6 0 0 0 2.3 2.3l4.6-4.6a3 3 0 0 0-4.3-4.3L4 7.9a4.2 4.2 0 0 0 6 6l3-3"/></svg></button>
+            <button class="attach-btn tools-pick-btn" id="composer-tools-btn" title="Tools, skills &amp; workflow templates for this chat (zero context bloat)" type="button"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 5.2h11M2.5 10.8h11"/><circle cx="5.5" cy="5.2" r="1.5" fill="var(--surface)"/><circle cx="10.5" cy="10.8" r="1.5" fill="var(--surface)"/></svg></button>
             <input type="file" id="attach-input" multiple hidden>
-            <textarea id="input" rows="1" placeholder="Ask the rack something… (drop files or paste images here)"></textarea>
+            <textarea id="input" rows="1" placeholder="Ask the rack something… (drop files, paste images, or click sliders for tools &amp; templates)"></textarea>
             <button class="send-btn" id="send-btn" title="Send"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12.8V3.5M4.2 7.2 8 3.4l3.8 3.8"/></svg></button>
           </div>
           <div class="serving-line mono"><span id="serving-line">connecting…</span></div>
@@ -336,7 +338,11 @@
     </section>
 
     <section class="screen" id="screen-models">
-      <header><h1>Models</h1><span class="sub" id="models-sub">OpenAI-compatible upstream</span></header>
+      <header><h1>Models</h1><span class="sub" id="models-sub">OpenAI-compatible upstream</span><div class="grow"></div>
+        <button type="button" class="ghost-btn" data-goto="gateways">Gateways</button>
+        <button type="button" class="ghost-btn" data-goto="evals">Run eval</button>
+        <button type="button" class="solid-btn" data-goto="recipes">Deploy model</button>
+      </header>
       <div class="scroll" style="display:flex;flex-direction:column;gap:22px">
         <div style="display:flex;flex-direction:column;gap:9px">
           <span class="kv-label" style="font-weight:500">Loaded</span>
@@ -358,7 +364,8 @@
       <header>
         <h1>Cluster</h1><span class="sub" id="cluster-sub">—</span><div class="grow"></div>
         <span class="live mono" style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)" id="cluster-poll"><span class="dot"></span>—</span>
-        <button class="ghost-btn" id="cluster-monitors-btn" type="button" style="margin-left:12px">Monitors</button>
+        <button class="ghost-btn" data-goto="health" type="button" style="margin-left:8px">Health &amp; alerts</button>
+        <button class="ghost-btn" id="cluster-monitors-btn" type="button">Monitors</button>
       </header>
       <div class="scroll">
         <div id="cluster-monitors" hidden></div>
@@ -384,6 +391,7 @@
     <!-- Scheduled jobs -->
     <section class="screen" id="screen-jobs">
       <header><h1>Jobs</h1><span class="sub">Prompts and workflows that run on a schedule · <span id="jobs-sub">—</span></span><div class="grow"></div>
+        <button type="button" class="ghost-btn" data-goto="workflows">Templates</button>
         <button type="button" class="solid-btn" id="jobs-header-new">＋ New job</button>
       </header>
       <div class="scroll agents-grid">
@@ -395,6 +403,7 @@
     <!-- Workflows -->
     <section class="screen" id="screen-workflows">
       <header><h1>Workflows</h1><span class="sub">Saved prompts with blanks to fill · <span id="workflows-sub">—</span></span><div class="grow"></div>
+        <button type="button" class="ghost-btn" data-goto="jobs">Schedules</button>
         <button type="button" class="solid-btn" id="wf-header-new">＋ New workflow</button>
       </header>
       <div class="scroll agents-grid">
@@ -419,7 +428,9 @@
     </section>
 
     <section class="screen" id="screen-usage">
-      <header><h1>Usage</h1><span class="sub">Last 14 days of what went through ByteBunker · an engine's own totals, whoever called it, are on Cluster</span></header>
+      <header><h1>Usage</h1><span class="sub">Last 14 days of what went through ByteBunker · an engine's own totals, whoever called it, are on Cluster</span><div class="grow"></div>
+        <button type="button" class="ghost-btn" data-goto="traces">Call &amp; tool traces</button>
+      </header>
       <div class="scroll" style="display:flex;flex-direction:column;gap:14px" id="usage-box"></div>
     </section>
     <!-- Evals -->
@@ -433,6 +444,7 @@
     <!-- Traces -->
     <section class="screen" id="screen-traces">
       <header><h1>Traces</h1><span class="sub">Every model call and tool run, as it was sent and as it came back · <span id="traces-count">—</span></span><div class="grow"></div>
+        <button type="button" class="ghost-btn" data-goto="usage">14-day usage</button>
         <button type="button" class="ghost-btn" id="traces-refresh" title="Read the log again">Refresh</button></header>
       <div class="filter-toolbar audit-bar traces-bar">
         <div class="btn-group" id="traces-kinds"></div>
@@ -449,7 +461,9 @@
     </section>
     <!-- Health -->
     <section class="screen" id="screen-health">
-      <header><h1>Health</h1><span class="sub">What every engine and machine did, kept for a month · <span id="health-sub">—</span></span></header>
+      <header><h1>Health</h1><span class="sub">What every engine and machine did, kept for a month · <span id="health-sub">—</span></span><div class="grow"></div>
+        <button type="button" class="ghost-btn" data-goto="cluster">Live rack</button>
+      </header>
       <div class="scroll" id="health-box"></div>
     </section>
     <!-- Audit log -->

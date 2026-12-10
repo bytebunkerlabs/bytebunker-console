@@ -455,3 +455,22 @@ This changelog records **every change** currently on branch `feat/setup-and-secu
   - Raised resting opacity of row actions (`.trow .ren`, `.trow .del`, `.user-acts`) from `0` to `0.45` (`1.0` on hover/focus) so rename, delete, edit, and fork actions are discoverable without hover-hunting.
 - **Playwright UI Suite Updates (`tests/ui/{journeys,traces,health,evals,app,hidden}.js`)**:
   - Updated navigation assertions from the removed 2-step `[data-group]` / `#group-*` bars to direct 1-click `[data-nav]` sidebar buttons and `[data-nav="health"].alerting`.
+
+---
+
+## Part 10 — Zero-Bloat Tool Routing, `role:decision`, Native HTTP/SSE MCP, CLI/Docker Wrapping & Scoped Lab Workspaces
+
+### 10.1 Zero-Bloat Tool Router & `role:decision` Compatibility (`tool_router.py`, `runner.py`, `server.py`, `desktop/app.py`)
+- **Sandboxed Bash by Default**: Enabled the built-in sandboxed `terminal` MCP server (`mcp_terminal.py`, isolated by macOS Seatbelt / Linux bubblewrap per chat's `Local / Web / Full` access mode) by default on fresh installs, and kept it loaded as the baseline tool in `tool_router.select_turn_tools()`.
+- **Zero-Bloat Selection + Mid-Turn Progressive Loading (`bb__use_tools`)**:
+  - When configured MCP servers exceed the lean prompt budget, `Runner` loads only sandboxed Bash, project/chat-pinned packs, attached skills' `tools:` patterns, prior-turn used packs, and intent-matched packs, plus a single ~90-token `bb__use_tools` meta-tool listing unloaded packs so the model can hot-load any pack (e.g. `burp`, `playwright`) mid-turn on demand.
+- **Decision-Model Ready (`roles.decision`)**:
+  - Added `"decision"` to `ROLES` (`Settings > Models & chats > Roles`) and `ModelDecisionRouter` in `tool_router.py`. Works out of the box with `HeuristicDecisionRouter` when unset, and seamlessly delegates tool/skill selection to a small local router model when `roles.decision` is configured.
+
+### 10.2 Native Offline HTTP/SSE MCP & 1-Click CLI/Docker Tool Wrapper (`mcp.py`, `mcp_cli_wrap.py`, `server.py`, `public/console.js`)
+- **Native `HttpMCPServer` (`mcp.py`)**: Speaks both MCP Streamable HTTP (`POST`) and Burp Suite's HTTP+SSE (`GET /sse` -> `event: endpoint` + `POST`) in pure Python stdlib with zero Node/`npx` bridge required.
+- **Built-in `mcp_cli_wrap.py` (`LAUNCHABLE_BUILTINS`)**: Wraps any local CLI binary or Docker command (e.g. `artex`, `docker run --rm mylab/artex`) as a `shell=False` structured MCP server (`<name>__run` and `<name>__help`), configurable from a new 3-mode **Add custom tool or MCP server** card (`CLI / Docker tool | HTTP / SSE URL | Stdio MCP`) with per-server `On-demand` toggles.
+
+### 10.3 Scoped Lab Projects, Inline Playground Tool/Template Picker & Workflow Scheduling (`lab_scope.py`, `server.py`, `public/index.html`, `public/console.js`)
+- **Project Lab Target Guardrails (`lab_scope.py`)**: Projects can now pin specific MCP/CLI packs (`mcp_servers`), auto-attach `skills`, and enforce `allowed_targets` (IPs, CIDRs like `10.10.0.0/16`, `localhost`, and `*.lab.local` wildcards). Out-of-scope targets in tool arguments (including Burp's `targetHostname`, URLs, and CLI commands) are blocked server-side before execution and recorded in the hash-chained `Audit log` (`project.scope_blocked`).
+- **Inline Playground Picker & Connected Workflows/Jobs**: Added `#composer-tools-btn` + `#composer-picker` right inside the Playground composer to pin tool packs, enable default sandboxed Bash, toggle skills, or insert `/workflow` templates in 1 click, plus `Schedule…` on Workflow cards and a `Workflow template` selector in `New job`.

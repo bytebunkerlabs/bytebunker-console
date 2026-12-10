@@ -30,7 +30,8 @@ datas = [
 # servers by --mcp: name them so the analysis bundles them and their imports
 hidden = ["server", "version", "instance", "paths", "commands", "bb", "approvals", "workspace", "events", "runs", "sessions", "upstream", "runner", "model_facts",
           "gateways", "monitors", "racks", "rackcopy", "machines", "jobs", "agents", "skills", "traces", "evals", "health",
-          "mcp", "mcp_catalog", "mcp_jobs", "mcp_terminal", "cmdbox", "updater", "changelog", "audit", "vault",
+          "mcp", "mcp_catalog", "mcp_jobs", "mcp_terminal", "mcp_cli_wrap", "tool_router", "lab_scope",
+          "cmdbox", "updater", "changelog", "audit", "vault",
           "setup_flow", "configstore", "gateway_api", "otlp",
           # persistent agents: the store, the rules, the dispatcher, the router and the channels
           "agentstore", "rules", "dispatch", "router", "channels", "channels.telegram", "channels.mail",

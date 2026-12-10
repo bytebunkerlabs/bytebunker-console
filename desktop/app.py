@@ -76,9 +76,8 @@ def first_run_config(home):
     rack-specific from the server's own defaults survives this."""
     ws = os.path.join(home, "workspace")
     servers = {"jobs": {"command": "python3", "args": ["mcp_jobs.py"], "env": {}, "enabled": True},
-               # a shell for the model on your own machine (PowerShell on Windows):
-               # present, off until you turn it on
-               "terminal": {"command": "python3", "args": ["mcp_terminal.py", ws], "env": {}, "enabled": False}}
+               # sandboxed shell by default (Seatbelt on macOS, bubblewrap on Linux; per-chat Local/Web/Full chip)
+               "terminal": {"command": "python3", "args": ["mcp_terminal.py", ws], "env": {}, "enabled": True}}
     try:
         user = getpass.getuser()
     except Exception:   # noqa: BLE001
@@ -297,6 +296,8 @@ def run_mcp(args):
         import mcp_terminal as mod
     elif script == "mcp_jobs.py":
         import mcp_jobs as mod
+    elif script == "mcp_cli_wrap.py":
+        import mcp_cli_wrap as mod
     else:
         sys.stderr.write("unknown built-in MCP server: %s\n" % script)
         return 2

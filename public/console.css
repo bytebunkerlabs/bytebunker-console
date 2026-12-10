@@ -269,7 +269,21 @@ main{flex:1;min-width:0;display:flex;flex-direction:column;overflow:hidden}
 .composer-box textarea{flex:1;min-width:0;padding:7px 0;font-size:15px;line-height:1.5;max-height:260px;overflow-y:auto}
 .composer-box.drop{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 25%,transparent)}
 .attach-btn{width:30px;height:30px;flex:0 0 30px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:var(--muted);align-self:flex-end;margin-bottom:2px}
-.attach-btn:hover{background:var(--hover);color:var(--fg)}
+.attach-btn:hover,.attach-btn.on{background:var(--hover);color:var(--fg)}
+.attach-btn.has-active{color:var(--accent);background:color-mix(in srgb,var(--accent) 13%,transparent)}
+.composer{position:relative}
+.composer-picker{padding:12px 14px;gap:11px;border-radius:14px;box-shadow:0 8px 28px rgba(0,0,0,.12);margin-bottom:2px}
+.picker-sec{display:flex;flex-direction:column;gap:6px}
+.picker-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--faint);font-weight:600}
+.picker-pills{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.picker-pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;border:1px solid var(--border);background:var(--bg);font-size:12px;color:var(--muted);cursor:pointer}
+.picker-pill:hover{border-color:var(--muted);color:var(--fg)}
+.picker-pill.on{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 12%,var(--surface));color:var(--fg);font-weight:600}
+.picker-pill .st-dot{width:6px;height:6px;border-radius:50%;background:var(--faint);flex:0 0 6px}
+.picker-pill .st-dot.ok{background:var(--ok)}
+.picker-pill .st-dot.err{background:var(--err)}
+.scope-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;border:1px solid color-mix(in srgb,var(--ok) 45%,var(--border));background:color-mix(in srgb,var(--ok) 10%,transparent);color:var(--ok);font-size:11px;font-family:var(--mono)}
+.as-chip.tool-pack{border-color:var(--fg);color:var(--fg);background:var(--chip)}
 .attach-chips{display:flex;flex-wrap:wrap;gap:6px;padding:0 4px}
 .attach-chip{display:flex;align-items:center;gap:7px;padding:4px 8px 4px 6px;border:1px solid var(--border);border-radius:9px;background:var(--surface);font-size:12px;max-width:100%}
 .attach-chip img{width:28px;height:28px;object-fit:cover;border-radius:5px}

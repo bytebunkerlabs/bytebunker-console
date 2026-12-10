@@ -190,6 +190,10 @@
     toolsOn: true,          // send them to the model?
     skills: [],             // skill catalog summaries from /api/skills
     activeSkills: [],       // skills attached to the current chat (names)
+    activeMcpPacks: [],     // MCP / CLI tool packs explicitly pinned to the current chat
+    mcpStatus: {},          // server name -> {state, tools, error}
+    mcpConfig: {},          // server name -> masked config
+    pendingScheduleWorkflow: null,
     skillBodies: {},        // name -> body, fetched lazily and cached
     plugins: [],            // plugin list from /api/plugins
     agentDetail: null,      // {kind:"run"|"slave", id} shown in the right-hand pane
@@ -243,6 +247,7 @@
     if (s === "video") vidRefresh();
   }
   document.querySelectorAll("[data-nav]").forEach((b) => (b.onclick = () => go(b.dataset.nav)));
+  document.querySelectorAll("[data-goto]").forEach((b) => (b.onclick = () => go(b.dataset.goto)));
   setTimeout(() => healthBadge(), 1500);              // an alert that fired while the app was closed shows at once
 
   // the side panel: open in any window the app can be (960 px and up) unless you closed it; remembered
@@ -1315,6 +1320,7 @@
   function traceHeaders(bot) {
     const h = { "Content-Type": "application/json" };
     if (state.session) h["X-BB-Session"] = state.session;
+    if (state.project) h["X-BB-Project"] = state.project;
     h["X-BB-Access"] = state.access || "local";
     if (bot && bot.turn) h["X-BB-Turn"] = bot.turn;
     if (bot && bot.kind === "compress") h["X-BB-Purpose"] = "compress";
@@ -1322,8 +1328,14 @@
   }
 
   function toolDefs(caps) {
-    return (caps.tools && state.toolsOn && state.tools.length)
-      ? state.tools.map((t) => t.def) : null;
+    if (!caps.tools || !state.toolsOn || !state.tools.length) return null;
+    if (!state.activeMcpPacks.length) return state.tools.map((t) => t.def);
+    const keep = new Set(state.activeMcpPacks);
+    return state.tools.filter((t) => {
+      const srv = (t.name || "").split("__")[0];
+      const isTerm = /(^|[\\/])mcp_terminal\.py$/.test(((state.mcpConfig[srv] || {}).args || [])[0] || "");
+      return keep.has(srv) || isTerm;
+    }).map((t) => t.def);
   }
 
   // Where the prompt has to stay for the chat to keep going: room under the
@@ -1870,7 +1882,9 @@
     return {
       text, model: state.model, effort: ABSTRACT_EFFORT[P.effort], params,
       attachments: atts.map((a) => { const o = Object.assign({}, a); delete o.dataURL; delete o.status; return o; }),
-      system: P.sys, skills: state.activeSkills.slice(), tools: state.toolsOn, max_hops: Math.max(1, P.maxHops | 0),
+      system: P.sys, skills: state.activeSkills.slice(),
+      mcp_servers: state.activeMcpPacks.length ? state.activeMcpPacks.slice() : undefined,
+      tools: state.toolsOn, max_hops: Math.max(1, P.maxHops | 0),
       auto_compress: P.autoCompress, interactive: true, project: state.project || undefined,
       access: state.access || "local",
     };
@@ -2752,6 +2766,11 @@
       if (full.defs) state.tools = full.defs.map((def) => ({ name: def.function.name, description: def.function.description, def: def }));
     } catch (e) {}
     renderServers(d.servers || {}, d.config || {});
+    state.mcpStatus = d.servers || {};
+    state.mcpConfig = d.config || {};
+    state.activeMcpPacks = state.activeMcpPacks.filter((n) => state.mcpConfig[n] && state.mcpConfig[n].enabled !== false);
+    renderActiveSkills();
+    if ($("composer-picker") && !$("composer-picker").hidden) renderComposerPicker();
     $("tools-count").textContent = state.tools.length
       ? plural(state.tools.length, "tool") + " available" : "no tools";
     $("tools-switch").classList.toggle("on", state.toolsOn);
@@ -2793,26 +2812,178 @@
     renderActiveSkills();
   }
 
+  function toggleMcpPack(name, on) {
+    const set = new Set(state.activeMcpPacks);
+    if (on) set.add(name); else set.delete(name);
+    state.activeMcpPacks = [...set];
+    renderActiveSkills();
+    if ($("composer-picker") && !$("composer-picker").hidden) renderComposerPicker();
+  }
+
   function renderActiveSkills() {
     const box = $("active-skills");
     if (!box) return;
     box.textContent = "";
-    if (!state.activeSkills.length) { box.hidden = true; return; }
+    const btn = $("composer-tools-btn");
+    if (btn) btn.classList.toggle("has-active", !!(state.activeSkills.length || state.activeMcpPacks.length));
+    if (!state.activeSkills.length && !state.activeMcpPacks.length) { box.hidden = true; return; }
     box.hidden = false;
-    const lab = document.createElement("span");
-    lab.className = "as-label";
-    lab.textContent = "skills";
-    box.appendChild(lab);
-    for (const name of state.activeSkills) {
-      const chip = document.createElement("button");
-      chip.type = "button";
-      chip.className = "as-chip";
-      chip.innerHTML = '<span></span><span class="x">\u2715</span>';
-      chip.querySelector("span").textContent = name;
-      chip.title = "Detach " + name;
-      chip.onclick = () => toggleSkill(name, false);
-      box.appendChild(chip);
+    if (state.activeMcpPacks.length) {
+      const tlab = document.createElement("span");
+      tlab.className = "as-label";
+      tlab.textContent = "pinned tools";
+      box.appendChild(tlab);
+      for (const srv of state.activeMcpPacks) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "as-chip tool-pack";
+        chip.innerHTML = '<span></span><span class="x">\u2715</span>';
+        chip.querySelector("span").textContent = srv;
+        chip.title = "Unpin tool pack " + srv + " (smart router still loads it on demand)";
+        chip.onclick = () => toggleMcpPack(srv, false);
+        box.appendChild(chip);
+      }
     }
+    if (state.activeSkills.length) {
+      const lab = document.createElement("span");
+      lab.className = "as-label";
+      lab.textContent = "skills";
+      box.appendChild(lab);
+      for (const name of state.activeSkills) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "as-chip";
+        chip.innerHTML = '<span></span><span class="x">\u2715</span>';
+        chip.querySelector("span").textContent = name;
+        chip.title = "Detach " + name;
+        chip.onclick = () => toggleSkill(name, false);
+        box.appendChild(chip);
+      }
+    }
+    if ($("composer-picker") && !$("composer-picker").hidden) renderComposerPicker();
+  }
+
+  async function renderComposerPicker() {
+    const box = $("composer-picker");
+    if (!box) return;
+    let wfs = {};
+    try { wfs = ((await (await fetch("/api/workflows")).json()).workflows) || {}; } catch (e) {}
+    box.textContent = "";
+
+    // 1. Tool packs & Default Sandboxed Bash
+    const tSec = document.createElement("div"); tSec.className = "picker-sec";
+    const tHead = document.createElement("div"); tHead.className = "picker-head";
+    const routingMode = (state.cfg && state.cfg.tool_routing) || "smart";
+    tHead.innerHTML = '<span>Tool packs · ' + (routingMode === "smart" ? "smart zero-bloat routing" : "all tools sent") + '</span>';
+    const manageTools = document.createElement("button"); manageTools.type = "button"; manageTools.className = "linky"; manageTools.textContent = "Add CLI / Burp / MCP →";
+    manageTools.onclick = () => { box.hidden = true; go("mcp"); };
+    tHead.appendChild(manageTools); tSec.appendChild(tHead);
+
+    const tPills = document.createElement("div"); tPills.className = "picker-pills";
+    const srvNames = Object.keys(Object.assign({}, state.mcpConfig, state.mcpStatus)).filter((n) => !n.startsWith("_"));
+    const termSrv = srvNames.find((n) => /(^|[\\/])mcp_terminal\.py$/.test(((state.mcpConfig[n] || {}).args || [])[0] || ""));
+    const termEnabled = termSrv && (state.mcpConfig[termSrv] || {}).enabled !== false;
+    if (!termEnabled) {
+      const enBash = document.createElement("button"); enBash.type = "button"; enBash.className = "picker-pill";
+      enBash.textContent = "＋ Enable default Bash (sandboxed)";
+      enBash.onclick = async () => {
+        enBash.disabled = true; enBash.textContent = "Enabling…";
+        try { await mcpPost({ action: "catalog_add", id: "terminal", name: "terminal", params: {} }); await loadTools(); }
+        catch (e) { showNotice(e.message); }
+        renderComposerPicker();
+      };
+      tPills.appendChild(enBash);
+    } else {
+      const bBadge = document.createElement("span"); bBadge.className = "picker-pill on"; bBadge.style.cursor = "default";
+      bBadge.innerHTML = '<span class="st-dot ok"></span><span>Bash (sandboxed · default)</span>';
+      tPills.appendChild(bBadge);
+    }
+    for (const srv of srvNames) {
+      if (srv === termSrv) continue;
+      const cfg = state.mcpConfig[srv] || {};
+      if (cfg.enabled === false) continue;
+      const st = state.mcpStatus[srv] || {};
+      const pinned = state.activeMcpPacks.includes(srv);
+      const p = document.createElement("button"); p.type = "button"; p.className = "picker-pill" + (pinned ? " on" : "");
+      const dot = document.createElement("span"); dot.className = "st-dot" + (st.state === "ready" ? " ok" : st.state === "error" ? " err" : "");
+      const lbl = document.createElement("span"); lbl.textContent = srv + (st.tools ? " (" + st.tools + ")" : "");
+      p.title = pinned ? "Pinned to this chat — click to unpin" : "Pin " + srv + " tools to every hop of this chat";
+      p.append(dot, lbl);
+      p.onclick = () => toggleMcpPack(srv, !pinned);
+      tPills.appendChild(p);
+    }
+    tSec.appendChild(tPills);
+    box.appendChild(tSec);
+
+    // 2. Skills
+    const sSec = document.createElement("div"); sSec.className = "picker-sec";
+    const sHead = document.createElement("div"); sHead.className = "picker-head";
+    sHead.innerHTML = "<span>Skills</span>";
+    const manageSkills = document.createElement("button"); manageSkills.type = "button"; manageSkills.className = "linky"; manageSkills.textContent = "Manage skills →";
+    manageSkills.onclick = () => { box.hidden = true; go("skills"); };
+    sHead.appendChild(manageSkills); sSec.appendChild(sHead);
+    const sPills = document.createElement("div"); sPills.className = "picker-pills";
+    if (!state.skills.length) {
+      const h = document.createElement("span"); h.className = "hint"; h.textContent = "No skills installed yet.";
+      sPills.appendChild(h);
+    } else {
+      for (const sk of state.skills) {
+        const on = state.activeSkills.includes(sk.name);
+        const p = document.createElement("button"); p.type = "button"; p.className = "picker-pill" + (on ? " on" : "");
+        p.textContent = sk.name;
+        p.title = sk.description || "";
+        p.onclick = () => toggleSkill(sk.name, !on);
+        sPills.appendChild(p);
+      }
+    }
+    sSec.appendChild(sPills);
+    box.appendChild(sSec);
+
+    // 3. Workflow templates
+    const wfNames = Object.keys(wfs).sort();
+    if (wfNames.length) {
+      const wSec = document.createElement("div"); wSec.className = "picker-sec";
+      const wHead = document.createElement("div"); wHead.className = "picker-head";
+      wHead.innerHTML = "<span>Insert template</span>";
+      const manageWf = document.createElement("button"); manageWf.type = "button"; manageWf.className = "linky"; manageWf.textContent = "All templates →";
+      manageWf.onclick = () => { box.hidden = true; go("workflows"); };
+      wHead.appendChild(manageWf); wSec.appendChild(wHead);
+      const wPills = document.createElement("div"); wPills.className = "picker-pills";
+      for (const n of wfNames) {
+        const p = document.createElement("button"); p.type = "button"; p.className = "picker-pill mono";
+        p.textContent = "/" + n;
+        p.title = wfs[n].description || (wfs[n].prompt || "").slice(0, 140);
+        p.onclick = () => {
+          $("input").value = wfs[n].prompt || "";
+          autosizeInput();
+          box.hidden = true;
+          $("input").focus();
+        };
+        wPills.appendChild(p);
+      }
+      wSec.appendChild(wPills);
+      box.appendChild(wSec);
+    }
+  }
+  if ($("composer-tools-btn")) {
+    $("composer-tools-btn").onclick = async (e) => {
+      e.stopPropagation();
+      const box = $("composer-picker");
+      if (!box) return;
+      box.hidden = !box.hidden;
+      $("composer-tools-btn").classList.toggle("on", !box.hidden);
+      if (!box.hidden) {
+        if (!state.tools.length) await loadTools();
+        renderComposerPicker();
+      }
+    };
+    document.addEventListener("click", (e) => {
+      const box = $("composer-picker");
+      if (box && !box.hidden && !box.contains(e.target) && e.target !== $("composer-tools-btn") && !$("composer-tools-btn").contains(e.target)) {
+        box.hidden = true;
+        $("composer-tools-btn").classList.remove("on");
+      }
+    });
   }
 
   function formRow(label, el) {
@@ -3256,8 +3427,14 @@
     srow.appendChild(save); srow.appendChild(note); rt.appendChild(srow);
     // roles: what each kind of work runs on; role:fast anywhere a model goes
     const rc = card("Roles", "what each kind of work runs on: role:fast in a profile, a workflow, a job or bb -m. The court's master runs on big, its thinking roles on thinking, its minions on fast (a worker with an older harness keeps its own)");
-    const roleHelp = { big: "the strongest model, for hard questions", fast: "a quick one, for small steps", vision: "one that reads images", thinking: "one that reasons before it answers" };
-    for (const role of ["big", "fast", "vision", "thinking"]) {
+    const roleHelp = {
+      big: "the strongest model, for hard questions",
+      fast: "a quick one, for small steps",
+      vision: "one that reads images",
+      thinking: "one that reasons before it answers",
+      decision: "optional small fast router model that picks relevant tools & skills per turn (uses built-in zero-bloat matcher when unset)",
+    };
+    for (const role of ["big", "fast", "vision", "thinking", "decision"]) {
       const sel = document.createElement("select"); sel.className = "text-input";
       const o0 = document.createElement("option"); o0.value = ""; o0.textContent = "(none)"; sel.appendChild(o0);
       const cur = (d.roles || {})[role] || "";
@@ -3288,7 +3465,7 @@
       const mt = inputEl("max tokens: empty is Auto"); mt.type = "number"; mt.value = (p.params || {}).max_tokens || "";
       const md = document.createElement("select"); md.className = "text-input";
       const m0 = document.createElement("option"); m0.value = ""; m0.textContent = "(whatever is picked)"; md.appendChild(m0);
-      for (const r of ["big", "fast", "vision", "thinking"]) { const o = document.createElement("option"); o.value = "role:" + r; o.textContent = "role: " + r + ((d.roles || {})[r] ? " (" + d.roles[r] + ")" : " (not set)"); md.appendChild(o); }
+      for (const r of ["big", "fast", "vision", "thinking", "decision"]) { const o = document.createElement("option"); o.value = "role:" + r; o.textContent = "role: " + r + ((d.roles || {})[r] ? " (" + d.roles[r] + ")" : " (not set)"); md.appendChild(o); }
       for (const id of state.models || []) { const o = document.createElement("option"); o.value = id; o.textContent = id; md.appendChild(o); }
       md.value = p.model || "";
       const sy = textareaEl("standing instructions (optional)", 3); sy.value = p.system || "";
@@ -3338,6 +3515,15 @@
       await refreshConfig();
     };
     ce.appendChild(cl);
+    const trl = document.createElement("label"); trl.style.cssText = "display:flex;gap:8px;align-items:flex-start;font-size:12.5px;color:var(--muted)";
+    const trx = document.createElement("input"); trx.type = "checkbox"; trx.id = "smart-tool-routing"; trx.checked = (d.tool_routing || "smart") !== "all";
+    trl.appendChild(trx);
+    trl.appendChild(document.createTextNode("Zero-bloat smart tool routing: keep prompts fast by loading sandboxed Bash + pinned/relevant tools and an on-demand loader (bb__use_tools) instead of sending every MCP schema on every turn. Uses role:decision when set."));
+    trx.onchange = async () => {
+      try { await fetch("/api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tool_routing: trx.checked ? "smart" : "all" }) }); } catch (e) {}
+      await refreshConfig();
+    };
+    ce.appendChild(trl);
     // the terminal: bb runs on this same server; its chats show up in Sessions
     const cli = card("Command line", "bb: chat, agents and jobs from a terminal, on this same server");
     const crow = document.createElement("div"); crow.style.cssText = "display:flex;gap:10px;align-items:center;flex-wrap:wrap";
@@ -4072,6 +4258,13 @@
     head.appendChild(tgl); card.appendChild(head);
     const form = document.createElement("div"); form.hidden = !existing; form.style.cssText = "display:flex;flex-direction:column;gap:8px";
     const name = inputEl("name"); name.value = j.name || "";
+    const wfSel = document.createElement("select"); wfSel.className = "text-input";
+    const wf0 = document.createElement("option"); wf0.value = ""; wf0.textContent = "(custom prompt below)"; wfSel.appendChild(wf0);
+    for (const wn of Object.keys(state.workflowsCache || {}).sort()) {
+      const o = document.createElement("option"); o.value = wn; o.textContent = wn + ((state.workflowsCache[wn] || {}).description ? " · " + state.workflowsCache[wn].description : "");
+      wfSel.appendChild(o);
+    }
+    wfSel.value = j.workflow || "";
     const kind = document.createElement("select"); kind.className = "text-input";
     for (const [v, l] of [["chat", "chat: one prompt, with tools and skills"]].concat(goalJob ? [["agent", j.agent ? "agent: wakes " + j.agent : "agent: a goal for the agents"]] : [])) { const o = document.createElement("option"); o.value = v; o.textContent = l; kind.appendChild(o); }
     kind.value = goalJob ? "agent" : "chat";
@@ -4082,7 +4275,7 @@
     const every = inputEl("minutes"); every.type = "number"; every.min = "1"; every.value = (j.schedule || {}).every_min || 60;
     const prompt = textareaEl("What should the model do each time? Be concrete: what to look at, what to produce, where to write it.", 5); prompt.value = j.prompt || "";
     const model = document.createElement("select"); model.className = "text-input";
-    for (const r of ["fast", "big", "thinking", "vision"]) { const o = document.createElement("option"); o.value = "role:" + r; o.textContent = "role: " + r + (((state.cfg || {}).roles || {})[r] ? " (" + state.cfg.roles[r] + ")" : " (not set)"); model.appendChild(o); }
+    for (const r of ["fast", "big", "thinking", "vision", "decision"]) { const o = document.createElement("option"); o.value = "role:" + r; o.textContent = "role: " + r + (((state.cfg || {}).roles || {})[r] ? " (" + state.cfg.roles[r] + ")" : " (not set)"); model.appendChild(o); }
     for (const m of (state.models || [])) { const o = document.createElement("option"); o.value = m.id || m; o.textContent = m.id || m; model.appendChild(o); }
     model.value = j.model || state.model || "";
     const tools = document.createElement("input"); tools.type = "checkbox"; tools.checked = j.tools !== false;
@@ -4090,17 +4283,28 @@
     const skills = inputEl("skills to attach, comma-separated (optional): web-research, cve-lookup"); skills.value = (j.skills || []).join(", ");
     const sys = textareaEl("standing instructions for this job (optional)", 2); sys.value = j.system || "";
     const hops = inputEl("max tool hops"); hops.type = "number"; hops.min = "1"; hops.max = "30"; hops.value = j.max_hops || 12;
+    const promptRow = formRow(kind.value === "chat" ? "prompt" : "goal", prompt);
     const chatOnly = [formRow("model", model), toolsRow, formRow("skills", skills), formRow("instructions", sys), formRow("max tool hops", hops)];
     const cronRow = formRow("cron", cron), everyRow = formRow("every (minutes)", every);
-    const sync = () => { const c = kind.value === "chat"; chatOnly.forEach((e) => e.hidden = !c); cronRow.hidden = skind.value !== "cron"; everyRow.hidden = skind.value !== "interval"; prompt.placeholder = c ? "What should the model do each time? Be concrete: what to look at, what to produce, where to write it." : "The goal for the agents, as you would type it on the Agents screen."; };
-    kind.onchange = sync; skind.onchange = sync;
+    const sync = () => {
+      const c = kind.value === "chat";
+      const hasWf = !!wfSel.value;
+      promptRow.hidden = hasWf;
+      chatOnly.forEach((e) => (e.hidden = !c));
+      cronRow.hidden = skind.value !== "cron";
+      everyRow.hidden = skind.value !== "interval";
+      if (hasWf && !name.value.trim()) name.value = wfSel.value;
+      prompt.placeholder = c ? "What should the model do each time? Be concrete: what to look at, what to produce, where to write it." : "The goal for the agents, as you would type it on the Agents screen.";
+    };
+    kind.onchange = sync; skind.onchange = sync; wfSel.onchange = sync;
     const typeRow = formRow("type", kind); typeRow.hidden = !goalJob;
+    const wfRow = formRow("workflow template (optional)", wfSel); wfRow.hidden = goalJob || !Object.keys(state.workflowsCache || {}).length;
     const toCourt = document.createElement("div"); toCourt.className = "hint"; toCourt.id = "job-court-hint"; toCourt.hidden = goalJob;
     toCourt.appendChild(document.createTextNode("A goal for the agents on a schedule is a schedule of the Court. "));
     const toCourtBtn = document.createElement("button"); toCourtBtn.type = "button"; toCourtBtn.className = "linky"; toCourtBtn.textContent = "Open the Court's schedules";
     toCourtBtn.onclick = () => { go("agents"); agentsTab("agents"); openPA("court", "setup"); };
     toCourt.appendChild(toCourtBtn);
-    [formRow("name", name), typeRow, toCourt, formRow("schedule", skind), cronRow, everyRow, formRow(kind.value === "chat" ? "prompt" : "goal", prompt)].concat(chatOnly).forEach((e) => form.appendChild(e));
+    [formRow("name", name), wfRow, typeRow, toCourt, formRow("schedule", skind), cronRow, everyRow, promptRow].concat(chatOnly).forEach((e) => form.appendChild(e));
     sync();
     const row = document.createElement("div"); row.style.cssText = "display:flex;gap:10px;align-items:center;flex-wrap:wrap";
     const save = document.createElement("button"); save.type = "button"; save.className = "solid-btn"; save.textContent = existing ? "Save changes" : "Create job";
@@ -4109,7 +4313,7 @@
     tgl.onclick = () => { if (existing) { jobsDetail = "runs"; renderJobs(); } else { form.hidden = !form.hidden; } };
     save.onclick = async () => {
       save.disabled = true; note.textContent = "saving\u2026";
-      const job = { id: j.id, name: name.value.trim(), kind: kind.value, prompt: prompt.value, enabled: j.enabled !== false,
+      const job = { id: j.id, name: name.value.trim(), kind: kind.value, workflow: wfSel.value || "", prompt: wfSel.value ? "" : prompt.value, enabled: j.enabled !== false,
         schedule: skind.value === "cron" ? { kind: "cron", cron: cron.value.trim() } : { kind: "interval", every_min: parseInt(every.value, 10) || 60 },
         model: model.value, tools: tools.checked, skills: skills.value.split(",").map((x) => x.trim()).filter(Boolean), system: sys.value, max_hops: parseInt(hops.value, 10) || 12 };
       try {
@@ -4125,6 +4329,9 @@
   async function renderJobs(listOnly) {
     let d = { jobs: [], running: {} };
     try { d = await (await fetch("/api/jobs")).json(); } catch (e) { if (listOnly) return; }
+    if (!listOnly) {
+      try { state.workflowsCache = ((await (await fetch("/api/workflows")).json()).workflows) || {}; } catch (e) {}
+    }
     const running = d.running || {};
     const left = $("jobs-left");
     if (listOnly && left.querySelector(".job-new")) {
@@ -4132,6 +4339,14 @@
     } else {
       left.textContent = "";
       const f = jobForm(null); f.classList.add("job-new"); left.appendChild(f);
+      if (state.pendingScheduleWorkflow) {
+        const wn = state.pendingScheduleWorkflow;
+        state.pendingScheduleWorkflow = null;
+        const btn = f.querySelector(".skill-head button");
+        if (btn) btn.click();
+        const sel = f.querySelector("select");
+        if (sel) { sel.value = wn; sel.dispatchEvent(new Event("change")); }
+      }
     }
     if ($("jobs-header-new")) {
       $("jobs-header-new").onclick = () => {
@@ -4669,6 +4884,25 @@
     const where = document.createElement("div"); where.className = "mono"; where.style.cssText = "font-size:12px;color:var(--muted);word-break:break-all";
     where.textContent = p.folder ? "folder  " + p.folder : "no folder: bb joins it with -P \u201c" + p.name + "\u201d";
     card.appendChild(where);
+    if ((p.allowed_targets || []).length || (p.mcp_servers || []).length || (p.skills || []).length) {
+      const badges = document.createElement("div"); badges.style.cssText = "display:flex;gap:6px;flex-wrap:wrap;align-items:center";
+      if ((p.allowed_targets || []).length) {
+        const sp = document.createElement("span"); sp.className = "scope-pill";
+        sp.textContent = "lab scope: " + p.allowed_targets.join(", ");
+        badges.appendChild(sp);
+      }
+      if ((p.mcp_servers || []).length) {
+        const tp = document.createElement("span"); tp.className = "pill mono";
+        tp.textContent = "tools: " + p.mcp_servers.join(", ");
+        badges.appendChild(tp);
+      }
+      if ((p.skills || []).length) {
+        const skp = document.createElement("span"); skp.className = "pill mono";
+        skp.textContent = "skills: " + p.skills.join(", ");
+        badges.appendChild(skp);
+      }
+      card.appendChild(badges);
+    }
     if ((p.instructions || "").trim()) {
       const d = document.createElement("div"); d.className = "skill-desc";
       d.textContent = p.instructions.trim().slice(0, 240) + (p.instructions.trim().length > 240 ? "…" : "");
@@ -4733,7 +4967,15 @@
     const o0 = document.createElement("option"); o0.value = ""; o0.textContent = "(the default profile)"; prof.appendChild(o0);
     for (const k of Object.keys(state.profiles || {})) { const o = document.createElement("option"); o.value = k; o.textContent = k; prof.appendChild(o); }
     prof.value = p.profile || "";
-    [formRow("name", nm), formRow("folder", frow), formRow("instructions", instr), formRow("profile", prof)].forEach((e) => card.appendChild(e));
+    const mcpIn = inputEl("e.g. burp, artex (loaded only in this project — no global tool bloat)");
+    mcpIn.value = (p.mcp_servers || []).join(", ");
+    const skIn = inputEl("e.g. lab-audit, web-research (auto-attached in this project)");
+    skIn.value = (p.skills || []).join(", ");
+    const scopeIn = inputEl("e.g. 127.0.0.1, 10.10.0.0/16, 192.168.50.0/24, *.lab.local (leave empty for any target)");
+    scopeIn.value = (p.allowed_targets || []).join(", ");
+    [formRow("name", nm), formRow("folder", frow), formRow("instructions", instr), formRow("profile", prof),
+     formRow("pinned tool packs (MCP / CLI, optional)", mcpIn), formRow("attached skills (optional)", skIn),
+     formRow("allowed lab target scope (enforced before tool calls run, optional)", scopeIn)].forEach((e) => card.appendChild(e));
     const row = document.createElement("div"); row.style.cssText = "display:flex;gap:10px;align-items:center;flex-wrap:wrap";
     const save = document.createElement("button"); save.type = "button"; save.className = "solid-btn"; save.textContent = p.id ? "Save changes" : "Create project";
     const cancel = document.createElement("button"); cancel.type = "button"; cancel.className = "ghost-btn"; cancel.textContent = "Cancel";
@@ -4743,9 +4985,13 @@
     cancel.onclick = () => { host.textContent = ""; };
     save.onclick = async () => {
       save.disabled = true; note.textContent = "saving…";
+      const splitCsv = (v) => v.split(",").map((x) => x.trim()).filter(Boolean);
       try {
         const r = await fetch("/api/projects", { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "save", project: { id: p.id, name: nm.value.trim(), folder: folder.value.trim(), instructions: instr.value, profile: prof.value } }) });
+          body: JSON.stringify({ action: "save", project: {
+            id: p.id, name: nm.value.trim(), folder: folder.value.trim(), instructions: instr.value, profile: prof.value,
+            mcp_servers: splitCsv(mcpIn.value), skills: splitCsv(skIn.value), allowed_targets: splitCsv(scopeIn.value),
+          } }) });
         const d = await r.json();
         if (!r.ok || d.error) throw new Error(d.error || ("HTTP " + r.status));
         if (!p.id) setProject(d.id);
@@ -4834,6 +5080,7 @@
       const acts = document.createElement("div"); acts.style.cssText = "display:flex;gap:8px;flex-wrap:wrap";
       const mk = (label, cls, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = cls; b.textContent = label; b.onclick = (e) => { e.stopPropagation(); fn(); }; acts.appendChild(b); };
       mk("Run", "solid-btn", () => { wfSelected = n; wfDetail = "run"; showWorkflowRun(n, w); });
+      mk("Schedule…", "ghost-btn", () => { state.pendingScheduleWorkflow = n; go("jobs"); });
       mk("Edit", "ghost-btn", () => { wfSelected = n; wfDetail = "edit"; const pane = $("workflows-detail"); pane.textContent = ""; pane.appendChild(workflowForm(n, w)); });
       mk("Delete", "ghost-btn danger", async () => { if (!(await askConfirm("Delete workflow " + n + "? Jobs that run it will fail until you pick another.", { danger: true, okLabel: "Delete" }))) return; try { await wfPost({ action: "delete", name: n }); } catch (e) { showNotice(e.message); } renderWorkflows(); });
       card.appendChild(head); card.appendChild(desc); card.appendChild(acts);
@@ -4929,13 +5176,15 @@
       row.querySelector(".d").style.background = st.state === "ready" ? "var(--ok)" : st.state === "error" ? "var(--err)" : "var(--faint)";
       row.querySelector("b").textContent = name;
       const isTerminal = /(^|[\\/])mcp_terminal\.py$/.test((cfg.args || [])[0] || "");
-      row.querySelector(".s").textContent = !on ? (isTerminal ? "off \u00b7 gives the model a shell on this computer" : "off")
-        : st.state === "ready" ? plural(st.tools, "tool") : (st.state || "") + (st.error ? " \u00b7 " + st.error.slice(0, 160) : "");
-      row.querySelector(".cmd").textContent = (cfg.command || "") + " " + (cfg.args || []).join(" ");
+      row.querySelector(".s").textContent = (!on ? (isTerminal ? "off \u00b7 gives the model a shell on this computer" : "off")
+        : st.state === "ready" ? plural(st.tools, "tool") : (st.state || "") + (st.error ? " \u00b7 " + st.error.slice(0, 160) : ""))
+        + (cfg.on_demand ? " \u00b7 on-demand" : "");
+      row.querySelector(".cmd").textContent = cfg.url ? ("HTTP/SSE " + cfg.url) : cfg.cli_wrap ? ("CLI/Docker " + cfg.cli_wrap) : ((cfg.command || "") + " " + (cfg.args || []).join(" "));
       row.querySelector(".cmd").title = row.querySelector(".cmd").textContent;
       const acts = row.querySelector(".acts");
       const mk = (label, cls, fn) => { const b = document.createElement("button"); b.type = "button"; b.className = cls; b.textContent = label; b.onclick = fn; acts.appendChild(b); };
       mk("Tools", "ghost-btn", () => showServerTools(name));
+      if (!isTerminal) mk(cfg.on_demand ? "Auto-load" : "On-demand", "ghost-btn", async () => { try { await mcpPost({ action: "set_on_demand", name, on_demand: !cfg.on_demand }); } catch (e) { showNotice(e.message); } renderMcp(); loadTools(); });
       mk(on ? "Disable" : "Enable", "ghost-btn", async () => { try { await mcpPost({ action: "toggle", name }); } catch (e) { showNotice(e.message); } renderMcp(); loadTools(); });
       mk("Restart", "ghost-btn", async () => { try { await mcpPost({ action: "restart", name }); } catch (e) { showNotice(e.message); } renderMcp(); loadTools(); });
       const envKeys = Object.keys(cfg.env || {});
@@ -5030,14 +5279,67 @@
     }
     cat.appendChild(grid); left.appendChild(cat);
 
-    // custom server
-    const cust = document.createElement("div"); cust.className = "card"; cust.style.gap = "8px";
-    cust.innerHTML = '<div class="skill-head"><div class="skill-id"><b>Custom server</b><span class="src mono">any stdio MCP server: a command and its arguments</span></div></div>';
-    const cn = inputEl("name (letters, digits, - _)"), cc = inputEl("command, e.g. npx or uvx or python3"), ca = inputEl("arguments, space-separated, e.g. -y some-mcp-package --flag"), ce = textareaEl('environment as JSON (optional), e.g. {"API_KEY": "..."}', 3);
-    [formRow("name", cn), formRow("command", cc), formRow("arguments", ca), formRow("environment", ce)].forEach((e) => cust.appendChild(e));
+    // custom server: CLI / Docker wrapper, native HTTP / SSE MCP URL, or Stdio MCP command
+    const cust = document.createElement("div"); cust.className = "card"; cust.style.gap = "10px";
+    cust.innerHTML = '<div class="skill-head"><div class="skill-id"><b>Add custom tool or MCP server</b><span class="src mono">wrap any local CLI / Docker tool (e.g. artex), connect an HTTP/SSE MCP endpoint (e.g. Burp Suite), or run a stdio MCP server</span></div></div>';
+    let custMode = "cli";
+    const modeBar = document.createElement("div"); modeBar.className = "seg-bar";
+    const cn = inputEl("name (letters, digits, - _), e.g. artex or burp-lab");
+    const cdesc = inputEl("1-line summary so the smart tool router knows when to load it");
+    const wrapCmd = inputEl("base CLI or Docker command, e.g. artex  or  docker run --rm --network host mylab/artex");
+    const wrapCwd = inputEl("working folder (optional), e.g. ~/lab");
+    const wrapRo = document.createElement("input"); wrapRo.type = "checkbox";
+    const wrapRoLbl = document.createElement("label"); wrapRoLbl.className = "hint"; wrapRoLbl.style.cssText = "display:flex;gap:8px;align-items:center";
+    wrapRoLbl.append(wrapRo, "Read-only tool (runs without asking)");
+    const curl = inputEl("http://127.0.0.1:9876/  (native Python SSE & Streamable HTTP — no Node/npx needed)");
+    const ctrans = document.createElement("select"); ctrans.className = "text-input";
+    for (const [v, l] of [["auto", "Auto (Streamable HTTP, then SSE)"], ["sse", "SSE only (Burp Suite)"], ["http", "Streamable HTTP"]]) {
+      const o = document.createElement("option"); o.value = v; o.textContent = l; ctrans.appendChild(o);
+    }
+    const cauth = inputEl("Bearer token or Authorization header (optional)"); cauth.type = "password";
+    const cc = inputEl("command, e.g. npx or uvx or python3"), ca = inputEl("arguments, space-separated, e.g. -y some-mcp-package --flag");
+    const ce = textareaEl('environment as JSON (optional), e.g. {"API_KEY": "..."}', 3);
+    const onDem = document.createElement("input"); onDem.type = "checkbox";
+    const onDemLbl = document.createElement("label"); onDemLbl.className = "hint"; onDemLbl.style.cssText = "display:flex;gap:8px;align-items:center";
+    onDemLbl.append(onDem, "On-demand only (never load schemas upfront unless matched or requested via bb__use_tools)");
+
+    const cliFields = [formRow("CLI or Docker command", wrapCmd), formRow("working folder", wrapCwd), wrapRoLbl];
+    const urlFields = [formRow("endpoint URL", curl), formRow("transport", ctrans), formRow("authorization (optional)", cauth)];
+    const stdioFields = [formRow("command", cc), formRow("arguments", ca)];
+    const syncCust = () => {
+      modeBar.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.cmode === custMode));
+      cliFields.forEach((e) => (e.hidden = custMode !== "cli"));
+      urlFields.forEach((e) => (e.hidden = custMode !== "url"));
+      stdioFields.forEach((e) => (e.hidden = custMode !== "stdio"));
+    };
+    for (const [m, label] of [["cli", "CLI / Docker tool"], ["url", "HTTP / SSE URL"], ["stdio", "Stdio MCP"]]) {
+      const b = document.createElement("button"); b.type = "button"; b.dataset.cmode = m; b.textContent = label;
+      b.onclick = () => { custMode = m; syncCust(); };
+      modeBar.appendChild(b);
+    }
+    cust.appendChild(modeBar);
+    [formRow("name", cn), formRow("when to use / summary", cdesc), ...cliFields, ...urlFields, ...stdioFields, formRow("environment", ce), onDemLbl].forEach((e) => cust.appendChild(e));
+    syncCust();
     const crow = document.createElement("div"); crow.style.cssText = "display:flex;gap:10px;align-items:center";
-    const cb = document.createElement("button"); cb.type = "button"; cb.className = "solid-btn"; cb.textContent = "Add server"; const cnote = document.createElement("span"); cnote.className = "hint";
-    cb.onclick = async () => { let env = {}; try { env = ce.value.trim() ? JSON.parse(ce.value) : {}; } catch (e) { cnote.textContent = "environment must be a JSON object"; return; } try { await mcpPost({ action: "add", name: cn.value.trim(), command: cc.value.trim(), args: ca.value.trim(), env }); cnote.textContent = "added"; renderMcp(); loadTools(); } catch (e) { cnote.textContent = e.message; } };
+    const cb = document.createElement("button"); cb.type = "button"; cb.className = "solid-btn"; cb.textContent = "Add tool server"; const cnote = document.createElement("span"); cnote.className = "hint";
+    cb.onclick = async () => {
+      let env = {};
+      try { env = ce.value.trim() ? JSON.parse(ce.value) : {}; } catch (e) { cnote.textContent = "environment must be a JSON object"; return; }
+      const body = { action: "add", name: cn.value.trim(), description: cdesc.value.trim(), env, on_demand: onDem.checked };
+      if (custMode === "cli") {
+        body.wrap_cmd = wrapCmd.value.trim();
+        body.cwd = wrapCwd.value.trim();
+        body.readonly = wrapRo.checked;
+      } else if (custMode === "url") {
+        body.url = curl.value.trim();
+        body.transport = ctrans.value;
+        if (cauth.value.trim()) body.headers = { Authorization: cauth.value.trim().startsWith("Bearer ") ? cauth.value.trim() : "Bearer " + cauth.value.trim() };
+      } else {
+        body.command = cc.value.trim();
+        body.args = ca.value.trim();
+      }
+      try { await mcpPost(body); cnote.textContent = "added"; renderMcp(); loadTools(); } catch (e) { cnote.textContent = e.message; }
+    };
     crow.appendChild(cb); crow.appendChild(cnote); cust.appendChild(crow); left.appendChild(cust);
   }
   async function installCatalog(payload, c) {

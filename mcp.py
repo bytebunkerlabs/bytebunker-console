@@ -30,6 +30,7 @@ import time
 
 SEP = "__"          # server/tool name separator in the flattened tool name
 BUILTIN_SCRIPTS = ("mcp_terminal.py", "mcp_jobs.py")
+LAUNCHABLE_BUILTINS = BUILTIN_SCRIPTS + ("mcp_cli_wrap.py",)
 APP_TOKEN = None    # the app's local token, set by the server once it is published
 
 
@@ -245,7 +246,7 @@ class MCPServer:
         args = [os.path.expanduser(a) if a.startswith("~") else a
                 for a in self.spec.get("args", [])]
         here = os.path.dirname(os.path.abspath(__file__))
-        is_builtin = bool(args and os.path.basename(str(args[0])) in BUILTIN_SCRIPTS and
+        is_builtin = bool(args and os.path.basename(str(args[0])) in LAUNCHABLE_BUILTINS and
                           os.path.basename(str(self.spec.get("command") or "")).lower().startswith("python") and
                           not self.spec.get("_plugin"))
         # the built-in jobs server calls the app back: it alone gets the app's token, also when its
@@ -310,6 +311,290 @@ class MCPServer:
         return self._rpc("tools/call", {"name": tool, "arguments": args or {}}, timeout=timeout)
 
 
+class HttpMCPServer:
+    """Native stdlib MCP client over Streamable HTTP or legacy HTTP+SSE.
+
+    Connects directly to local or lab MCP endpoints (such as Burp Suite's MCP
+    Server extension on http://127.0.0.1:9876/ or containerized HTTP MCP tools)
+    without requiring Node, npm, or external bridge packages.
+    """
+
+    def __init__(self, name, spec):
+        self.name = name
+        self.spec = spec
+        self.url = str(spec.get("url") or "").strip()
+        self.transport = str(spec.get("transport") or "auto").strip().lower()
+        self.headers = {str(k): str(v) for k, v in (spec.get("headers") or {}).items() if str(v).strip()}
+        env = spec.get("env") or {}
+        if "AUTHORIZATION" in env and "Authorization" not in self.headers:
+            self.headers["Authorization"] = str(env["AUTHORIZATION"])
+        elif "BEARER_TOKEN" in env and "Authorization" not in self.headers:
+            self.headers["Authorization"] = "Bearer " + str(env["BEARER_TOKEN"])
+        self.tools = []
+        self.created = []
+        self._id = 0
+        self._lock = threading.Lock()
+        self._plock = threading.Lock()
+        self._pending = {}
+        self._dead = None
+        self._mode = None          # "http" | "sse"
+        self._session_id = None
+        self._post_url = self.url
+        self._sse_resp = None
+        self._sse_conn = None
+        self._sse_ready = threading.Event()
+        self._reader = None
+
+    @property
+    def alive(self):
+        return not self._dead
+
+    def _next_id(self):
+        with self._lock:
+            self._id += 1
+            return self._id
+
+    def _open_conn(self, url, timeout):
+        import http.client
+        import urllib.parse
+        u = urllib.parse.urlparse(url)
+        if u.scheme not in ("http", "https") or not u.hostname:
+            raise RuntimeError("invalid MCP URL: %s" % url)
+        cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+        port = u.port or (443 if u.scheme == "https" else 80)
+        path = (u.path or "/") + (("?" + u.query) if u.query else "")
+        return cls(u.hostname, port, timeout=timeout), path
+
+    def _http_post(self, url, payload, timeout=CALL_TIMEOUT, want_reply=True):
+        conn, path = self._open_conn(url, timeout)
+        try:
+            hdrs = dict(self.headers)
+            hdrs["Content-Type"] = "application/json"
+            hdrs["Accept"] = "application/json, text/event-stream"
+            if self._session_id:
+                hdrs["Mcp-Session-Id"] = self._session_id
+            conn.request("POST", path, body=json.dumps(payload).encode("utf-8"), headers=hdrs)
+            resp = conn.getresponse()
+            sid = resp.getheader("Mcp-Session-Id") or resp.getheader("mcp-session-id")
+            if sid:
+                self._session_id = sid.strip()
+            ctype = (resp.getheader("Content-Type") or "").lower()
+            status = resp.status
+            if status in (202, 204) or not want_reply:
+                resp.read()
+                return status, None
+            if status >= 400:
+                body = resp.read(2048).decode("utf-8", "replace")
+                return status, {"__http_error__": "HTTP %d: %s" % (status, body[:240])}
+            if "text/event-stream" in ctype:
+                target_id = payload.get("id")
+                for raw in resp:
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if not data:
+                        continue
+                    try:
+                        obj = json.loads(data)
+                    except ValueError:
+                        continue
+                    if isinstance(obj, dict) and (target_id is None or obj.get("id") == target_id):
+                        return status, obj
+                return status, None
+            raw_body = resp.read().decode("utf-8", "replace").strip()
+            return status, (json.loads(raw_body) if raw_body else {})
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _start_sse(self, sse_url):
+        import urllib.parse
+        conn, path = self._open_conn(sse_url, START_TIMEOUT)
+        hdrs = dict(self.headers)
+        hdrs["Accept"] = "text/event-stream"
+        hdrs["Cache-Control"] = "no-cache"
+        conn.request("GET", path, headers=hdrs)
+        resp = conn.getresponse()
+        if resp.status != 200 or "text/event-stream" not in (resp.getheader("Content-Type") or "").lower():
+            body = resp.read(512).decode("utf-8", "replace")
+            conn.close()
+            raise RuntimeError("SSE handshake failed at %s (HTTP %d %s)" % (sse_url, resp.status, body[:120]))
+        # Once connected, drop socket timeout so idle SSE connection stays open
+        if getattr(conn, "sock", None) is not None:
+            conn.sock.settimeout(None)
+        self._sse_conn = conn
+        self._sse_resp = resp
+        self._sse_ready.clear()
+
+        def loop():
+            event_type = "message"
+            data_lines = []
+            reason = "SSE stream closed"
+            try:
+                while not self._dead:
+                    raw = resp.readline()
+                    if not raw:
+                        break
+                    line = raw.decode("utf-8", "replace").rstrip("\r\n")
+                    if not line:
+                        if data_lines:
+                            data = "\n".join(data_lines)
+                            data_lines.clear()
+                            if event_type == "endpoint":
+                                self._post_url = urllib.parse.urljoin(sse_url, data.strip())
+                                self._sse_ready.set()
+                            else:
+                                try:
+                                    msg = json.loads(data)
+                                except ValueError:
+                                    msg = None
+                                if isinstance(msg, dict) and "id" in msg and "method" not in msg:
+                                    with self._plock:
+                                        w = self._pending.pop(msg.get("id"), None)
+                                    if w is not None:
+                                        w.msg = msg
+                                        w.event.set()
+                        event_type = "message"
+                        continue
+                    if line.startswith(":"):
+                        continue
+                    if line.startswith("event:"):
+                        event_type = line[6:].strip()
+                    elif line.startswith("data:"):
+                        data_lines.append(line[5:].lstrip(" "))
+            except Exception as e:
+                reason = "SSE read error: %s" % e
+            with self._plock:
+                self._dead = self._dead or reason
+                waiting = list(self._pending.values())
+                self._pending.clear()
+            for w in waiting:
+                w.msg = {"error": self._dead}
+                w.event.set()
+
+        self._reader = threading.Thread(target=loop, name="mcp-sse-" + self.name, daemon=True)
+        self._reader.start()
+        if not self._sse_ready.wait(START_TIMEOUT):
+            self.stop()
+            raise TimeoutError("SSE server at %s did not send an endpoint event" % sse_url)
+        self._mode = "sse"
+
+    def _rpc(self, method, params=None, timeout=CALL_TIMEOUT):
+        if self._dead:
+            raise RuntimeError(self._dead)
+        rid = self._next_id()
+        req = {"jsonrpc": "2.0", "id": rid, "method": method}
+        if params is not None:
+            req["params"] = params
+        if self._mode == "http":
+            _, msg = self._http_post(self._post_url, req, timeout=timeout, want_reply=True)
+            if not isinstance(msg, dict):
+                raise RuntimeError("empty HTTP MCP response for %s" % method)
+            if "__http_error__" in msg:
+                raise RuntimeError(msg["__http_error__"])
+            if "error" in msg:
+                raise RuntimeError(str(msg["error"])[:400])
+            return msg.get("result", {})
+        # SSE mode: register waiter before POSTing
+        w = _Waiter()
+        with self._plock:
+            if self._dead:
+                raise RuntimeError(self._dead)
+            self._pending[rid] = w
+        status, direct = self._http_post(self._post_url, req, timeout=timeout, want_reply=False)
+        if status >= 400:
+            with self._plock:
+                self._pending.pop(rid, None)
+            raise RuntimeError("SSE POST failed (HTTP %d)" % status)
+        if isinstance(direct, dict) and direct.get("id") == rid:
+            with self._plock:
+                self._pending.pop(rid, None)
+            if "error" in direct:
+                raise RuntimeError(str(direct["error"])[:400])
+            return direct.get("result", {})
+        if not w.event.wait(timeout):
+            with self._plock:
+                self._pending.pop(rid, None)
+            raise TimeoutError("no reply to %s in %ss" % (method, timeout))
+        msg = w.msg or {}
+        if "error" in msg:
+            raise RuntimeError(str(msg["error"])[:400])
+        return msg.get("result", {})
+
+    def _notify(self, method, params=None):
+        msg = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            msg["params"] = params
+        try:
+            self._http_post(self._post_url, msg, timeout=START_TIMEOUT, want_reply=False)
+        except Exception:
+            pass
+
+    def start(self):
+        import urllib.parse
+        init_params = {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "bytebunker-console", "version": "1"},
+        }
+        want_sse = self.transport == "sse" or self.url.rstrip("/").endswith("/sse")
+        init_res = None
+        if not want_sse:
+            try:
+                status, msg = self._http_post(self.url, {"jsonrpc": "2.0", "id": self._next_id(),
+                                                         "method": "initialize", "params": init_params},
+                                              timeout=START_TIMEOUT, want_reply=True)
+                if status < 400 and isinstance(msg, dict) and "result" in msg:
+                    self._mode = "http"
+                    self._post_url = self.url
+                    init_res = msg["result"]
+                elif self.transport == "http":
+                    err = (msg or {}).get("__http_error__") or ("HTTP %d" % status)
+                    raise RuntimeError("HTTP MCP initialize failed: %s" % err)
+            except Exception:
+                if self.transport == "http":
+                    raise
+        if self._mode != "http":
+            candidates = [self.url]
+            if not self.url.rstrip("/").endswith("/sse"):
+                candidates.append(urllib.parse.urljoin(self.url.rstrip("/") + "/", "sse"))
+            last_err = None
+            for cand in candidates:
+                try:
+                    self._start_sse(cand)
+                    last_err = None
+                    break
+                except Exception as e:
+                    last_err = e
+            if last_err is not None:
+                raise RuntimeError(str(last_err))
+            init_res = self._rpc("initialize", init_params, timeout=START_TIMEOUT)
+        _ = init_res
+        self._notify("notifications/initialized", {})
+        self.tools = (self._rpc("tools/list", {}, timeout=START_TIMEOUT) or {}).get("tools", [])
+
+    def stop(self):
+        self._dead = self._dead or "stopped"
+        for obj in (self._sse_resp, self._sse_conn):
+            if obj is not None:
+                try:
+                    obj.close()
+                except Exception:
+                    pass
+        with self._plock:
+            waiting = list(self._pending.values())
+            self._pending.clear()
+        for w in waiting:
+            w.msg = {"error": "stopped"}
+            w.event.set()
+
+    def call(self, tool, args, timeout=CALL_TIMEOUT):
+        return self._rpc("tools/call", {"name": tool, "arguments": args or {}}, timeout=timeout)
+
+
 class MCPHost:
     """Owns every configured server; flattens their tools into one namespace.
 
@@ -338,10 +623,28 @@ class MCPHost:
 
     @staticmethod
     def _key(spec):
-        return json.dumps({k: spec.get(k) for k in ("command", "args", "env")}, sort_keys=True)
+        return json.dumps({k: spec.get(k) for k in ("command", "args", "env", "url", "transport", "headers", "on_demand", "description")}, sort_keys=True)
+
+    @staticmethod
+    def _native_http_spec(spec):
+        """Use HttpMCPServer when `url` is configured directly, or when an
+        `mcp-remote` SSE bridge was configured on a host without `npx`."""
+        if spec.get("url"):
+            return spec
+        args = [str(a) for a in (spec.get("args") or [])]
+        if any("mcp-remote" in a for a in args):
+            import os
+            import shutil
+            path = (os.environ.get("PATH") or "") + os.pathsep + os.pathsep.join(extra_path())
+            if not shutil.which(str(spec.get("command") or "npx"), path=path):
+                url = next((a for a in args if a.startswith(("http://", "https://"))), "")
+                if url:
+                    return dict(spec, url=url, transport="sse" if "sse-only" in args else "auto")
+        return None
 
     def _start_one(self, name, spec):
-        s = MCPServer(name, spec)
+        http_spec = self._native_http_spec(spec)
+        s = HttpMCPServer(name, http_spec) if http_spec else MCPServer(name, spec)
         try:
             s.start()
             st = {"state": "ready", "tools": len(s.tools)}
