@@ -1206,8 +1206,8 @@ def uploads_root():
 
 def _safe_upload_part(raw, fallback, limit):
     s = _SAFE_NAME.sub("_", str(raw or "")).strip()[:limit]
-    if not s or s in (".", ".."):
-        return fallback
+    if not s.strip(". "):                       # nothing, or nothing but dots: no name at all, and on
+        return fallback                         # Windows "..." is no file that can be made
     return s
 
 

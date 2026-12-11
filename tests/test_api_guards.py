@@ -293,7 +293,9 @@ class DownloadsTest(unittest.TestCase):
         self.assertNotIn(".zshenv", os.listdir(self.home))                  # never a hidden file in the home folder
         with open(path, "rb") as f:
             self.assertEqual(f.read(), b"echo hi")
-        self.assertEqual(self.download("..."), os.path.join(self.downloads, "download"))
+        # a name of nothing but dots is no name (and on Windows no file that can be made): the upload is kept as
+        # "file", and that is what lands in Downloads
+        self.assertEqual(self.download("..."), os.path.join(self.downloads, "file"))
         st, exp = self.srv.request("POST", "/api/export", {})
         self.assertEqual(st, 200, exp)
         self.assertEqual(os.path.dirname(exp["path"]), self.downloads)
