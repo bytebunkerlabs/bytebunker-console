@@ -806,7 +806,13 @@ class Api(_Base):
         st, r2 = self.post(action="resume", id=rid)
         self.assertEqual((st, r2["runs"][0]["id"]), (202, rid))
         # while it goes on it is listed once, as running, with what it had: not missing, and not twice
-        mine = [x for x in self.srv.request("GET", "/api/evals")[1]["runs"] if x["id"] == rid]
+        # (for a moment before that it is queued, listed once all the same: a slow machine shows that moment)
+        deadline = time.time() + 10
+        while True:
+            mine = [x for x in self.srv.request("GET", "/api/evals")[1]["runs"] if x["id"] == rid]
+            if [x["state"] for x in mine] != ["queued"] or time.time() > deadline:
+                break
+            time.sleep(0.05)
         self.assertEqual([(x["state"], x["run"], x["passed"]) for x in mine], [("running", r2["runs"][0]["run"], 1)])
         d = self.wait(rid, want=("done",))
         self.assertEqual((d["run"]["state"], d["run"]["passed"], d["run"]["failed"], d["run"]["done"]), ("done", 3, 1, 4))

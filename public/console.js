@@ -225,6 +225,24 @@
   const HUB_OF = {};
   for (const [h, list] of Object.entries(HUBS)) for (const s of list) HUB_OF[s] = h;
   const hubLast = {};
+  // A screen is drawn by one drawing at a time. Asked for twice in a row (a place in the sidebar, then its card:
+  // both lead to the same screen) while the first drawing still waits for the server, two drawings ran at once
+  // and each put its own copy of everything on the screen. Now the second asking waits for the first to end and
+  // draws once more after it, with what is true by then: leaving a screen and coming back still asks the server again.
+  const drawing = {};
+  function draw(key, fn) {
+    const cur = drawing[key];
+    if (cur && Date.now() - cur.at < 15000) { cur.again = true; return; }    // (one that never ended does not block for good)
+    const mine = (drawing[key] = { at: Date.now(), again: false });
+    const done = () => {
+      if (drawing[key] !== mine) return;
+      delete drawing[key];
+      if (mine.again && state.screen === key) draw(key, fn);
+    };
+    let p;
+    try { p = fn(); } catch (e) { done(); throw e; }                          // it starts at once, as it always did
+    Promise.resolve(p).then(done, done);
+  }
   function go(s) {
     // a screen whose nav entry is hidden (not set up here) is not reachable by link
     const nav = document.querySelector(`[data-nav="${s}"]`);
@@ -246,25 +264,25 @@
       strip.querySelectorAll("[data-hub-bar]").forEach((bar) => { bar.hidden = bar.dataset.hubBar !== hub; });
     }
     $("panel").classList.toggle("on", s === "playground" && panelWanted);
-    if (s === "sessions") renderSessions();
-    if (s === "projects") renderProjects();
-    if (s === "skills") renderSkills();
-    if (s === "plugins") renderPlugins();
-    if (s === "mcp") renderMcp();
-    if (s === "jobs") renderJobs();
-    if (s === "workflows") renderWorkflows();
-    if (s === "gateways") renderGateways();
-    if (s === "settings") renderSettings();
-    if (s === "agents") renderAgents();
-    if (s === "recipes") renderRecipes();
+    if (s === "sessions") draw(s, renderSessions);
+    if (s === "projects") draw(s, renderProjects);
+    if (s === "skills") draw(s, renderSkills);
+    if (s === "plugins") draw(s, renderPlugins);
+    if (s === "mcp") draw(s, renderMcp);
+    if (s === "jobs") draw(s, renderJobs);
+    if (s === "workflows") draw(s, renderWorkflows);
+    if (s === "gateways") draw(s, renderGateways);
+    if (s === "settings") draw(s, renderSettings);
+    if (s === "agents") draw(s, renderAgents);
+    if (s === "recipes") draw(s, renderRecipes);
     if (s === "cluster") pollCluster(true);
-    if (s === "usage") renderUsage();
-    if (s === "audit") renderAudit();
-    if (s === "traces") renderTraces();
-    if (s === "evals") renderEvals();
+    if (s === "usage") draw(s, renderUsage);
+    if (s === "audit") draw(s, renderAudit);
+    if (s === "traces") draw(s, renderTraces);
+    if (s === "evals") draw(s, renderEvals);
     else evalsWatch(false);
     if (s === "models") modelScores($("loaded-models"));
-    if (s === "health") renderHealth();
+    if (s === "health") draw(s, renderHealth);
     if (s === "video") vidRefresh();
   }
   document.querySelectorAll("[data-nav]").forEach((b) => (b.onclick = () => go(b.dataset.nav)));

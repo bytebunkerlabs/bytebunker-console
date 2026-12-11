@@ -118,8 +118,8 @@ class HomeFolder(unittest.TestCase):
 
     def test_the_home_folder_what_holds_it_and_nothing_inside_it(self):
         home = os.path.realpath(os.path.expanduser("~"))
-        for folder in (home, home + os.sep, "~", os.path.join(home, "x", ".."), os.path.dirname(home),
-                       os.path.abspath(os.sep)):
+        root = os.path.splitdrive(home)[0] + os.sep          # (on Windows the tests may run from another drive)
+        for folder in (home, home + os.sep, "~", os.path.join(home, "x", ".."), os.path.dirname(home), root):
             self.assertTrue(cmdbox.is_home_root(folder), folder)
         for folder in (os.path.join(home, "projects"), os.path.join(home, "Library", "Application Support", "x"),
                        os.path.join(os.path.dirname(home), "somebody-else")):

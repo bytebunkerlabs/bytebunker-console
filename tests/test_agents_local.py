@@ -362,6 +362,9 @@ class NamesThatWereMissing(unittest.TestCase):
 class GoalAnswer(unittest.TestCase):
     """The Agents screen's Answer: what was asked, the master's answer, how it ended."""
 
+    # (a worker's folder is read with sh, ls, tail, grep and find: on Windows whether those are there, and
+    # answer within the time allowed, is the runner's luck, and this test failed there one run in a few)
+    @unittest.skipIf(os.name == "nt", "the worker's folder is read with POSIX tools")
     def test_the_latest_goals_answer(self):
         import json
         d = tempfile.mkdtemp()

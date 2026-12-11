@@ -245,6 +245,7 @@ class TheScript(unittest.TestCase):
         self.write("README.md", "# read me\n")
         self.git("init", "-q", "-b", "main")
         self.git("add", "-A")
+        self.git("update-index", "--chmod=+x", "rack")      # (Windows keeps no executable bit for git to see)
         self.commit("first")
 
     def tearDown(self):

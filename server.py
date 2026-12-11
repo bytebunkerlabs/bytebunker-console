@@ -4852,7 +4852,7 @@ class Handler(BaseHTTPRequestHandler):
         dots (a download is no hidden file). The file is made new, never through a link and never
         over a file that is there: a taken name becomes name-2, name-3, ..."""
         import errno
-        folder = os.path.expanduser("~/Downloads")
+        folder = os.path.join(os.path.expanduser("~"), "Downloads")
         os.makedirs(folder, exist_ok=True)
         name = os.path.basename(name).lstrip(".") or "download"
         stem, ext = os.path.splitext(name)
@@ -5789,7 +5789,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"error": "expected {action: export}"}, 400)
                 return
             # a copy in Downloads: a download link does nothing inside the desktop window
-            folder = os.path.expanduser("~/Downloads")
+            folder = os.path.join(os.path.expanduser("~"), "Downloads")
             folder = folder if os.path.isdir(folder) else os.path.expanduser("~")
             dest = os.path.join(folder, "bytebunker-audit-%s.jsonl" % time.strftime("%Y%m%d-%H%M%S"))
             try:

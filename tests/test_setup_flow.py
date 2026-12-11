@@ -138,9 +138,10 @@ class SetupWizardUnitTest(unittest.TestCase):
         self.assertEqual({s["id"]: s["status"] for s in final["steps"]},
                          {"install": "done", "approve": "done", "serve": "done", "eval": "done"})
         self.assertEqual(final["eval"]["passed"], 9)
-        # setup_state.json is persisted with 0600 mode
-        mode = os.stat(wiz.path).st_mode & 0o777
-        self.assertEqual(mode, 0o600)
+        # setup_state.json is persisted with 0600 mode (Windows keeps no such bits)
+        if os.name != "nt":
+            mode = os.stat(wiz.path).st_mode & 0o777
+            self.assertEqual(mode, 0o600)
 
     def test_cancel_mid_serve_persists_state_and_resumes_cleanly(self):
         attempts = [0]

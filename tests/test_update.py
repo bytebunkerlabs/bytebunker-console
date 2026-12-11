@@ -98,10 +98,13 @@ class Check(unittest.TestCase):
             self.assertEqual(updater.vtuple(none), (0, 0, 0, 0))
 
     def test_a_lettered_release_is_offered_to_the_number_before_it(self):
-        self.rel.publish("0.9.2a", {updater.asset_name("0.9.2a"): b"zip"})
+        name = updater.asset_name("0.9.2a") or "ByteBunker-0.9.2a-mac-arm64.zip"
+        self.rel.publish("0.9.2a", {name: b"zip"})
         r = updater.check("0.9.2", True, self.app)
-        self.assertEqual((r["latest"], r["newer"], r["can_update"]), ("0.9.2a", True, True), r)
-        self.assertEqual(r["asset"]["name"], updater.asset_name("0.9.2a"))
+        self.assertEqual((r["latest"], r["newer"]), ("0.9.2a", True), r)
+        if updater.asset_name("0.9.2a"):                        # macOS and Windows have a build
+            self.assertTrue(r["can_update"], r)
+            self.assertEqual(r["asset"]["name"], name)
         self.assertFalse(updater.check("0.9.2a", True, self.app)["newer"])      # the same one
         self.assertFalse(updater.check("0.9.2b", True, self.app)["newer"])      # and never back
         self.assertFalse(updater.check("0.9.3", True, self.app)["newer"])
