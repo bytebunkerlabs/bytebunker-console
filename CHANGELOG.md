@@ -59,6 +59,34 @@ app opens on the new version's section, and Settings → What's new shows them a
 - **Old records can be removed by themselves.** `retention_days` in
   `config.json` removes run logs and traces older than that many days. It is
   off unless you set it, and never touches sessions or the audit log.
+- **A tool server at an address.** A server that already runs, on this
+  computer or in your lab, is added by its URL: ByteBunker speaks both HTTP
+  transports of MCP itself, with nothing else to install. A link that drops
+  (the server restarts, the computer sleeps) is connected again by the next
+  call to one of its tools.
+- **A command as a tool.** A program or a `docker run` line you already use
+  becomes a tool by naming it. The model gives it arguments as words, never
+  through a shell; it runs in the folder you set, or in the app's workspace;
+  it asks before each run unless you mark it read-only; a run past its time
+  limit is stopped, and what it printed is returned.
+- **Many tools, a light prompt.** With more than a dozen tools installed, a
+  turn carries the ones it is likely to need: the app's own (the terminal,
+  jobs), those pinned to the chat or its project, those a skill names, those
+  the chat already used, and those the message is about. The rest wait
+  behind one loader tool the model can call. A new **decision** role lets a
+  small model make that choice, once per turn. One switch in Settings sends
+  every tool as before.
+- **A lab scope for a project.** A project can name the hosts its tools may
+  reach: addresses, ranges, names, whole domains. A call that names a host
+  outside them does not run, and the audit log keeps a line. It reads the
+  host a request is sent to and the hosts on a command line, not the payload
+  of a request. It guards against a mistake; it is not a wall. A project
+  can also pin tool packs and attach skills for every chat in it.
+- **A picker in the message box**, behind the sliders button: pin a tool
+  pack to the chat, attach a skill, or add a workflow to what you are typing.
+- **A workflow on a schedule, from the workflow.** **Schedule…** opens a new
+  job with the workflow picked and a box for each of its blanks. A blank
+  left empty is refused when the job is saved, not on every run after.
 
 ### Safer
 - **An attachment is a file, never a page of the app.** An uploaded HTML or
@@ -91,6 +119,15 @@ app opens on the new version's section, and Settings → What's new shows them a
 - Settings, keys and state files are private from the first byte written.
 
 ### Better
+- **Nine places in the sidebar**, with your latest chats under Playground.
+  A place with more than one screen shows them as cards across the top:
+  Templates and Schedules under Automations, MCP & CLI Tools, Skills and
+  Plugins under Extensions, and so on. Every place is in view in the
+  smallest window, an alert shows on Cluster from any screen, and the jump
+  list (Cmd-K or Ctrl-K) finds a screen by its new name and by its old one.
+- **One button makes a new thing**, at the top right of its screen: a
+  gateway, a job, a workflow, a skill, a test set. The form opens with the
+  cursor in it, and pressing the button again keeps what you typed.
 - **The app asks in its own dialogs**, not the browser's. Escape cancels, and
   a delete opens with Cancel in focus.
 - **What you typed stays** when a send is refused, and the Playground's

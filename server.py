@@ -3111,6 +3111,25 @@ def render_workflow(name, params):
     return wf, text
 
 
+def check_job_template(spec):
+    """A job that runs a workflow gives a value to every blank the workflow leaves open (one with no default):
+    saved without one it would fail on each run, with nobody there to read why. ValueError says which."""
+    name = str((spec or {}).get("workflow") or "").strip()
+    if not name:
+        return
+    wf = workflows().get(name)
+    if wf is None:
+        raise ValueError("no workflow named %r%s" % (name, (" (there are: %s)" % ", ".join(sorted(workflows())))
+                                                     if workflows() else ""))
+    given = spec.get("params") if isinstance(spec.get("params"), dict) else {}
+    declared = {p["name"]: p for p in workflow_params(wf)}
+    missing = sorted({k for k in _PLACEHOLDER.findall(wf.get("prompt") or "")
+                      if given.get(k) is None and declared.get(k, {}).get("default") in (None, "")})
+    if missing:
+        raise ValueError("the workflow %s has %s with no value: %s. A job that runs it gives each one a value."
+                         % (name, "a blank" if len(missing) == 1 else "blanks", ", ".join(missing)))
+
+
 # Projects: related work kept together. A project is a name, a folder (where
 # bb works, and where a chat opened in a terminal starts; made when missing),
 # instructions every chat in it follows, and a default profile. Its chats,
@@ -3322,6 +3341,7 @@ def runner():
             on_session=lambda summary: BUS.publish("sessions", "updated", summary),
             skill_bodies=lambda names: skill_catalog().bodies(names),
             skill_tools=_skill_tools,
+            core_servers=own_servers,                   # the app's own (terminal, jobs) stay loaded under smart routing
             tool_routing=lambda: CFG.get("tool_routing") or "smart",
             decision_router=_decision_router,
             catalog_lookup=catmod.get,
@@ -4609,14 +4629,18 @@ class Handler(BaseHTTPRequestHandler):
         if prof and prof not in profiles():
             self._json({"error": "no profile named %r" % prof}, 400)
             return
+        old = mine.get(pid) or {}
+        # a save that does not name one of these (an older page, a script) leaves it as it was: a scope is
+        # taken off by an empty list, never by being left out
         try:
-            allowed_targets = lab_scope.clean_targets(p.get("allowed_targets"))
+            allowed_targets = (lab_scope.clean_targets(p.get("allowed_targets")) if "allowed_targets" in p
+                               else list(old.get("allowed_targets") or []))
         except ValueError as e:
             self._json({"error": str(e)}, 400)
             return
-        mcp_list = [str(x).strip() for x in (p.get("mcp_servers") or []) if str(x).strip()][:32]
-        sk_list = [str(x).strip() for x in (p.get("skills") or []) if str(x).strip()][:32]
-        old = mine.get(pid) or {}
+        names = lambda key: ([str(x).strip() for x in (p.get(key) or []) if str(x).strip()][:32] if key in p     # noqa: E731
+                             else list(old.get(key) or []))
+        mcp_list, sk_list = names("mcp_servers"), names("skills")
         mine[pid] = {"name": name, "folder": folder, "instructions": str(p.get("instructions") or "")[:20000],
                      "profile": prof, "mcp_servers": mcp_list, "skills": sk_list,
                      "allowed_targets": allowed_targets,
@@ -5532,11 +5556,16 @@ class Handler(BaseHTTPRequestHandler):
             if not t_pid and sid and sessmod._ID.match(sid):
                 t_pid = (SESSIONS.get(sid) or {}).get("project") or ""
             t_allow = ((projects().get(t_pid) or {}).get("allowed_targets") or []) if t_pid else []
-            ok_scope, blocked_targets = lab_scope.check_call_scope(t_allow, args)
+            ok_scope, blocked_targets = True, []
+            if t_allow:
+                try:        # a wrapped CLI tool: its plain arguments may be hosts
+                    wrapped = bool((mcp_host().specs.get(name.split("__", 1)[0]) or {}).get("cli_wrap"))
+                except Exception:   # noqa: BLE001
+                    wrapped = False
+                ok_scope, blocked_targets = lab_scope.check_call_scope(t_allow, args, cli=wrapped)
             if not ok_scope:
                 _record_scope_block(sid, t_pid, name, blocked_targets)
-                text = ("blocked by project lab scope: %s is outside this project's allowed targets (%s)"
-                        % (", ".join(blocked_targets[:5]), ", ".join(t_allow[:8])))
+                text = lab_scope.blocked_text(blocked_targets, t_allow)
                 TRACE.log("tool", session=sid, turn=self.headers.get("X-BB-Turn"), name=name,
                           arguments=body.get("arguments") or {}, result=text, is_error=True,
                           ms=int((time.time() - t0) * 1000))
@@ -5629,6 +5658,7 @@ class Handler(BaseHTTPRequestHandler):
             action = body.get("action") or "save"
             try:
                 if action == "save":
+                    check_job_template(body.get("job") or body)
                     job = JOBS.upsert(body.get("job") or body)
                     TRACE.log("job", action="save", id=job["id"], name=job["name"], schedule=job["schedule"], job_kind=job["kind"])
                     BUS.publish("jobs", "saved", {"id": job["id"]})

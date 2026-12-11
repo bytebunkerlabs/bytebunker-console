@@ -40,6 +40,8 @@ The sandbox is macOS's Seatbelt or Linux's bubblewrap. On Windows, it is WSL2: u
 
 With tools on, the model can call the [MCP servers](help:mcp) you added. In chats (they run on the server, below), a tool that may change something asks first: a card appears with **Allow**, **Always allow** and **Deny**. Attach skills from the [Skills](#skills) screen; their instructions go ahead of your system prompt.
 
+The sliders button beside the paperclip opens a picker for this chat: pin a tool pack so its tools go with every message, attach a skill, or add one of your [workflows](help:workflows) to what you are typing.
+
 ## Attachments
 
 Drop files on the box. Images go to models that read images; text files go inline; anything else is saved and its path given to the model, so a file tool can open it.

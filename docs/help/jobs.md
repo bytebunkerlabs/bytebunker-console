@@ -5,7 +5,11 @@ screen: jobs
 order: 70
 summary: The model does a task on a schedule, with no one watching
 ---
-A job is a prompt (or a [workflow](help:workflows)) on a schedule: a cron expression like `0 9 * * mon-fri`, or every N minutes. A goal for the agents on a schedule is a schedule of the built-in **Court** agent: give it one in its Setup on [Agents](#agents), and it shows here too. A goal job made before 0.9.1 keeps running as it was.
+A job is a prompt (or a [workflow](help:workflows)) on a schedule: a cron expression like `0 9 * * mon-fri`, or every N minutes. Jobs are on **Schedules**, under **Automations** in the sidebar. A goal for the agents on a schedule is a schedule of the built-in **Court** agent: give it one in its Setup on [Agents](#agents), and it shows here too. A goal job made before 0.9.1 keeps running as it was.
+
+## A workflow on a schedule
+
+Pick the workflow in the job's form, or press **Schedule…** on the workflow itself. The form then shows each blank the workflow has, and the job keeps the values you give. A blank with no value and no default is refused when you save, with its name: a job saved without it would fail on every run, with nobody there to read why.
 
 ## What a run does
 

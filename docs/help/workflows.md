@@ -5,7 +5,7 @@ screen: workflows
 order: 60
 summary: A prompt you run again, with blanks to fill, from here, a job or bb
 ---
-A workflow is a prompt with blanks, saved under a name you can type. Write `{{name}}` where a value goes:
+A workflow is a prompt with blanks, saved under a name you can type. Workflows are on **Templates**, under **Automations** in the sidebar. Write `{{name}}` where a value goes:
 
 ```
 Review this diff for bugs and risky changes. Focus on {{focus}}.
@@ -17,7 +17,7 @@ Review this diff for bugs and risky changes. Focus on {{focus}}.
 
 - **Here:** pick it on [Workflows](#workflows), fill in the blanks, press **Run**. The answer streams in and is saved as a session.
 - **From a terminal:** `bb run review -p focus=security -p diff="$(git diff)"`. bb gives the model its tools in the workflow's folder, or the one you are in.
-- **On a schedule:** make a [job](help:jobs) that names the workflow and its values.
+- **On a schedule:** press **Schedule…** on the workflow. A new [job](help:jobs) opens with it picked; fill the blanks there and set when it runs.
 
 A blank with no value and no default is refused before anything runs, with the line that fills it.
 

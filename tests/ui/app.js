@@ -36,12 +36,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check("palette: jumps to Gateways and highlights Models hub + Gateways button", await page.locator("#screen-gateways.on").count() === 1
         && await page.locator('.side [data-hub="models"].on').isVisible() && await page.locator('#hub-strip [data-nav="gateways"].on').isVisible());
   check("palette: closes after the jump", await page.locator("#palette").count() === 0);
-  // ---- Gateways: the add and find forms open from their buttons
+  // ---- Gateways: the add and find forms open from the two buttons at the top right
   check("gateways: forms folded behind buttons", await page.locator("#gw-add").isVisible() === false
-        && await page.locator("#gw-find").isVisible() === false && await page.locator("#gw-add-open").isVisible());
-  await page.click("#gw-add-open"); await sleep(150);
+        && await page.locator("#gw-find").isVisible() === false && await page.locator("#gw-header-add").isVisible());
+  await page.click("#gw-header-add"); await sleep(150);
   check("gateways: Add a gateway opens its form", await page.locator("#gw-add").isVisible());
-  await page.click("#gw-find-open"); await sleep(150);
+  await page.click("#gw-header-find"); await sleep(150);
   check("gateways: Find engines opens its form", await page.locator("#gw-find").isVisible());
   // ---- Settings: four tabs; the one picked comes back after a reload
   await page.click('[data-hub="settings"]'); await page.click('[data-nav="settings"]'); await sleep(600);
@@ -59,7 +59,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // ---- Workflows: create one in the app, run it, watch the answer come in
   await page.click('[data-hub="automations"]'); await page.click('[data-nav="workflows"]');
   await sleep(500);
-  await page.click("#workflows-left .wf-new button");                 // + New workflow
+  await page.click("#wf-header-new");                                 // + New template, at the top right
   const form = page.locator("#workflows-left .wf-new");
   await form.locator("input").nth(0).fill("greet");
   await form.locator("textarea").fill("Say hello to {{who}}");

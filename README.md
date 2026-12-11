@@ -367,6 +367,15 @@ how many calls the model may chain in one turn before it pauses; send
 `continue` to let it carry on. A model that makes the identical call three times
 in a row is stopped early. Stop always works.
 
+**A server at an address, and a command as a tool.** A server that already
+runs is added by its URL, `{"url": "http://127.0.0.1:9876/", "transport": "auto"}`
+(`sse` or `http` to name the transport): the console speaks MCP over HTTP itself,
+with no Node, and connects again by itself after the link drops. A command you
+already use becomes a tool from the MCP screen (**CLI / Docker tool**): the
+model passes it arguments as words, never through a shell. With more than a
+dozen tools installed, a turn carries the ones it is likely to need and one
+loader tool for the rest; `"tool_routing": "all"` sends every tool as before.
+
 **Terminal.** `mcp_terminal.py` ships with the console: one tool, `run`, that
 executes a shell command on the host and returns exit code, stdout and stderr.
 The working directory follows the model's `cd`s from call to call; the argument
@@ -447,7 +456,7 @@ WireGuard) works the same way.
 | `upstream_url` / `upstream_key` | — | legacy single upstream; becomes the gateway `upstream`, and is kept in sync with the first enabled gateway |
 | `uploads_dir` | `data/uploads` | where attachments are saved; put it under a tool's root to let tools read them |
 | `monitors` | *(empty)* | list of `{name, url, token, enabled}`: rack monitors the Cluster screen reads (add them from Cluster › Monitors) |
-| `mcp_servers` | *(empty)* | `command`, `args`, `env`, `enabled` |
+| `mcp_servers` | *(empty)* | `command`, `args`, `env`, `enabled`; or `url`, `transport`, `headers` for a server at an address |
 | `frontier_rates_per_mtok` | 3 / 15 | used for the "not spent" figure on Usage |
 | `skills_dirs` | *(empty)* | extra directories of skill packs; point one at the agent harness's `skills/` to share them |
 | `plugins_dirs` | *(empty)* | extra directories of plugins (beyond the repo's `plugins/`) |
@@ -523,7 +532,7 @@ launchd recipe above, so it survives a reboot.
 
 ## Traces and Evals
 
-**Traces** (under Observe) reads the trace log as a list of every model call
+**Traces** (under Traces & Usage) reads the trace log as a list of every model call
 and tool run: tokens in and out, the wait for the first token, the speed and
 how long it took, with **Errors** and **Slow** to find the ones that went
 wrong. Open one for the prompt exactly as the engine got it, the reply, and

@@ -8,3 +8,5 @@ desktop/dist/
 desktop/build.log
 node_modules/
 tests/private-words.txt
+# working notes kept beside the code: on disk, never in the repo
+ggchangelogs

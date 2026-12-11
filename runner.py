@@ -415,6 +415,20 @@ def new_turn_id():
 
 
 # ------------------------------------------------------------------- runner --
+class _OnceRouter:
+    """A router that answers a question it was already asked from memory. A decision model is a model call
+    each time, and one turn asks the same question for its size estimate, its request and any pack loaded later."""
+
+    def __init__(self, inner, memo):
+        self.inner, self.memo = inner, memo
+
+    def decide(self, query, packs, **kw):
+        key = (query, tuple(sorted(packs or ())))
+        if key not in self.memo:
+            self.memo[key] = self.inner.decide(query, packs, **kw)
+        return self.memo[key]
+
+
 class Runner:
     """deps: registry (gateways), caps_for, facts (ModelFacts), mcp (a
     function returning the MCP host), trace, record_usage(evt, **extra),
@@ -478,7 +492,9 @@ class Runner:
                     used.add(str(tu["name"]))
         return used
 
-    def tool_defs(self, caps, req, sess=None, activated_servers=None):
+    def tool_defs(self, caps, req, sess=None, activated_servers=None, memo=None):
+        """The tools one request carries. memo: a dict kept for the turn, so the question "which packs does
+        this message need" is asked once, not again for the size estimate and for each pack loaded later."""
         if not caps.get("tools") or req.get("tools") is False:
             return None
         defs = self._raw_mcp_defs()
@@ -491,7 +507,11 @@ class Runner:
             term_fn = getattr(self.d, "terminal_tools", None)
             sk_fn = getattr(self.d, "skill_tools", None)
             rtr_fn = getattr(self.d, "decision_router", None)
+            core_fn = getattr(self.d, "core_servers", None)
             cat_fn = getattr(self.d, "catalog_lookup", None)
+            router = rtr_fn() if callable(rtr_fn) else None
+            if router is not None and memo is not None:
+                router = _OnceRouter(router, memo)
             specs = getattr(self.d.mcp(), "specs", None) if hasattr(self.d, "mcp") else None
             pinned = set(req.get("mcp_servers") or ())
             defs, _ = tool_router.select_turn_tools(
@@ -499,13 +519,14 @@ class Runner:
                 mode=mode,
                 query=str(req.get("text") or ""),
                 terminal_names=(term_fn() if callable(term_fn) else set()),
+                core_servers=(core_fn() if callable(core_fn) else set()),
                 pinned_servers=pinned,
                 activated_servers=set(activated_servers or ()),
                 skill_tool_patterns=(sk_fn(req.get("skills") or []) if callable(sk_fn) else []),
                 prior_used_tools=self._prior_used_tools(sess),
                 specs=specs,
                 catalog_lookup=cat_fn,
-                router=(rtr_fn() if callable(rtr_fn) else None),
+                router=router,
             )
         defs = defs + list(req.get("client_tools") or [])
         return defs or None
@@ -905,13 +926,15 @@ class Runner:
         if re.match(r"^/compress\b", text, re.I):
             return self.compress(run, emit, sid, sess, req, "manual")
         activated_servers = set()
+        route_memo = {}                 # which tool packs this message needs: decided once for the turn
         if req.get("auto_compress", True):
             # fold older turns away BEFORE this one joins, so it fits with room to answer
             for _ in range(3):
                 c0 = self.caps(model)
                 probe = build_msgs(messages + [{"role": "user", "content": text, "attachments": atts}], c0,
                                    self.system_prompt(req))
-                est = estimate_prompt(probe, self.tool_defs(c0, req, sess=sess, activated_servers=activated_servers), self._calib_for(sid), model)
+                est = estimate_prompt(probe, self.tool_defs(c0, req, sess=sess, activated_servers=activated_servers, memo=route_memo),
+                                      self._calib_for(sid), model)
                 if est["tokens"] <= compress_limit(c0.get("ctx") or 131072, max_tok):
                     break
                 did = self.compress(run, emit, sid, sess, req, "auto", est["tokens"])
@@ -953,7 +976,7 @@ class Runner:
         apply_thinking_switch(body, caps, req.get("effort"))
         if caps.get("min_max_tokens") and body.get("max_tokens") and body["max_tokens"] < caps["min_max_tokens"]:
             body["max_tokens"] = caps["min_max_tokens"]     # it thinks first: less room cuts the answer off
-        tools = self.tool_defs(caps, req, sess=sess, activated_servers=activated_servers)
+        tools = self.tool_defs(caps, req, sess=sess, activated_servers=activated_servers, memo=route_memo)
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"
@@ -1063,7 +1086,7 @@ class Runner:
                         is_err = not bool(added)
                         if added:
                             activated_servers.update(added)
-                            refreshed = self.tool_defs(caps, req, sess=sess, activated_servers=activated_servers)
+                            refreshed = self.tool_defs(caps, req, sess=sess, activated_servers=activated_servers, memo=route_memo)
                             if refreshed:
                                 body["tools"] = refreshed
                                 body["tool_choice"] = "auto"
@@ -1157,13 +1180,18 @@ class Runner:
             self.d.trace.log("tool", session=sid, turn=bot.get("turn"), name=name, arguments=args, where=where,
                              result=text, is_error=True, ms=0)
             return text, True
-        ok_scope, blocked_targets = lab_scope.check_call_scope(req.get("allowed_targets"), args)
+        ok_scope, blocked_targets = True, []
+        if req.get("allowed_targets"):
+            try:        # a wrapped CLI tool: its plain arguments may be hosts
+                wrapped = bool(((getattr(self.d.mcp(), "specs", None) or {}).get(name.split("__", 1)[0]) or {}).get("cli_wrap"))
+            except Exception:   # noqa: BLE001
+                wrapped = False
+            ok_scope, blocked_targets = lab_scope.check_call_scope(req.get("allowed_targets"), args, cli=wrapped)
         if not ok_scope:
             on_blk = getattr(self.d, "on_scope_blocked", None)
             if callable(on_blk):
                 on_blk(sid, req.get("project"), name, blocked_targets)
-            text = ("blocked by project lab scope: %s is outside this project's allowed targets (%s)"
-                    % (", ".join(blocked_targets[:5]), ", ".join((req.get("allowed_targets") or [])[:8])))
+            text = lab_scope.blocked_text(blocked_targets, req.get("allowed_targets"))
             self.d.trace.log("tool", session=sid, turn=bot.get("turn"), name=name, arguments=args, where=where,
                              result=text, is_error=True, ms=int((time.time() - t0) * 1000))
             return text, True

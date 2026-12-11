@@ -273,6 +273,24 @@
     go(hubLast[h] || list[0] || "playground");
   }));
   document.querySelectorAll("[data-goto]").forEach((b) => (b.onclick = () => go(b.dataset.goto)));
+  // the Playground's top row: the thin line between its two groups of controls is not drawn while they sit on
+  // two rows (it would hang at the end of the first). Hidden, not removed: taking it out would change the row
+  const pgHead = document.querySelector("#screen-playground > header");
+  if (pgHead && window.ResizeObserver) {
+    const groups = pgHead.querySelectorAll(".hdr-group");
+    const fold = () => { if (groups.length > 1) pgHead.classList.toggle("two-rows", groups[1].offsetTop > groups[0].offsetTop + 8); };
+    new ResizeObserver(fold).observe(pgHead);
+    groups.forEach((g) => new ResizeObserver(fold).observe(g));
+  }
+  // the list of screens in a window too short for it: a mark at its lower edge says there is more below
+  const sideList = document.querySelector(".side-scroll");
+  const sideMore = () => { if (sideList) sideList.classList.toggle("more", sideList.scrollTop + sideList.clientHeight < sideList.scrollHeight - 6); };
+  if (sideList) {
+    sideList.addEventListener("scroll", sideMore, { passive: true });
+    window.addEventListener("resize", sideMore);
+    if (window.ResizeObserver) new ResizeObserver(sideMore).observe(sideList);
+    setTimeout(sideMore, 0);
+  }
   setTimeout(() => healthBadge(), 1500);              // an alert that fired while the app was closed shows at once
 
   // the side panel: open in any window the app can be (960 px and up) unless you closed it; remembered
@@ -2447,7 +2465,7 @@
     const box = $("side-recent");
     if (!box) return;
     const items = (sideRecentCache || []).slice(0, 4);
-    if (!items.length) { box.hidden = true; box.textContent = ""; return; }
+    if (!items.length) { box.hidden = true; box.textContent = ""; sideMore(); return; }
     box.hidden = false;
     box.textContent = "";
     for (const s of items) {
@@ -2473,6 +2491,7 @@
       more.onclick = () => go("sessions");
       box.appendChild(more);
     }
+    sideMore();
   }
   async function refreshSideRecent() {
     try {
@@ -3022,7 +3041,8 @@
         p.textContent = "/" + n;
         p.title = wfs[n].description || (wfs[n].prompt || "").slice(0, 140);
         p.onclick = () => {
-          $("input").value = wfs[n].prompt || "";
+          const typed = $("input").value.replace(/\s+$/, "");
+          $("input").value = (typed ? typed + "\n\n" : "") + (wfs[n].prompt || "");
           autosizeInput();
           box.hidden = true;
           $("input").focus();
@@ -3063,6 +3083,20 @@
   function inputEl(ph, cls) { const i = document.createElement("input"); i.className = cls || "text-input"; i.placeholder = ph || ""; return i; }
   function textareaEl(ph, rows) { const t = document.createElement("textarea"); t.className = "sys-input"; t.rows = rows || 6; t.placeholder = ph || ""; return t; }
 
+  // One button makes a new thing: the one at the top right of its screen. The form's card stays out of the way
+  // until that button is pressed (a second press changes nothing: what was typed stays), and the card's own
+  // button puts it away again.
+  function newFormCard(card, form, tgl, first) {
+    const set = (open) => {
+      form.hidden = !open; card.hidden = !open;
+      if (open) { card.scrollIntoView({ block: "nearest" }); if (first) first.focus(); }
+    };
+    tgl.className = "ghost-btn"; tgl.textContent = "Close";
+    tgl.onclick = () => set(false);
+    card.hidden = form.hidden;
+    return { open: () => set(true), close: () => set(false) };
+  }
+
   function skillForm() {
     const card = document.createElement("div");
     card.className = "card"; card.id = "skill-new-card"; card.style.gap = "10px";
@@ -3090,7 +3124,7 @@
     row.appendChild(save); row.appendChild(netRow); row.appendChild(overRow); row.appendChild(note);
     [formRow("name", name), formRow("description", desc), formRow("when to use", when), formRow("tools", tools), formRow("model", model), formRow("instructions", body), row].forEach((e) => form.appendChild(e));
     card.appendChild(form);
-    tgl.onclick = () => { form.hidden = !form.hidden; if (!form.hidden) name.focus(); };
+    card.newForm = newFormCard(card, form, tgl, name);
     save.onclick = async () => {
       save.disabled = true; note.textContent = "saving\u2026";
       try {
@@ -3126,16 +3160,11 @@
     box.textContent = "";
     const sf = skillForm();
     box.appendChild(sf);
-    if ($("skills-header-new")) {
-      $("skills-header-new").onclick = () => {
-        const t = $("skill-new-toggle");
-        if (t) { sf.scrollIntoView({ block: "nearest" }); t.click(); }
-      };
-    }
+    if ($("skills-header-new")) $("skills-header-new").onclick = () => sf.newForm.open();
     if (!state.skills.length) {
       const e = document.createElement("div");
       e.innerHTML = '<div class="empty-state"><b>No skills installed</b><span>' +
-        'Create one above, drop a <span class="mono">&lt;name&gt;/SKILL.md</span> into the skills folder, point ' +
+        'Create one with <b>\uff0b New skill</b>, drop a <span class="mono">&lt;name&gt;/SKILL.md</span> into the skills folder, point ' +
         '<span class="mono">skills_dirs</span> at the agent harness to share its packs, or enable a plugin that ships skills.</span></div>';
       box.appendChild(e);
       return;
@@ -4219,11 +4248,8 @@
       mk("Remove", "ghost-btn danger", async () => { if (!(await askConfirm("Remove gateway " + g.name + "?", { danger: true, okLabel: "Remove" }))) return; try { await gwPost({ action: "remove", name: g.name }); } catch (e) { showNotice(e.message); } renderGateways(); afterGatewayChange(); });
       card.appendChild(acts); left.appendChild(card);
     }
-    // two buttons; each opens its form (the add form is open while there is no gateway yet)
-    const opens = document.createElement("div"); opens.style.cssText = "display:flex;gap:10px;flex-wrap:wrap";
-    const addOpen = document.createElement("button"); addOpen.type = "button"; addOpen.className = "solid-btn"; addOpen.id = "gw-add-open"; addOpen.textContent = "＋ Add a gateway";
-    const findOpen = document.createElement("button"); findOpen.type = "button"; findOpen.className = "ghost-btn"; findOpen.id = "gw-find-open"; findOpen.textContent = "Find engines";
-    opens.appendChild(addOpen); opens.appendChild(findOpen); left.appendChild(opens);
+    // the two buttons at the top right open these forms (the add form is open while there is no gateway yet)
+    const closeIn = (card) => { const b = document.createElement("button"); b.type = "button"; b.className = "ghost-btn"; b.textContent = "Close"; b.onclick = () => { card.hidden = true; }; card.querySelector(".skill-head").appendChild(b); };
     // add by address
     const add = document.createElement("div"); add.className = "card"; add.style.gap = "8px"; add.id = "gw-add";
     add.innerHTML = '<div class="skill-head"><div class="skill-id"><b>Add a gateway</b><span class="src mono">an IP and port is enough: 192.0.2.10:8000 becomes http://192.0.2.10:8000/v1</span></div></div>';
@@ -4233,6 +4259,7 @@
     btn.onclick = async () => { btn.disabled = true; note.textContent = "checking\u2026"; try { const r = await gwPost({ action: "add", url: url.value.trim(), name: nm.value.trim(), key: key.value }); note.textContent = "added \u00b7 " + r.models + " models now"; url.value = ""; nm.value = ""; key.value = ""; renderGateways(); afterGatewayChange(); } catch (e) { note.textContent = e.message; } btn.disabled = false; };
     row.appendChild(btn); row.appendChild(note);
     [formRow("address", url), formRow("name", nm), formRow("key", key), row].forEach((e) => add.appendChild(e)); left.appendChild(add);
+    closeIn(add);
     // discovery
     const disc = document.createElement("div"); disc.className = "card"; disc.style.gap = "8px"; disc.id = "gw-find";
     disc.innerHTML = '<div class="skill-head"><div class="skill-id"><b>Find engines</b><span class="src mono">this machine \u00b7 hosts of known gateways \u00b7 tailnet peers \u00b7 optionally the whole LAN \u00b7 ports 11434 1234 4000 8000 8001 8080 8888 5000 3000</span></div></div>';
@@ -4242,14 +4269,13 @@
     const dbtn = document.createElement("button"); dbtn.type = "button"; dbtn.className = "solid-btn"; dbtn.textContent = "Find engines"; const dnote = document.createElement("span"); dnote.className = "hint";
     drow.appendChild(dbtn); drow.appendChild(lanRow); drow.appendChild(dnote);
     disc.appendChild(formRow("hosts", hosts)); disc.appendChild(drow); left.appendChild(disc);
+    closeIn(disc);
     add.hidden = !(state.focusAddGateway || !d.gateways.length);
     disc.hidden = !state.autoDiscover;
-    const toggleAdd = () => { add.hidden = !add.hidden; if (!add.hidden) { add.scrollIntoView({ block: "nearest" }); url.focus(); } };
-    const toggleFind = () => { disc.hidden = !disc.hidden; if (!disc.hidden) { disc.scrollIntoView({ block: "nearest" }); hosts.focus(); } };
-    addOpen.onclick = toggleAdd;
-    findOpen.onclick = toggleFind;
-    if ($("gw-header-add")) $("gw-header-add").onclick = toggleAdd;
-    if ($("gw-header-find")) $("gw-header-find").onclick = toggleFind;
+    const openAdd = () => { add.hidden = false; add.scrollIntoView({ block: "nearest" }); url.focus(); };
+    const openFind = () => { disc.hidden = false; disc.scrollIntoView({ block: "nearest" }); hosts.focus(); };
+    if ($("gw-header-add")) $("gw-header-add").onclick = openAdd;
+    if ($("gw-header-find")) $("gw-header-find").onclick = openFind;
     if (state.focusAddGateway) { state.focusAddGateway = false; url.focus(); }
     dbtn.onclick = async () => {
       dbtn.disabled = true; dnote.textContent = "probing\u2026";
@@ -4354,9 +4380,31 @@
     const promptRow = formRow(kind.value === "chat" ? "prompt" : "goal", prompt);
     const chatOnly = [formRow("model", model), toolsRow, formRow("skills", skills), formRow("instructions", sys), formRow("max tool hops", hops)];
     const cronRow = formRow("cron", cron), everyRow = formRow("every (minutes)", every);
+    // a workflow's blanks: a job that runs one gives each blank its value here (without one, every run fails)
+    const blanks = document.createElement("div"); blanks.className = "job-blanks"; blanks.style.cssText = "display:flex;flex-direction:column;gap:8px"; blanks.hidden = true;
+    let blankInputs = {}, blanksFor = null;
+    const drawBlanks = () => {
+      const wn = wfSel.value;
+      if (wn === blanksFor) return;
+      blanksFor = wn; blankInputs = {}; blanks.textContent = "";
+      const ps = wn ? ((state.workflowsCache || {})[wn] || {}).params || [] : [];
+      blanks.hidden = !ps.length;
+      for (const p of ps) {
+        const el = /diff|code|text|log|body|content/i.test(p.name) ? textareaEl(p.help || "", 3) : inputEl(p.help || "");
+        if (p.default) el.placeholder = "left empty: " + p.default;
+        else if (!p.help) el.placeholder = "the value for {{" + p.name + "}}";
+        const had = j.workflow === wn && j.params ? j.params[p.name] : undefined;
+        el.value = had === undefined || had === null ? "" : String(had);
+        el.dataset.blank = p.name;
+        el.maxLength = 2000;                                // what a job keeps of a value
+        blankInputs[p.name] = el;
+        blanks.appendChild(formRow("{{" + p.name + "}}" + (p.help ? " \u00b7 " + p.help : ""), el));
+      }
+    };
     const sync = () => {
       const c = kind.value === "chat";
       const hasWf = !!wfSel.value;
+      drawBlanks();
       promptRow.hidden = hasWf;
       chatOnly.forEach((e) => (e.hidden = !c));
       cronRow.hidden = skind.value !== "cron";
@@ -4372,16 +4420,20 @@
     const toCourtBtn = document.createElement("button"); toCourtBtn.type = "button"; toCourtBtn.className = "linky"; toCourtBtn.textContent = "Open the Court's schedules";
     toCourtBtn.onclick = () => { go("agents"); agentsTab("agents"); openPA("court", "setup"); };
     toCourt.appendChild(toCourtBtn);
-    [formRow("name", name), wfRow, typeRow, toCourt, formRow("schedule", skind), cronRow, everyRow, promptRow].concat(chatOnly).forEach((e) => form.appendChild(e));
+    [formRow("name", name), wfRow, blanks, typeRow, toCourt, formRow("schedule", skind), cronRow, everyRow, promptRow].concat(chatOnly).forEach((e) => form.appendChild(e));
     sync();
     const row = document.createElement("div"); row.style.cssText = "display:flex;gap:10px;align-items:center;flex-wrap:wrap";
     const save = document.createElement("button"); save.type = "button"; save.className = "solid-btn"; save.textContent = existing ? "Save changes" : "Create job";
     const note = document.createElement("span"); note.className = "hint";
     row.appendChild(save); row.appendChild(note); form.appendChild(row); card.appendChild(form);
-    tgl.onclick = () => { if (existing) { jobsDetail = "runs"; renderJobs(); } else { form.hidden = !form.hidden; } };
+    if (existing) tgl.onclick = () => { jobsDetail = "runs"; renderJobs(); };
+    else card.newForm = newFormCard(card, form, tgl, name);
+    card.pickWorkflow = (wn) => { wfSel.value = wn; sync(); };
     save.onclick = async () => {
       save.disabled = true; note.textContent = "saving\u2026";
-      const job = { id: j.id, name: name.value.trim(), kind: kind.value, workflow: wfSel.value || "", prompt: wfSel.value ? "" : prompt.value, enabled: j.enabled !== false,
+      const params = {};
+      if (wfSel.value) for (const k of Object.keys(blankInputs)) { if (blankInputs[k].value !== "") params[k] = blankInputs[k].value; }
+      const job = { id: j.id, name: name.value.trim(), kind: kind.value, workflow: wfSel.value || "", params, prompt: wfSel.value ? "" : prompt.value, enabled: j.enabled !== false,
         schedule: skind.value === "cron" ? { kind: "cron", cron: cron.value.trim() } : { kind: "interval", every_min: parseInt(every.value, 10) || 60 },
         model: model.value, tools: tools.checked, skills: skills.value.split(",").map((x) => x.trim()).filter(Boolean), system: sys.value, max_hops: parseInt(hops.value, 10) || 12 };
       try {
@@ -4410,21 +4462,16 @@
       if (state.pendingScheduleWorkflow) {
         const wn = state.pendingScheduleWorkflow;
         state.pendingScheduleWorkflow = null;
-        const btn = f.querySelector(".skill-head button");
-        if (btn) btn.click();
-        const sel = f.querySelector("select");
-        if (sel) { sel.value = wn; sel.dispatchEvent(new Event("change")); }
+        f.pickWorkflow(wn);
+        f.newForm.open();
+        const firstBlank = f.querySelector(".job-blanks input, .job-blanks textarea");
+        if (firstBlank) firstBlank.focus();
       }
     }
     if ($("jobs-header-new")) {
       $("jobs-header-new").onclick = () => {
         const card = left.querySelector(".job-new");
-        if (!card) return;
-        const btn = card.querySelector(".skill-head button");
-        if (btn) btn.click();
-        card.scrollIntoView({ block: "nearest" });
-        const inp = card.querySelector("input");
-        if (inp && !inp.closest("[hidden]")) inp.focus();
+        if (card && card.newForm) card.newForm.open();
       };
     }
     const on = d.jobs.filter((j) => j.enabled).length;
@@ -5105,7 +5152,8 @@
     const save = document.createElement("button"); save.type = "button"; save.className = "solid-btn"; save.textContent = name ? "Save changes" : "Create workflow";
     const note = document.createElement("span"); note.className = "hint";
     row.appendChild(save); row.appendChild(note); form.appendChild(row); card.appendChild(form);
-    tgl.onclick = () => { if (name) { wfDetail = "run"; renderWorkflows(); } else form.hidden = !form.hidden; };
+    if (name) tgl.onclick = () => { wfDetail = "run"; renderWorkflows(); };
+    else card.newForm = newFormCard(card, form, tgl, nm);
     save.onclick = async () => {
       save.disabled = true; note.textContent = "saving…";
       const params = (w.params || []).filter((p) => p.default || p.help);
@@ -5127,12 +5175,7 @@
     if ($("wf-header-new")) {
       $("wf-header-new").onclick = () => {
         const card = left.querySelector(".wf-new");
-        if (!card) return;
-        const btn = card.querySelector(".skill-head button");
-        if (btn) btn.click();
-        card.scrollIntoView({ block: "nearest" });
-        const inp = card.querySelector("input");
-        if (inp && !inp.closest("[hidden]")) inp.focus();
+        if (card && card.newForm) card.newForm.open();
       };
     }
     const names = Object.keys(wfs).sort();
@@ -6662,7 +6705,7 @@
     const tabs = mk("div", "pa-tabs");
     for (const [key, label] of tabsOf) {
       const n = key === "memory" ? d.memory.length : key === "inbox" ? d.inbox.filter((w) => ["new", "deferred", "parked", "running"].includes(w.state)).length : 0;
-      const b = mkBtn(label + (n ? " " + n : ""), key === state.pa.tab ? "on" : "", () => openPA(id, key)); b.dataset.patab = key;
+      const b = mkBtn(label + (n ? " " + n : ""), key === state.pa.tab ? "on" : "tab", () => openPA(id, key)); b.dataset.patab = key;
       tabs.appendChild(b);
     }
     box.appendChild(tabs);
@@ -8654,9 +8697,11 @@
     }
     barHost.appendChild(tabs);
     if ($("evals-header-new-set")) {
-      $("evals-header-new-set").onclick = () => {
-        evals.tab = "sets"; evals.editSet = null; renderEvals();
-        setTimeout(() => { const n = $("eval-set-name"); if (n) n.focus(); }, 0);
+      $("evals-header-new-set").onclick = async () => {
+        // a form for a new set that is already open stays as it is: a second press must not wipe it
+        if (!(evals.tab === "sets" && evals.editSet === null && $("eval-set-name"))) { evals.tab = "sets"; evals.editSet = null; await renderEvals(); }
+        const n = $("eval-set-name");
+        if (n) { n.scrollIntoView({ block: "nearest" }); n.focus(); }
       };
     }
     if (evals.tab === "sets") evalsSets(box, d); else evalsRuns(box, d);
@@ -8965,11 +9010,6 @@
     if (evals.editSet !== undefined) {
       const existing = evals.editSet ? d.sets.find((s) => s.id === evals.editSet) : null;
       box.appendChild(evalSetForm(existing, (id) => { evals.editSet = undefined; if (id) evals.openSet = id; renderEvals(); }));
-    } else {
-      const bar = evalEl("div", "line"); bar.style.display = "flex";
-      const nb = evalBtn("＋ New test set", "solid-btn", () => { evals.editSet = null; renderEvals(); }); nb.id = "eval-new-set";
-      bar.appendChild(nb);
-      box.appendChild(bar);
     }
     for (const s of d.sets) {
       const card = evalEl("div", "eval-set"); card.dataset.id = s.id;
@@ -9587,16 +9627,17 @@
   });
 
   /* ---------------- Cmd/Ctrl-K: jump to any screen, guide or action ---------------- */
+  // [the name on the screen, the screen, words to find it by, the name it had before 0.9.2a]
   const JUMPS = [
-    ["Playground", "playground", "chat"], ["Sessions", "sessions", "history chats traces"], ["Projects", "projects", "folders"],
-    ["Models", "models", "list"], ["Deploy", "recipes", "recipes serve machines install dgx-serve"], ["Gateways", "gateways", "endpoints engines"],
-    ["Cluster", "cluster", "gpu monitor nodes"], ["MCP servers", "mcp", "tools"], ["Skills", "skills", "tools"], ["Plugins", "plugins", "tools"],
-    ["Agents", "agents", "master sultan run goal"], ["Workflows", "workflows", "prompts"], ["Jobs", "jobs", "schedule cron"],
-    ["Usage", "usage", "tokens cost"], ["Traces", "traces", "model calls tool runs prompt reply slow errors spans opentelemetry"], ["Evals", "evals", "tests score benchmark judge compare measure quality"], ["Health", "health", "alerts history engine down queue uptime charts"], ["Audit log", "audit", "changes history who security sandbox"], ["Settings", "settings", "profiles roles updates"], ["Video studio", "video", ""],
+    ["Playground", "playground", "chat"], ["Chat History", "sessions", "history chats traces", "Sessions"], ["Projects", "projects", "folders lab scope"],
+    ["Loaded Models", "models", "list", "Models"], ["Deploy", "recipes", "recipes serve machines install dgx-serve"], ["Gateways & Keys", "gateways", "endpoints engines client keys", "Gateways"],
+    ["Live Rack", "cluster", "gpu monitor nodes", "Cluster"], ["MCP & CLI Tools", "mcp", "tools extensions wrap command", "MCP servers"], ["Skills", "skills", "tools extensions"], ["Plugins", "plugins", "tools extensions"],
+    ["Agents & Court", "agents", "master sultan run goal", "Agents"], ["Templates", "workflows", "prompts automations", "Workflows"], ["Schedules", "jobs", "schedule cron automations", "Jobs"],
+    ["14-Day Usage", "usage", "tokens cost", "Usage"], ["Call & Tool Traces", "traces", "model calls tool runs prompt reply slow errors spans opentelemetry", "Traces"], ["Evals", "evals", "tests score benchmark judge compare measure quality"], ["Health & Alerts", "health", "alerts history engine down queue uptime charts", "Health"], ["Audit Log", "audit", "changes history who security sandbox", "Audit log"], ["Settings", "settings", "profiles roles updates", "App Settings"], ["Video studio", "video", ""],
   ];
   function paletteItems() {
     const items = JUMPS.filter(([, s]) => { const n = document.querySelector(`[data-nav="${s}"]`); return n && !n.hidden; })
-      .map(([label, s, kw]) => ({ label, kind: "screen", kw, run: () => go(s) }));
+      .map(([label, s, kw, was]) => ({ label, kind: "screen", kw: kw + (was ? " " + was : ""), was, run: () => go(s) }));
     items.push({ label: "Agents settings", kind: "screen", kw: "court plane workers", run: () => { go("agents"); agentsTab("settings"); } });
     items.push({ label: "New chat", kind: "action", kw: "", run: newChat });
     items.push({ label: "Light or dark theme", kind: "action", kw: "theme", run: () => $("theme-btn").click() });
@@ -9618,7 +9659,9 @@
     const draw = () => {
       const q = inp.value.trim().toLowerCase();
       // a title that starts with the text first, then one that contains it, then a keyword match
-      const rank = (it) => { const l = it.label.toLowerCase(); return l.startsWith(q) ? 0 : l.split(/\W+/).some((w) => w.startsWith(q)) ? 1 : l.includes(q) ? 2 : 3; };
+      // (a screen is ranked by the name it has and by the name it had: either one typed finds it first)
+      const rank1 = (l) => (l.startsWith(q) ? 0 : l.split(/\W+/).some((w) => w.startsWith(q)) ? 1 : l.includes(q) ? 2 : 3);
+      const rank = (it) => Math.min(rank1(it.label.toLowerCase()), it.was ? rank1(it.was.toLowerCase()) : 3);
       shown = paletteItems().filter((it) => !q || (it.label + " " + it.kw).toLowerCase().includes(q))
         .map((it, i) => [q ? rank(it) : 0, i, it]).sort((x, y) => x[0] - y[0] || x[1] - y[1]).map((x) => x[2]).slice(0, 12);
       sel = Math.min(sel, Math.max(0, shown.length - 1));
@@ -9973,7 +10016,7 @@
     $("avatar").textContent = (state.cfg.identity.user || "B")[0].toUpperCase();
     updateFirstRun();
     showWarnings();
-    if (state.cfg.video) { $("nav-video").hidden = false; vidRefresh(); }
+    if (state.cfg.video) { $("nav-video").hidden = false; vidRefresh(); sideMore(); }
     if (state.cfg.netcheck) $("netcheck-card").hidden = false;
     await loadModels();
     if (state.cfg.mcp) loadTools();

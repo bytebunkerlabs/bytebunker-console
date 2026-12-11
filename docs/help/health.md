@@ -5,7 +5,7 @@ screen: health
 order: 123
 summary: What every engine and machine did over the last hour, day, week or month, and alerts when one stops, queues or fills up
 ---
-[Cluster](#cluster) shows what your engines are doing now. [Health](#health) keeps it: once a minute the app writes down what each rack monitor reports, and keeps a month. Find it under **Observe**.
+[Cluster](#cluster) shows what your engines are doing now. [Health](#health) keeps it: once a minute the app writes down what each rack monitor reports, and keeps a month. Find it under **Cluster** in the sidebar, on the **Health & Alerts** card.
 
 ## The charts
 
@@ -32,7 +32,7 @@ An alert fires when something has held for its time, and clears once it has stop
 - **A disk is nearly full.** This one fires at once.
 - **Model calls fail**: several, and a large share of all calls, within a quarter of an hour. A call you stopped is not a failure.
 
-A firing alert shows at the top of this screen, puts a dot on **Observe** in the sidebar, and is written to the [Audit log](#audit) when it fires and when it clears, with how long it lasted. **Alert rules**, at the bottom, switches each one on or off and sets its number.
+A firing alert shows at the top of this screen, puts its count on **Cluster** in the sidebar, and is written to the [Audit log](#audit) when it fires and when it clears, with how long it lasted. **Alert rules**, at the bottom, switches each one on or off and sets its number.
 
 ## Being told away from the app
 

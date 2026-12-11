@@ -246,7 +246,7 @@ class EndToEndSmartToolsAndLabTest(unittest.TestCase):
                 "terminal": {"command": "python3", "args": ["mcp_terminal.py", ws], "enabled": True},
             },
             "tool_policy": {"*": "allow"},
-        })
+        }, env={"BYTEBUNKER_HOME": os.path.join(cls.tmp, "apphome")})      # a wrapped tool's default folder is in here
 
     @classmethod
     def tearDownClass(cls):

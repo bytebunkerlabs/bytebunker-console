@@ -3,9 +3,11 @@
 Local models lose speed and accuracy when 60-100 MCP tool JSON schemas are
 dumped into every turn. This module keeps the default prompt lean:
 
-  1. Core baseline tools stay loaded: sandboxed Bash (mcp_terminal), tools
-     pinned to the active Project or Chat, tools named in attached Skills'
-     `tools:` frontmatter, and packs already used earlier in the chat.
+  1. Core baseline tools stay loaded: the app's own servers (sandboxed Bash
+     from mcp_terminal, and scheduling from mcp_jobs, so "remind me every
+     morning" finds its tool whatever else is installed), tools pinned to
+     the active Project or Chat, tools named in attached Skills' `tools:`
+     frontmatter, and packs already used earlier in the chat.
   2. Unloaded MCP packs are ranked for the user's message by a DecisionRouter:
        - ModelDecisionRouter when `roles.decision` names a live local model
          (a tiny JSON classification prompt, <300 tokens, temp=0, fallback on
@@ -283,6 +285,7 @@ def select_turn_tools(
     mode: str = "smart",
     query: str = "",
     terminal_names: set[str] | None = None,
+    core_servers: set[str] | None = None,
     pinned_servers: set[str] | None = None,
     activated_servers: set[str] | None = None,
     skill_tool_patterns: list[str] | None = None,
@@ -321,6 +324,14 @@ def select_turn_tools(
         srv = server_of(tname)
         if srv in packs:
             keep_servers.add(srv)
+    # 1b. So are the app's other own servers (jobs): a handful of tools, and the app's own features. One the
+    #     user marked on-demand waits behind the loader like any other; and they do not count against the
+    #     room the router has for the packs it picks (step 4)
+    core_kept = set()
+    for srv in core_servers or ():
+        if srv in packs and srv not in keep_servers and not ((specs or {}).get(srv) or {}).get("on_demand"):
+            keep_servers.add(srv)
+            core_kept.add(srv)
     # 2. Servers already used earlier in this session stay warm
     for tname in prior_used_tools or ():
         srv = server_of(tname)
@@ -336,10 +347,10 @@ def select_turn_tools(
     # 4. Decision router (local decision model if configured, else fast heuristic)
     rtr = router or HeuristicDecisionRouter()
     decision = rtr.decide(query, packs, pinned_servers=keep_servers)
-    cur_count = sum(len(packs[s]["tools"]) for s in keep_servers if s in packs)
+    cur_count = sum(len(packs[s]["tools"]) for s in keep_servers if s in packs and s not in core_kept)
     for srv in decision.get("servers") or []:
         if srv in packs and srv not in keep_servers:
-            if cur_count + len(packs[srv]["tools"]) <= max(auto_cap, cur_count + 1) or not keep_servers:
+            if cur_count + len(packs[srv]["tools"]) <= max(auto_cap, cur_count + 1) or not (keep_servers - core_kept):
                 keep_servers.add(srv)
                 cur_count += len(packs[srv]["tools"])
 

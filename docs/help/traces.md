@@ -5,7 +5,7 @@ screen: traces
 order: 122
 summary: Every model call and tool run: what was sent, what came back, how long it took, and why one failed
 ---
-[Traces](#traces) lists every call to a model and every tool run, newest first, whoever started it: the Playground, `bb`, a job, a workflow or an agent that works in the app. It reads the trace log, so it also shows the days before you first opened it. Find it under **Observe**, beside [Usage](#usage), [Health](#health) and the [Audit log](#audit).
+[Traces](#traces) lists every call to a model and every tool run, newest first, whoever started it: the Playground, `bb`, a job, a workflow or an agent that works in the app. It reads the trace log, so it also shows the days before you first opened it. Find it under **Traces & Usage** in the sidebar, beside [Usage](#usage).
 
 Each line says when the call started, which model or tool it was, the chat it belongs to, and:
 

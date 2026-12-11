@@ -45,6 +45,8 @@ def extra_path():
     return ["/opt/homebrew/bin", "/usr/local/bin", os.path.join(home, ".local", "bin")]
 START_TIMEOUT = 25  # server boot + initialize
 CALL_TIMEOUT = 120  # one tools/call
+RECONNECT_EVERY = 20    # seconds after a failed try to reach a network server again before the next one
+RECONNECT_TIMEOUT = 5   # each step of such a try: it runs inside somebody's tool call, so it gives up soon
 
 
 def jobs_by_hand(command, args, here, path):
@@ -319,11 +321,14 @@ class HttpMCPServer:
     without requiring Node, npm, or external bridge packages.
     """
 
-    def __init__(self, name, spec):
+    def __init__(self, name, spec, start_timeout=None):
         self.name = name
         self.spec = spec
         self.url = str(spec.get("url") or "").strip()
         self.transport = str(spec.get("transport") or "auto").strip().lower()
+        self._start_timeout = start_timeout     # None: START_TIMEOUT, read when it is used
+        self._sse_url = None                    # the address the stream was found at
+        self._slock = threading.Lock()          # one renewal of the HTTP session at a time
         self.headers = {str(k): str(v) for k, v in (spec.get("headers") or {}).items() if str(v).strip()}
         env = spec.get("env") or {}
         if "AUTHORIZATION" in env and "Authorization" not in self.headers:
@@ -340,14 +345,15 @@ class HttpMCPServer:
         self._mode = None          # "http" | "sse"
         self._session_id = None
         self._post_url = self.url
-        self._sse_resp = None
-        self._sse_conn = None
-        self._sse_ready = threading.Event()
+        self._sse_sock = None      # the stream's socket: shut down to wake the reader, which then closes the rest
         self._reader = None
 
     @property
     def alive(self):
         return not self._dead
+
+    def _st(self):
+        return self._start_timeout or START_TIMEOUT
 
     def _next_id(self):
         with self._lock:
@@ -365,13 +371,13 @@ class HttpMCPServer:
         path = (u.path or "/") + (("?" + u.query) if u.query else "")
         return cls(u.hostname, port, timeout=timeout), path
 
-    def _http_post(self, url, payload, timeout=CALL_TIMEOUT, want_reply=True):
+    def _http_post(self, url, payload, timeout=CALL_TIMEOUT, want_reply=True, session=True):
         conn, path = self._open_conn(url, timeout)
         try:
             hdrs = dict(self.headers)
             hdrs["Content-Type"] = "application/json"
             hdrs["Accept"] = "application/json, text/event-stream"
-            if self._session_id:
+            if self._session_id and session:
                 hdrs["Mcp-Session-Id"] = self._session_id
             conn.request("POST", path, body=json.dumps(payload).encode("utf-8"), headers=hdrs)
             resp = conn.getresponse()
@@ -410,24 +416,69 @@ class HttpMCPServer:
             except Exception:
                 pass
 
+    @staticmethod
+    def _keepalive(sock):
+        """Ask the system to notice a peer that is gone (a laptop that slept, a pulled cable): without it a
+        quiet stream looks healthy forever. Best effort; the names differ by system."""
+        import socket
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        except (OSError, ValueError):
+            return
+        for name, value in (("TCP_KEEPIDLE", 60), ("TCP_KEEPALIVE", 60), ("TCP_KEEPINTVL", 15), ("TCP_KEEPCNT", 4)):
+            opt = getattr(socket, name, None)
+            if opt is not None:
+                try:
+                    sock.setsockopt(socket.IPPROTO_TCP, opt, value)
+                except (OSError, ValueError):
+                    pass
+
+    def _fail(self, reason):
+        """The link is gone: say why, and fail every call that waits on it now instead of at its timeout."""
+        with self._plock:
+            self._dead = self._dead or reason
+            waiting = list(self._pending.values())
+            self._pending.clear()
+        for w in waiting:
+            w.msg = {"error": self._dead}
+            w.event.set()
+
     def _start_sse(self, sse_url):
+        import socket
         import urllib.parse
-        conn, path = self._open_conn(sse_url, START_TIMEOUT)
+        conn, path = self._open_conn(sse_url, self._st())
         hdrs = dict(self.headers)
         hdrs["Accept"] = "text/event-stream"
         hdrs["Cache-Control"] = "no-cache"
-        conn.request("GET", path, headers=hdrs)
-        resp = conn.getresponse()
+        try:
+            conn.request("GET", path, headers=hdrs)
+            # kept from here: when a server ends its stream by closing (no chunks), getresponse() lets go of
+            # the connection's socket, and the stream's timeout could then never be lifted nor its read woken
+            sock = conn.sock
+            resp = conn.getresponse()
+        except Exception:
+            conn.close()
+            raise
         if resp.status != 200 or "text/event-stream" not in (resp.getheader("Content-Type") or "").lower():
             body = resp.read(512).decode("utf-8", "replace")
             conn.close()
             raise RuntimeError("SSE handshake failed at %s (HTTP %d %s)" % (sse_url, resp.status, body[:120]))
-        # Once connected, drop socket timeout so idle SSE connection stays open
-        if getattr(conn, "sock", None) is not None:
-            conn.sock.settimeout(None)
-        self._sse_conn = conn
-        self._sse_resp = resp
-        self._sse_ready.clear()
+        if sock is not None:
+            try:
+                sock.settimeout(None)       # a quiet stream is a healthy one: no timeout on its reads
+            except OSError:
+                pass
+            self._keepalive(sock)
+        ready = threading.Event()
+        box = {"adopted": False, "why": None, "over": False}
+
+        def wake():
+            """End the stream from outside its reader: the read returns, and the reader closes what it owns."""
+            if sock is not None:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
 
         def loop():
             event_type = "message"
@@ -436,7 +487,7 @@ class HttpMCPServer:
             try:
                 while not self._dead:
                     raw = resp.readline()
-                    if not raw:
+                    if not raw or box["over"]:          # (given up on: whatever it says now is not ours)
                         break
                     line = raw.decode("utf-8", "replace").rstrip("\r\n")
                     if not line:
@@ -445,7 +496,7 @@ class HttpMCPServer:
                             data_lines.clear()
                             if event_type == "endpoint":
                                 self._post_url = urllib.parse.urljoin(sse_url, data.strip())
-                                self._sse_ready.set()
+                                ready.set()
                             else:
                                 try:
                                     msg = json.loads(data)
@@ -467,20 +518,27 @@ class HttpMCPServer:
                         data_lines.append(line[5:].lstrip(" "))
             except Exception as e:
                 reason = "SSE read error: %s" % e
-            with self._plock:
-                self._dead = self._dead or reason
-                waiting = list(self._pending.values())
-                self._pending.clear()
-            for w in waiting:
-                w.msg = {"error": self._dead}
-                w.event.set()
+            # the reader alone closes the response it reads: a close from another thread waits on the read
+            for obj in (resp, conn):
+                try:
+                    obj.close()
+                except Exception:
+                    pass
+            box["why"] = reason
+            ready.set()                     # whoever waits for the endpoint learns the stream is over
+            if box["adopted"]:
+                self._fail(reason)
 
-        self._reader = threading.Thread(target=loop, name="mcp-sse-" + self.name, daemon=True)
-        self._reader.start()
-        if not self._sse_ready.wait(START_TIMEOUT):
-            self.stop()
+        reader = threading.Thread(target=loop, name="mcp-sse-" + self.name, daemon=True)
+        reader.start()
+        if not ready.wait(self._st()):
+            box["over"] = True
+            wake()                          # this attempt only: the next address may still answer
             raise TimeoutError("SSE server at %s did not send an endpoint event" % sse_url)
-        self._mode = "sse"
+        box["adopted"] = True
+        if box["why"] is not None:
+            raise RuntimeError("%s (%s)" % (box["why"], sse_url))
+        self._sse_sock, self._reader, self._mode, self._sse_url = sock, reader, "sse", sse_url
 
     def _rpc(self, method, params=None, timeout=CALL_TIMEOUT):
         if self._dead:
@@ -490,7 +548,13 @@ class HttpMCPServer:
         if params is not None:
             req["params"] = params
         if self._mode == "http":
-            _, msg = self._http_post(self._post_url, req, timeout=timeout, want_reply=True)
+            sid = self._session_id
+            status, msg = self._http_post(self._post_url, req, timeout=timeout, want_reply=True)
+            if status == 404 and sid and method != "initialize":
+                # the server no longer knows our session (it was restarted): a new one, and the question again
+                self._new_http_session(sid)
+                req["id"] = self._next_id()
+                status, msg = self._http_post(self._post_url, req, timeout=timeout, want_reply=True)
             if not isinstance(msg, dict):
                 raise RuntimeError("empty HTTP MCP response for %s" % method)
             if "__http_error__" in msg:
@@ -524,29 +588,46 @@ class HttpMCPServer:
             raise RuntimeError(str(msg["error"])[:400])
         return msg.get("result", {})
 
+    INIT = {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "bytebunker-console", "version": "1"}}
+
+    def _new_http_session(self, stale):
+        """Open a new session with a server that answered 404 to the old one. One call does it; the others
+        that met the same 404 find it done. Until it is done the old session stays in hand: a call sent
+        meanwhile meets the 404 too and waits here, and a renewal that fails is tried again by the next call."""
+        with self._slock:
+            if self._session_id != stale:
+                return
+            status, msg = self._http_post(self.url, {"jsonrpc": "2.0", "id": self._next_id(), "method": "initialize",
+                                                     "params": self.INIT}, timeout=self._st(), want_reply=True, session=False)
+            if status >= 400 or not isinstance(msg, dict) or "result" not in msg:
+                raise RuntimeError("the server dropped the session and would not open a new one (HTTP %d)" % status)
+            if self._session_id == stale:
+                self._session_id = None                 # it opened none this time: it keeps no sessions now
+            self._notify("notifications/initialized", {})
+        try:
+            self.tools = (self._rpc("tools/list", {}, timeout=self._st()) or {}).get("tools", []) or self.tools
+        except Exception:   # noqa: BLE001 - the tools it had are still the best guess
+            pass
+
     def _notify(self, method, params=None):
         msg = {"jsonrpc": "2.0", "method": method}
         if params is not None:
             msg["params"] = params
         try:
-            self._http_post(self._post_url, msg, timeout=START_TIMEOUT, want_reply=False)
+            self._http_post(self._post_url, msg, timeout=self._st(), want_reply=False)
         except Exception:
             pass
 
     def start(self):
         import urllib.parse
-        init_params = {
-            "protocolVersion": "2025-06-18",
-            "capabilities": {},
-            "clientInfo": {"name": "bytebunker-console", "version": "1"},
-        }
+        init_params = self.INIT
         want_sse = self.transport == "sse" or self.url.rstrip("/").endswith("/sse")
         init_res = None
         if not want_sse:
             try:
                 status, msg = self._http_post(self.url, {"jsonrpc": "2.0", "id": self._next_id(),
                                                          "method": "initialize", "params": init_params},
-                                              timeout=START_TIMEOUT, want_reply=True)
+                                              timeout=self._st(), want_reply=True)
                 if status < 400 and isinstance(msg, dict) and "result" in msg:
                     self._mode = "http"
                     self._post_url = self.url
@@ -559,7 +640,7 @@ class HttpMCPServer:
                     raise
         if self._mode != "http":
             candidates = [self.url]
-            if not self.url.rstrip("/").endswith("/sse"):
+            if not self.url.rstrip("/").endswith("/sse") and not self.spec.get("_exact"):
                 candidates.append(urllib.parse.urljoin(self.url.rstrip("/") + "/", "sse"))
             last_err = None
             for cand in candidates:
@@ -571,25 +652,32 @@ class HttpMCPServer:
                     last_err = e
             if last_err is not None:
                 raise RuntimeError(str(last_err))
-            init_res = self._rpc("initialize", init_params, timeout=START_TIMEOUT)
+            init_res = self._rpc("initialize", init_params, timeout=self._st())
         _ = init_res
         self._notify("notifications/initialized", {})
-        self.tools = (self._rpc("tools/list", {}, timeout=START_TIMEOUT) or {}).get("tools", [])
+        self.tools = (self._rpc("tools/list", {}, timeout=self._st()) or {}).get("tools", [])
 
     def stop(self):
-        self._dead = self._dead or "stopped"
-        for obj in (self._sse_resp, self._sse_conn):
-            if obj is not None:
-                try:
-                    obj.close()
-                except Exception:
+        """Never waits on the stream: its socket is shut down, which ends the reader's read, and the reader
+        closes the response itself. (Closing the response from here would wait for that read, forever on a
+        quiet stream, with the host's lock held.)"""
+        import os
+        import socket
+        self._fail("stopped")
+        sock, self._sse_sock = self._sse_sock, None
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        reader = self._reader
+        if reader is not None and reader is not threading.current_thread():
+            reader.join(2)
+            if reader.is_alive() and sock is not None and os.name == "nt":
+                try:        # on Windows a shutdown does not always end a read that is under way: closing does
+                    socket.close(sock.detach())
+                except (OSError, ValueError):
                     pass
-        with self._plock:
-            waiting = list(self._pending.values())
-            self._pending.clear()
-        for w in waiting:
-            w.msg = {"error": "stopped"}
-            w.event.set()
 
     def call(self, tool, args, timeout=CALL_TIMEOUT):
         return self._rpc("tools/call", {"name": tool, "arguments": args or {}}, timeout=timeout)
@@ -608,6 +696,9 @@ class MCPHost:
         self.status = {}
         self.specs = {}
         self._lock = threading.Lock()
+        self._relock = threading.Lock()      # guards the table of locks below
+        self._relocks = {}                   # server name -> its lock: one reconnect of a server at a time
+        self._retried = {}                   # server name -> (the server that could not be reached again, when)
         if servers_cfg is not None:
             self.sync(servers_cfg)
 
@@ -694,6 +785,55 @@ class MCPHost:
     def restart(self, name, servers_cfg):
         return self.sync(servers_cfg, restart=(name,))
 
+    def _reconnect(self, srv, dead):
+        """A server reached over the network whose link dropped (it was restarted, this computer slept) is
+        connected again by the next call to it, not by hand. A local process that exited is left as it is:
+        its last words are worth a look first. Returns the server to use now, or None.
+
+        The try runs inside a tool call, so it is short: the address and the way that worked before, a few
+        seconds per step, one server's try never waiting on another's. After a try that failed, calls say so
+        at once for RECONNECT_EVERY seconds."""
+        spec = self.specs.get(srv)
+        http_spec = self._native_http_spec(spec) if spec else None
+        if not http_spec:
+            return None
+        with self._relock:
+            lock = self._relocks.setdefault(srv, threading.Lock())
+        with lock:
+            cur = self.servers.get(srv)
+            if cur is not dead:                         # another call got here first, or the server was changed
+                return cur if (cur is not None and cur.alive) else None
+            tried = self._retried.get(srv)
+            if tried and tried[0] is dead and time.time() - tried[1] < RECONNECT_EVERY:
+                return None
+            again = dict(http_spec)
+            if getattr(dead, "_mode", None) == "sse" and getattr(dead, "_sse_url", None):
+                again.update(url=dead._sse_url, transport="sse", _exact=True)
+            elif getattr(dead, "_mode", None) == "http":
+                again.update(transport="http")
+            fresh = HttpMCPServer(srv, again, start_timeout=RECONNECT_TIMEOUT)
+            try:
+                fresh.start()
+            except Exception:   # noqa: BLE001 - still gone: the call says so
+                fresh.stop()
+                self._retried[srv] = (dead, time.time())    # from the end of the try: the next is not at once
+                return None
+            if not self._lock.acquire(timeout=5):       # a change to the servers is under way: it decides
+                fresh.stop()
+                return None
+            try:
+                cur = self.servers.get(srv)
+                if cur is not dead:                     # Restart was pressed meanwhile: that one stands
+                    fresh.stop()
+                    return cur if (cur is not None and cur.alive) else None
+                self.servers[srv] = fresh
+                self.status[srv] = {"state": "ready", "tools": len(fresh.tools)}
+            finally:
+                self._lock.release()
+            dead.stop()
+            self._retried.pop(srv, None)
+            return fresh
+
     def tool_annotations(self, flat_name):
         """MCP tool annotations (readOnlyHint, destructiveHint, …) for approvals."""
         if SEP not in flat_name:
@@ -734,8 +874,16 @@ class MCPHost:
         if not s:
             return "no such MCP server: %s" % srv, True
         if not s.alive:
-            self.status[srv] = {"state": "error", "tools": 0, "error": s._dead or "server exited"}
-            return "MCP server %s is not running (%s); restart it on the MCP screen" % (srv, s._dead or "exited"), True
+            again = self._reconnect(srv, s) if isinstance(s, HttpMCPServer) else None
+            if again is None:
+                cur = self.servers.get(srv)
+                if cur is not None and cur is not s and cur.alive:
+                    again = cur                         # Restart was pressed meanwhile: that one answers
+                else:
+                    if cur is s:                        # (one put in its place meanwhile has a state of its own)
+                        self.status[srv] = {"state": "error", "tools": 0, "error": s._dead or "server exited"}
+                    return "MCP server %s is not running (%s); restart it on the MCP screen" % (srv, s._dead or "exited"), True
+            s = again
         try:
             call_timeout = CALL_TIMEOUT
             if isinstance(args, dict) and args.get("timeout_s"):

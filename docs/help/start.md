@@ -26,7 +26,20 @@ The checklist on the Help home measures each of these and links to the fix.
 
 ## Finding your way
 
-- **Models** in the sidebar holds three tabs: Models, Deploy and Gateways. **Tools** holds MCP servers, Skills and Plugins.
+- The sidebar has nine places. Several hold more than one screen, shown as cards across the top:
+
+| In the sidebar | Its screens |
+|---|---|
+| **Projects & History** | Projects, Chat History |
+| **Models** | Deploy, Loaded Models, Gateways & Keys, Evals |
+| **Cluster** | Live Rack, Health & Alerts |
+| **Automations** | Templates, Schedules |
+| **Extensions** | MCP & CLI Tools, Skills, Plugins |
+| **Traces & Usage** | Call & Tool Traces, 14-Day Usage |
+| **Settings** | App Settings, Audit Log |
+
+- Your latest chats are listed under **Playground**.
+- **Templates** are your workflows and **Schedules** are your jobs: these guides and `bb` call them workflows and jobs. **Chat History** is the Sessions screen.
 - Press **Cmd-K** on a Mac, or **Ctrl-K** elsewhere, to jump to any screen, guide or action by typing part of its name.
 - The Playground keeps the controls most people use in view. Temperature, top-p, seed, JSON mode and the rest are under **Advanced**, which says "changed" when any of them differs from the default.
 

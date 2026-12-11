@@ -112,7 +112,7 @@ const until = async (fn, ms) => { const end = Date.now() + (ms || 15000); for (;
   await page.locator('.eval-set[data-id="python"] button', { hasText: "Open" }).click(); await sleep(900);
   check("evals: a shipped set opens on its tests, and cannot be changed", await page.locator('.eval-set[data-id="python"] .eval-item').count() === 50
         && await page.locator('.eval-set[data-id="python"] #eval-item-form').count() === 0 && await page.locator('.eval-set[data-id="python"] button', { hasText: "Delete" }).count() === 0);
-  await page.click("#eval-new-set"); await sleep(300);
+  await page.click("#evals-header-new-set"); await sleep(700);
   await page.fill("#eval-set-name", "Journey answers");
   await page.selectOption("#eval-set-how", "contains");
   await page.locator("#eval-set-form button", { hasText: "Save" }).click(); await sleep(900);

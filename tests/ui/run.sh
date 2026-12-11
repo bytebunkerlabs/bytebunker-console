@@ -67,7 +67,7 @@ export BB_UI_TOKEN
 for i in $(seq 1 100); do curl -s -H "X-BB-Token: $BB_UI_TOKEN" "$BB_UI_BASE/api/tools" | grep -q fake__echo && break; sleep 0.1; done
 
 rc=0
-for t in journeys app agents parity traces evals health hidden fonts chat dialogs; do
+for t in journeys app agents parity traces evals health hidden fonts chat dialogs layout; do
   echo "== $t"
   NODE_OPTIONS="${NODE_OPTIONS:-} --require $R/tests/ui/_auth.js" node "tests/ui/$t.js" || { rc=1; echo "   (server log: $H/server.log)"; tail -20 "$H/server.log"; }
 done

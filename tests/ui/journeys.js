@@ -15,7 +15,7 @@ const check = (name, ok, detail) => { results.push([name, !!ok, detail || ""]); 
   await page.waitForTimeout(1500);
 
   // ---- Jobs: an event refreshes the list but keeps a half-typed form
-  await page.click("#jobs-left .job-new button");            // + New job
+  await page.click("#jobs-header-new");                      // + New schedule, at the top right
   const nameBox = page.locator("#jobs-left .job-new input").first();
   await nameBox.fill("half-typed name");
   const saved = await post("/api/jobs", { action: "save", job: { name: "from elsewhere", kind: "chat", prompt: "hello", schedule: { kind: "cron", cron: "0 9 * * *" }, model: "fake-model", tools: false } });

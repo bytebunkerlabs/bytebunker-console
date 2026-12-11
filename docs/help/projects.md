@@ -12,6 +12,9 @@ A project keeps related work in one place: its chats, from the app and from [bb]
 | **Folder** | where bb works for it, and where a chat opened in a terminal starts. It is made when it is not there |
 | **Instructions** | what every chat in it should know: the codebase, its conventions, what to avoid. They go ahead of each chat's own system prompt |
 | **Profile** | what bb, workflows and jobs in it use when they name none. In the Playground, the panel's settings come first |
+| **Pinned tool packs** | tool servers loaded in every turn of the project, by name. → [Tools (MCP)](help:mcp) |
+| **Attached skills** | skills attached to every chat in it |
+| **Lab scope** | the hosts its tools may reach. Empty means any. See below |
 
 ## Make one
 
@@ -43,6 +46,19 @@ It opens in a PowerShell window.
 ::: linux
 A server reached from a browser cannot open a window on your screen, so it shows the command to run on the computer it runs on.
 :::
+
+## Lab scope
+
+A project for work on a lab can name the hosts that work may touch: addresses (`127.0.0.1`), ranges (`192.168.50.0/24`), names (`files.lab.example`) and whole domains (`*.lab.example`). Before a tool call of the project runs, ByteBunker reads the hosts the call names. If one is outside the list, the call does not run, the model is told which host and why, and the [Audit log](#audit) keeps a line.
+
+Where a host is read:
+
+- a field that names one, such as a request's target host or a URL;
+- a command line: its URLs, addresses and ranges, `host:port`, `user@host` given to ssh and its kin, `host:path` given to scp or rsync, the value of a flag like `--target` or `--host`, and the host names given to a network program such as curl or nmap, or to a command you wrapped as a tool. A program is found behind `sudo`, `env`, `docker exec`, `bash -c` and the like.
+
+What is left alone, on purpose: the payload of a request. A test request has to carry other hosts in its headers or its parameters, and those are not where it goes.
+
+> **Warning:** the scope is a guard against a mistake, not a wall. It reads what a call says. It does not follow a shell variable, a script the command runs, or a name that resolves somewhere else. What it cannot tell from other words it leaves alone rather than guess: a one-word host name in a command, as in `ping dc01`; a host whose name ends like a file's, as in `curl get.example.sh`, unless a scheme, a port or a path follows; and a two-part name right after a flag, as in `curl -s example.mobi`, unless it ends in `.com`, `.net`, `.org`, `.io`, `.local` or another ending as sure as those, because most such words are a flag's value: a user, an output file. Use an address, a URL, or a flag that names a host, such as `--target`.
 
 ## Keeping it tidy
 

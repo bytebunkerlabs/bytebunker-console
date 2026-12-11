@@ -956,3 +956,28 @@ details.pgroup.adv > summary:hover{color:var(--muted)}
 .pa-meter b{display:block;height:100%;background:var(--ok)}
 .pa-meter b.hot{background:var(--err)}
 @media (max-width:700px){.pa-two{grid-template-columns:1fr}.pa-grid{grid-template-columns:90px 100px 1fr}}
+
+
+/* ---------------- what the validation of 0.9.2a found ---------------- */
+/* a short window: the list of screens sheds what it can before one of its ten entries is cut off;
+   past that it scrolls, with a mark at its lower edge while there is more below */
+@media (max-height:860px){.side-recent-item:nth-child(n+3){display:none}}
+@media (max-height:800px){.side .side-recent{display:none}}
+@media (max-height:720px){.side-cluster{display:none}.nav-label{padding:6px 19px 2px}.nav button{padding-top:4px;padding-bottom:4px}}
+.side-scroll{padding-bottom:0;scroll-padding-bottom:26px}
+.side-scroll::after{content:"";display:block;position:sticky;bottom:0;height:18px;pointer-events:none;text-align:center;font-size:13px;line-height:22px;color:var(--muted);
+  background:linear-gradient(to bottom,transparent,var(--side) 75%)}
+.side-scroll.more::after{content:"\25BE"}
+/* the strip of cards over a screen stays one row in a narrow window: the second line of each card goes first */
+@media (max-width:1100px){.hub-txt small{display:none}.hub-bar button{padding:7px 11px}}
+/* a header's small print gives way before the header takes a second row (a row is broken on the sizes its
+   parts ask for, so the small print asks for none and takes what is left) */
+.screen>header{row-gap:8px}
+.screen>header .sub{flex:1 1 0}
+.screen>header .sub:not([hidden])~.grow{flex:0 0 0;margin-left:-12px}
+.hdr-group{flex:0 0 auto;flex-wrap:nowrap}
+#screen-playground>header .hdr-group:last-child{margin-left:auto}
+#screen-playground>header.two-rows .hdr-sep{visibility:hidden}
+/* a tab that is not picked is a word with a line under it when it is: no box round it */
+.pa-tabs button,.inspector-tabs button{border-top:0;border-left:0;border-right:0}
+.pa-tabs button:hover,.inspector-tabs button:hover{background:transparent}
