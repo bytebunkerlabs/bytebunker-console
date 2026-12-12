@@ -296,6 +296,12 @@ class DownloadsTest(unittest.TestCase):
         # a name of nothing but dots is no name (and on Windows no file that can be made): the upload is kept as
         # "file", and that is what lands in Downloads
         self.assertEqual(self.download("..."), os.path.join(self.downloads, "file"))
+        if os.name != "nt":
+            # a file of that name kept by an earlier version still comes out under a name of its own
+            with open(os.path.join(self.data, "uploads", "s-dl", "..."), "wb") as f:
+                f.write(b"old bytes")
+            st, dl = self.srv.request("POST", "/api/upload", {"action": "download", "url": "/api/uploads/s-dl/..."})
+            self.assertEqual((st, dl.get("path")), (200, os.path.join(self.downloads, "download")), dl)
         st, exp = self.srv.request("POST", "/api/export", {})
         self.assertEqual(st, 200, exp)
         self.assertEqual(os.path.dirname(exp["path"]), self.downloads)

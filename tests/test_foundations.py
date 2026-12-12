@@ -88,6 +88,39 @@ class Runs(unittest.TestCase):
         self.assertEqual({h["id"]: h["state"] for h in hist},
                          {r.id: "done", r2.id: "error", r3.id: "cancelled"})
 
+    def test_a_run_whose_record_cannot_be_written_has_still_ended(self):
+        """A full disk, a locked file: the run's last record is not written. Those who wait for its end are told
+        all the same (a stream that held the run's last word for that moment would never send it), the next run
+        with its key starts, and the failure is not hidden."""
+        real, seen, saved = self.reg._write_index, [], threading.excepthook
+
+        def fails_at_the_end(summary):
+            if summary.get("state") in runs.FINAL:
+                raise OSError(28, "No space left on device")
+            return real(summary)
+        self.reg._write_index = fails_at_the_end
+
+        def hook(a):                            # the run's own complaint is expected here; any other thread's is not
+            if (a.thread.name if a.thread else "").startswith("run-") and isinstance(a.exc_value, OSError):
+                seen.append(a.exc_value)
+            else:
+                saved(a)
+        threading.excepthook = hook
+        try:
+            r = self.reg.start("deploy", "app", lambda run: {"ok": True}, key="one-at-a-time")
+            self.assertTrue(r.done_event.wait(5), "nobody was told that the run had ended")
+            for t in threading.enumerate():
+                if t.name == "run-" + r.id:
+                    t.join(5)
+        finally:
+            threading.excepthook = saved
+            self.reg._write_index = real
+        self.assertEqual(r.state, "done")
+        self.assertEqual([e["type"] for e in self.bus.run_events(r.id)][-1], "finished")
+        self.assertEqual([type(e) for e in seen], [OSError])
+        r2 = self.reg.start("deploy", "app", lambda run: {"ok": True}, key="one-at-a-time")
+        self.assertTrue(r2.done_event.wait(5))
+
     def test_a_restart_marks_unfinished_runs_interrupted(self):
         gate = threading.Event()
         r = self.reg.start("agents", "app", lambda run: gate.wait(5))

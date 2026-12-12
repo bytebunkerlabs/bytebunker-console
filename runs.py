@@ -180,9 +180,15 @@ class RunRegistry:
                 run.error = str(e)[:500]
                 run.state = "cancelled" if run.cancelled else "error"
             run.ended = time.time()
-            self._write_index(run.summary())
-            self.bus.publish("runs", "finished", run.summary(), run=run.id)
-            run.done_event.set()
+            # the run has ended whether or not its record can be written (a full disk, a locked file): those
+            # who wait for its end are told all the same. The failure is still this thread's to report
+            try:
+                self._write_index(run.summary())
+            finally:
+                try:
+                    self.bus.publish("runs", "finished", run.summary(), run=run.id)
+                finally:
+                    run.done_event.set()
 
         threading.Thread(target=body, name="run-" + run.id, daemon=True).start()
         return run

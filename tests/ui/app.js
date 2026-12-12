@@ -168,6 +168,31 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.screenshot({ path: process.env.BB_UI_SHOTS ? process.env.BB_UI_SHOTS + "/help.png" : "/dev/null" }).catch(() => {});
   await page.click("#help-close");
 
+  // ---- a screen that waits for the server more than once shows one of everything, however often it is asked for
+  //      while it waits: its place in the sidebar and then its card (both lead to the same screen), with the server
+  //      slow to answer. Settings and Deploy each showed two of some cards then
+  const settled = async (sel) => {                          // how many there are, once the number has stopped changing
+    let n = await page.locator(sel).count(), same = 0;
+    for (let i = 0; i < 60 && same < 6; i++) { await sleep(200); const m = await page.locator(sel).count(); same = m === n ? same + 1 : 0; n = m; }
+    return n;
+  };
+  const lag = async (route) => { if (route.request().method() === "GET") await sleep(150); route.continue().catch(() => {}); };
+  // (the last thing a look puts on the page is waited for first: until then the number is rightly smaller)
+  for (const [hub, nav, sel, last, what] of [["settings", "settings", "#settings-box .card", "#settings-tabs", "Settings"],
+                                             ["models", "recipes", "#recipes-left > *", "#deploy-card", "Deploy"]]) {
+    const there = () => page.waitForSelector(last, { state: "attached", timeout: 30000 }).catch(() => {});
+    await page.click(`[data-hub="${hub}"]`); await there(); await settled(sel);
+    await page.click(`[data-nav="${nav}"]`); await there();
+    const once = await settled(sel);
+    await page.click('[data-hub="automations"]'); await sleep(400);
+    await page.route("**/api/**", lag);
+    await page.click(`[data-hub="${hub}"]`); await page.click(`[data-nav="${nav}"]`); await there();
+    const twice = await settled(sel);
+    await page.unroute("**/api/**", lag);
+    check(what + ": asked for twice in a row while the server is slow, it shows one of everything", once > 0 && twice === once,
+          once + " asked once, " + twice + " asked twice");
+  }
+
   check("no page or console errors", errors.length === 0, errors.join(" || ").slice(0, 400));
     await browser.close();
   for (const [n, ok, d] of results) console.log((ok ? "ok    " : "FAIL  ") + n + (ok ? "" : "   -> " + d));

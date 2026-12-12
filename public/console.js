@@ -225,24 +225,6 @@
   const HUB_OF = {};
   for (const [h, list] of Object.entries(HUBS)) for (const s of list) HUB_OF[s] = h;
   const hubLast = {};
-  // A screen is drawn by one drawing at a time. Asked for twice in a row (a place in the sidebar, then its card:
-  // both lead to the same screen) while the first drawing still waits for the server, two drawings ran at once
-  // and each put its own copy of everything on the screen. Now the second asking waits for the first to end and
-  // draws once more after it, with what is true by then: leaving a screen and coming back still asks the server again.
-  const drawing = {};
-  function draw(key, fn) {
-    const cur = drawing[key];
-    if (cur && Date.now() - cur.at < 15000) { cur.again = true; return; }    // (one that never ended does not block for good)
-    const mine = (drawing[key] = { at: Date.now(), again: false });
-    const done = () => {
-      if (drawing[key] !== mine) return;
-      delete drawing[key];
-      if (mine.again && state.screen === key) draw(key, fn);
-    };
-    let p;
-    try { p = fn(); } catch (e) { done(); throw e; }                          // it starts at once, as it always did
-    Promise.resolve(p).then(done, done);
-  }
   function go(s) {
     // a screen whose nav entry is hidden (not set up here) is not reachable by link
     const nav = document.querySelector(`[data-nav="${s}"]`);
@@ -264,25 +246,25 @@
       strip.querySelectorAll("[data-hub-bar]").forEach((bar) => { bar.hidden = bar.dataset.hubBar !== hub; });
     }
     $("panel").classList.toggle("on", s === "playground" && panelWanted);
-    if (s === "sessions") draw(s, renderSessions);
-    if (s === "projects") draw(s, renderProjects);
-    if (s === "skills") draw(s, renderSkills);
-    if (s === "plugins") draw(s, renderPlugins);
-    if (s === "mcp") draw(s, renderMcp);
-    if (s === "jobs") draw(s, renderJobs);
-    if (s === "workflows") draw(s, renderWorkflows);
-    if (s === "gateways") draw(s, renderGateways);
-    if (s === "settings") draw(s, renderSettings);
-    if (s === "agents") draw(s, renderAgents);
-    if (s === "recipes") draw(s, renderRecipes);
+    if (s === "sessions") renderSessions();
+    if (s === "projects") renderProjects();
+    if (s === "skills") renderSkills();
+    if (s === "plugins") renderPlugins();
+    if (s === "mcp") renderMcp();
+    if (s === "jobs") renderJobs();
+    if (s === "workflows") renderWorkflows();
+    if (s === "gateways") renderGateways();
+    if (s === "settings") renderSettings();
+    if (s === "agents") renderAgents();
+    if (s === "recipes") renderRecipes();
     if (s === "cluster") pollCluster(true);
-    if (s === "usage") draw(s, renderUsage);
-    if (s === "audit") draw(s, renderAudit);
-    if (s === "traces") draw(s, renderTraces);
-    if (s === "evals") draw(s, renderEvals);
+    if (s === "usage") renderUsage();
+    if (s === "audit") renderAudit();
+    if (s === "traces") renderTraces();
+    if (s === "evals") renderEvals();
     else evalsWatch(false);
     if (s === "models") modelScores($("loaded-models"));
-    if (s === "health") draw(s, renderHealth);
+    if (s === "health") renderHealth();
     if (s === "video") vidRefresh();
   }
   document.querySelectorAll("[data-nav]").forEach((b) => (b.onclick = () => go(b.dataset.nav)));
@@ -3460,9 +3442,17 @@
   }
 
   /* ---------------- settings ---------------- */
+  // The newest look wins, as on Deploy. This screen used to put its first cards on the page and then wait for
+  // the profiles, so two looks at once (the sidebar and then the card, a profile's button and then the card)
+  // each added the cards that come after. Now it reads all it needs first and draws in one step: a look that
+  // is no longer the newest draws nothing, and the one that draws is never seen half done.
+  let settingsLook = 0;
   async function renderSettings() {
-    let d = {};
+    const look = ++settingsLook;
+    let d = {}, pd = { profiles: {}, default: "Default" };
     try { d = await (await fetch("/api/settings")).json(); } catch (e) {}
+    try { pd = await (await fetch("/api/profiles")).json(); } catch (e) {}
+    if (look !== settingsLook) return;
     if ($("brand-version") && d.version) $("brand-version").textContent = "v" + d.version;
     $("settings-sub").textContent = "ByteBunker " + (d.version || "") + (d.desktop ? " \u00b7 desktop" : " \u00b7 server") + " \u00b7 " + (d.platform || "") + " \u00b7 Python " + (d.python || "");
     const box = $("settings-box"); box.textContent = "";
@@ -3563,8 +3553,6 @@
     state.roles = d.roles || {};
     // profiles: the settings a turn runs with (bb -p NAME, a workflow's, a job's)
     const pc = card("Profiles", "named turn settings: bb -p NAME, a workflow's profile, a job's");
-    let pd = { profiles: {}, default: "Default" };
-    try { pd = await (await fetch("/api/profiles")).json(); } catch (e) {}
     const profPost = async (payload) => {
       const r = await fetch("/api/profiles", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
       const x = await r.json(); if (!r.ok || x.error) throw new Error(x.error || ("HTTP " + r.status)); return x;
@@ -5496,11 +5484,21 @@
 
   /* ---------------- Deploy: serve a model with dgx-serve ---------------- */
   let activeDeployRunId = null;
+  // The newest look wins. This screen empties its pane and then waits for the server twice, and it is drawn from
+  // more than one place at once: its place in the sidebar and then its card (both lead here), a button's own
+  // redraw and the server's word that the machines changed. Each look used to add its cards when its answers
+  // came, so two looks showed two of everything. Now only the newest puts anything on the page.
+  let recipesLook = 0;
   async function renderRecipes() {
+    const look = ++recipesLook;
     const left = $("recipes-left"); left.textContent = "";
     $("recipes-sub").textContent = "this computer, or any machine you add";
-    left.appendChild(await machinesCard());
-    left.appendChild(await rackCard());
+    const machines = await machinesCard();
+    if (look !== recipesLook) return;
+    left.appendChild(machines);
+    const rack = await rackCard();
+    if (look !== recipesLook) return;
+    left.appendChild(rack);
     reattachDeployRun();
   }
   async function reattachDeployRun() {

@@ -4381,24 +4381,36 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": "no such run"}, 404)
             return
         self._sse_start()
-        saw_done, finished = [False], [False]
+        saw_done, finished, held = [False], [False], []
+        wire = lambda objs: [("data: " + json.dumps(o) + "\n\n").encode() for o in objs]
 
         def frames(e):
             if not legacy:
                 return [eventsmod.sse_frame(e)]
             d = e.get("data") or {}
             if e["topic"] == "output" and e["type"] == "out":
-                saw_done[0] = saw_done[0] or d.get("phase") == "done"
-                objs = [d]
+                if d.get("phase") == "done":
+                    # the work's own last word. It is kept until the run has ended: the work says it a moment
+                    # before it returns, and a client that read it then and asked for the next run at once was
+                    # told that this one is still going (409)
+                    saw_done[0] = True
+                    held.append(d)
+                    objs = []
+                else:
+                    objs = [d]
             elif e["topic"] == "runs" and e["type"] == "started":
                 objs = [{"run": rid, "kind": d.get("kind")}]
-            elif e["topic"] == "runs" and e["type"] == "finished" and not saw_done[0]:
-                # the work raised before reporting its own end
-                objs = ([{"error": d["error"]}] if d.get("error") else []) + [
-                    {"phase": "done", "exit": None, "killed": False if d.get("state") == "done" else d.get("state")}]
+            elif e["topic"] == "runs" and e["type"] == "finished":
+                if saw_done[0]:
+                    objs = list(held)
+                    del held[:]
+                else:
+                    # the work raised before reporting its own end
+                    objs = ([{"error": d["error"]}] if d.get("error") else []) + [
+                        {"phase": "done", "exit": None, "killed": False if d.get("state") == "done" else d.get("state")}]
             else:
                 objs = []
-            return [("data: " + json.dumps(o) + "\n\n").encode() for o in objs]
+            return wire(objs)
 
         def send(evts, sent):
             for e in evts:
@@ -4429,6 +4441,11 @@ class Handler(BaseHTTPRequestHandler):
                     sent = send(evts, sent)
             if not finished[0]:
                 send(BUS.run_events(rid, sent), sent)  # through the finish event
+            if held:                                   # the server is stopping before the run has ended:
+                for f in wire(held):                   # what the work said is not lost
+                    self.wfile.write(f)
+                del held[:]
+                self.wfile.flush()
         except OSError:
             if cancel_on_leave and run is not None:
                 RUNS.cancel(rid)

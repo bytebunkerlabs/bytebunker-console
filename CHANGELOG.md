@@ -163,6 +163,14 @@ app opens on the new version's section, and Settings → What's new shows them a
   needs the access token.
 - The Mac release build no longer leaves a stray archive among the files it
   publishes.
+- Deploy and Settings no longer show some of their cards twice when they
+  are drawn twice at once: opened twice in a row while the app is slow to
+  answer, or after a machine is removed.
+- A step that says it is done has ended: asking for the next one at once no
+  longer answers that the first is still running.
+- A file sent under a name of nothing but dots is kept as `file` (on Windows
+  it could not be saved), and the path of a copy in Downloads is written the
+  Windows way there.
 
 ## 0.9.2 — 2026-12-02
 

@@ -385,5 +385,136 @@ class AgentRunsTest(_ServerCase):
         self.assertEqual([(j["agent"], j["kind"], j["created_by"]) for j in jobs_now], [("", "agent", "agents:master")])
 
 
+class _Wire:
+    """What a streamed run writes to its client: each frame, with the state the run was in when it was written."""
+
+    def __init__(self):
+        self.frames, self.run = [], None
+
+    def write(self, b):
+        for part in b.decode().split("\n\n"):
+            if part.startswith("data: "):
+                self.frames.append((json.loads(part[6:]), self.run.state))
+
+    def flush(self):
+        pass
+
+
+class _Client:
+    """The part of a request that Handler._stream_run uses."""
+
+    def __init__(self):
+        self.wfile, self.answer = _Wire(), None
+
+    def _sse_start(self):
+        pass
+
+    def _json(self, obj, code=200, **kw):
+        self.answer = (code, obj)
+
+
+class TheLastWordOfAStreamedRun(unittest.TestCase):
+    """The frames the app's screens read end with the work's own {"phase": "done"}. The work says it a moment before
+    it returns. It reaches the client when the run has ended: a client that read it earlier and asked for the next
+    run with the same key was told that this one is still going (it happened on a slow machine)."""
+
+    @classmethod
+    def setUpClass(cls):
+        home = tempfile.mkdtemp()
+        os.environ.setdefault("BYTEBUNKER_DATA", os.path.join(home, "data"))
+        os.environ.setdefault("BYTEBUNKER_CONFIG", os.path.join(home, "config.json"))
+        sys.path.insert(0, os.path.dirname(HERE))           # (the app's own folder, also when run from tests/)
+        import server
+        cls.server = server
+
+    def stream(self, run, limit=30):
+        """The frames of the run's stream. On a thread with a time limit: a stream that never ends fails here."""
+        import threading
+        client, broke = _Client(), []
+        client.wfile.run = run
+
+        def go():
+            try:
+                self.server.Handler._stream_run(client, run.id, legacy=True)
+            except BaseException as e:   # noqa: BLE001 - told to the test, below
+                broke.append(e)
+        t = threading.Thread(target=go, daemon=True)
+        t.start()
+        t.join(limit)
+        self.assertFalse(t.is_alive(), "the stream did not end: %r" % (client.wfile.frames,))
+        if broke:
+            raise broke[0]
+        return client.wfile.frames
+
+    def test_done_reaches_the_client_once_the_run_has_ended(self):
+        import threading
+        server, final = self.server, self.server.runsmod.FINAL
+        key = "test:last-word-%d" % os.getpid()
+        last = {"phase": "done", "exit": 1, "killed": False}
+
+        def work(run):
+            server.RUNS.emit(run, "out", {"line": "working"})
+            server.RUNS.emit(run, "out", last)
+            time.sleep(0.4)                         # what a run still does after its last word: its trace line, its record
+            return {"ok": False, "error": "it does not fit"}
+        run = server.RUNS.start("test", "tests", work, title="a streamed run", key=key)
+        frames = self.stream(run)
+        self.assertEqual([f for f, _ in frames if "line" in f or "phase" in f], [{"line": "working"}, last])
+        self.assertEqual(frames[-1][0], last)
+        self.assertIn(frames[-1][1], final, "done was sent while the run was still %s" % frames[-1][1])
+        # so the next one with the same key starts at once
+        nxt = server.RUNS.start("test", "tests", lambda run: {"ok": True}, key=key)
+        self.assertTrue(nxt.done_event.wait(10))
+        # a work that raises before it says anything: the stream still ends with a done frame, after the run has ended
+        def breaks(run):
+            raise RuntimeError("no such recipe")
+        run = server.RUNS.start("test", "tests", breaks, key=key)
+        frames = self.stream(run)
+        self.assertEqual([f for f, _ in frames[-2:]], [{"error": "no such recipe"}, {"phase": "done", "exit": None, "killed": "error"}])
+        self.assertIn(frames[-1][1], final)
+        # the server stops before the run has ended: what the work said is not lost
+        said, go_on = threading.Event(), threading.Event()
+
+        def waits(run):
+            server.RUNS.emit(run, "out", last)
+            said.set()
+            go_on.wait(20)
+            return {"ok": False}
+        run = server.RUNS.start("test", "tests", waits, key=key)
+        self.assertTrue(said.wait(10))
+        stopping, saved = threading.Event(), server.STOPPING
+        stopping.set()
+        server.STOPPING = stopping
+        try:
+            frames = self.stream(run)
+        finally:
+            server.STOPPING = saved
+            go_on.set()
+        self.assertEqual(frames[-1][0], last)
+        self.assertTrue(run.done_event.wait(10))
+        # the run's last record cannot be written (a full disk): its last word still reaches the client
+        real, hook = server.RUNS._write_index, threading.excepthook
+
+        def fails_at_the_end(summary):
+            if summary.get("state") in final:
+                raise OSError(28, "No space left on device")
+            return real(summary)
+        server.RUNS._write_index = fails_at_the_end
+
+        def quiet(a):                           # the run's own complaint is expected here; any other thread's is not
+            if not ((a.thread.name if a.thread else "").startswith("run-") and isinstance(a.exc_value, OSError)):
+                hook(a)
+        threading.excepthook = quiet
+        try:
+            run = server.RUNS.start("test", "tests", work, key=key)
+            frames = self.stream(run)
+            for t in threading.enumerate():
+                if t.name == "run-" + run.id:
+                    t.join(5)
+        finally:
+            server.RUNS._write_index, threading.excepthook = real, hook
+        self.assertEqual(frames[-1][0], last)
+
+
 if __name__ == "__main__":
     unittest.main()
