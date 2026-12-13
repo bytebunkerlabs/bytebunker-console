@@ -3,7 +3,15 @@
 What changed in each version of ByteBunker, newest first. After an update the
 app opens on the new version's section, and Settings → What's new shows them all.
 
-## 0.9.2a — 2026-12-06
+## 0.9.2a — 2026-12-13
+
+**Coming from 0.9.1 or older: install this version by hand, once.** An app at
+0.9.1 or older offers 0.9.2a and downloads it, then stops with "the new app
+says it is 0.9.2, not 0.9.2a: nothing was changed". It cannot read the letter
+in the version, and nothing is changed when that happens. Download the app
+from the release page and put it in place of the old one. Your chats, settings
+and keys stay where they are. From 0.9.2a on, updates install from inside the
+app as before.
 
 ### New
 - **ByteBunker as a model server for your other tools.** The app now answers
