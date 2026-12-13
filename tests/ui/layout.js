@@ -1,6 +1,7 @@
 // Browser checks for the layout: what the list on the left shows at each window size, the strip of cards and the
 // top row of each screen in a small window, the one button that makes a new thing on each screen, the jump list,
-// the picker in the composer, a job that runs a template with a blank, and the tabs of an agent's pane.
+// the picker in the composer, a job that runs a template with a blank, the tabs of an agent's pane, and the
+// buttons of a tool server's row.
 const { chromium } = require("playwright-core");
 const BASE = process.env.BB_UI_BASE || "http://127.0.0.1:18797", ENG = process.env.BB_UI_ENGINE || "http://127.0.0.1:18998";
 const post = (path, body) => fetch(BASE + path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).then((r) => r.json());
@@ -198,6 +199,31 @@ const DEFAULT = [1380, 872], SMALLEST = [960, 612];      // the desktop window a
   await page.locator("#pa-list .pa-row").first().click(); await sleep(900);
   const sides = await page.$$eval(".pa-tabs button", (els) => els.map((b) => { const c = getComputedStyle(b); return parseFloat(c.borderTopWidth) + parseFloat(c.borderLeftWidth) + parseFloat(c.borderRightWidth); }));
   check("agents: the pane's tabs carry no box", sides.length >= 2 && sides.every((v) => v === 0), JSON.stringify(sides));
+
+  // ---- MCP & CLI Tools: the buttons of a server's row are inside the row at every size, and one line as the window first opens
+  await post("/api/mcp", { action: "set_env", name: "fake", env: { BB_LAYOUT_A: "1", BB_LAYOUT_B: "2" } });     // the widest row: six buttons, one of them "Env (2)"
+  const serverRows = () => page.evaluate(() => {
+    const card = document.querySelector("#mcp-left > .card");
+    if (!card) return [];
+    const box = card.getBoundingClientRect();
+    return [...card.querySelectorAll(".acts")].map((acts) => {
+      const row = acts.parentElement.getBoundingClientRect(), btns = [...acts.querySelectorAll("button")], tops = [];
+      for (const b of btns) { const t = Math.round(b.getBoundingClientRect().top); if (!tops.some((y) => Math.abs(y - t) < 6)) tops.push(t); }
+      const out = btns.filter((b) => { const r = b.getBoundingClientRect(); return r.left < row.left || r.right > row.right || r.bottom > row.bottom || r.right > box.right; });
+      return { name: acts.parentElement.querySelector("b").textContent, buttons: btns.map((b) => b.textContent), lines: tops.length, out: out.map((b) => b.textContent) };
+    });
+  });
+  for (const [dims, name] of [[DEFAULT, "as the window first opens"], [[1240, 800], "in a window 1240 wide"], [[1101, 760], "in the narrowest window with two columns"], [SMALLEST, "in the smallest window"]]) {
+    await size(dims);
+    await open("mcp");
+    await page.waitForSelector("#mcp-left > .card .acts button").catch(() => {});
+    const rows = await serverRows(), six = rows.find((r) => r.name === "fake") || { buttons: [], lines: 0 };
+    check("mcp: a server's row carries six buttons, one of them Env (2), " + name, six.buttons.length === 6 && six.buttons.includes("Env (2)"), JSON.stringify(rows));
+    check("mcp: every button is inside its server's row " + name, rows.length >= 1 && rows.every((r) => r.out.length === 0), JSON.stringify(rows));
+    if (dims === DEFAULT) check("mcp: the six buttons are one line as the window first opens", six.lines === 1, JSON.stringify(rows));
+  }
+  await size(DEFAULT);
+  await post("/api/mcp", { action: "set_env", name: "fake", env: {}, clear: ["BB_LAYOUT_A", "BB_LAYOUT_B"] });
 
   await post("/api/workflows", { action: "delete", name: "layout-triage" });
   check("no page or console errors", errors.length === 0, errors.join(" || ").slice(0, 400));

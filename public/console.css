@@ -981,3 +981,6 @@ details.pgroup.adv > summary:hover{color:var(--muted)}
 /* a tab that is not picked is a word with a line under it when it is: no box round it */
 .pa-tabs button,.inspector-tabs button{border-top:0;border-left:0;border-right:0}
 .pa-tabs button:hover,.inspector-tabs button:hover{background:transparent}
+/* MCP & CLI Tools: a server's row carries six buttons on a line of their own, which breaks inside the card where
+   six do not fit; the list is as wide as the pane beside it, so that they fit as the window first opens */
+@media (min-width:1101px){#screen-mcp .agents-grid{grid-template-columns:minmax(380px,1fr) minmax(440px,1fr)}}

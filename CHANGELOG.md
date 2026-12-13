@@ -3,6 +3,19 @@
 What changed in each version of ByteBunker, newest first. After an update the
 app opens on the new version's section, and Settings → What's new shows them all.
 
+## Unreleased
+
+On `main`, for the next version. The app does not show this part: at the
+release its lines move under that version's heading.
+
+### Fixed
+- **MCP & CLI Tools: a server's buttons stay inside its card.** A server's
+  row has six buttons since 0.9.2a, and at the size the app opens at the last
+  of them, **Remove**, stood outside the card. The buttons now have a line of
+  their own, which breaks inside the card where six do not fit, and the list
+  of servers is as wide as the pane beside it, so all six fit in one line as
+  the app first opens.
+
 ## 0.9.3 — 2026-12-13
 
 **The same app as 0.9.2a, under a version that an older app can install.** An

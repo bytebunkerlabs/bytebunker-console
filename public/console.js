@@ -5290,7 +5290,7 @@
       const on = cfg.enabled !== false;
       const row = document.createElement("div");
       row.style.cssText = "display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--border);border-radius:9px;flex-wrap:wrap" + (on ? "" : ";opacity:.6");
-      row.innerHTML = '<span class="d" style="width:8px;height:8px;border-radius:50%;flex:none"></span><b class="mono" style="font-size:13px"></b><span class="s mono" style="font-size:11.5px;color:var(--muted)"></span><span class="cmd mono" style="font-size:11px;color:var(--faint);flex:1;min-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span><span class="acts" style="display:flex;gap:6px"></span>';
+      row.innerHTML = '<span class="d" style="width:8px;height:8px;border-radius:50%;flex:none"></span><b class="mono" style="font-size:13px"></b><span class="s mono" style="font-size:11.5px;color:var(--muted)"></span><span class="cmd mono" style="font-size:11px;color:var(--faint);flex:1;min-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span><span class="acts" style="display:flex;gap:6px;flex-wrap:wrap;flex:1 1 100%"></span>';
       row.querySelector(".d").style.background = st.state === "ready" ? "var(--ok)" : st.state === "error" ? "var(--err)" : "var(--faint)";
       row.querySelector("b").textContent = name;
       const isTerminal = /(^|[\\/])mcp_terminal\.py$/.test((cfg.args || [])[0] || "");
