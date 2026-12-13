@@ -3,15 +3,13 @@
 What changed in each version of ByteBunker, newest first. After an update the
 app opens on the new version's section, and Settings → What's new shows them all.
 
-## 0.9.2a — 2026-12-13
+## 0.9.3 — 2026-12-13
 
-**Coming from 0.9.1 or older: install this version by hand, once.** An app at
-0.9.1 or older offers 0.9.2a and downloads it, then stops with "the new app
-says it is 0.9.2, not 0.9.2a: nothing was changed". It cannot read the letter
-in the version, and nothing is changed when that happens. Download the app
-from the release page and put it in place of the old one. Your chats, settings
-and keys stay where they are. From 0.9.2a on, updates install from inside the
-app as before.
+**The same app as 0.9.2a, under a version that an older app can install.** An
+app at 0.9.1 or older reads only the numbers in a version. It downloaded
+0.9.2a and then stopped with "the new app says it is 0.9.2, not 0.9.2a:
+nothing was changed". 0.9.3 has no letter, so **Update** installs it from
+inside the app again. If you already have 0.9.2a, nothing else is different.
 
 ### New
 - **ByteBunker as a model server for your other tools.** The app now answers
@@ -179,6 +177,12 @@ app as before.
 - A file sent under a name of nothing but dots is kept as `file` (on Windows
   it could not be saved), and the path of a copy in Downloads is written the
   Windows way there.
+
+## 0.9.2a — 2026-12-13
+
+The same app as 0.9.3, published a few hours before it. An app at 0.9.1 or
+older could not install it from inside the app, because it does not read the
+letter in the version. Everything listed under 0.9.3 was in 0.9.2a.
 
 ## 0.9.2 — 2026-12-02
 
